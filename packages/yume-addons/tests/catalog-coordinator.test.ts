@@ -716,4 +716,54 @@ describe('AddonCatalogCoordinator (in-memory headless)', () => {
     await coordinator.processPendingMigratedAddons();
     assert.equal(pendingPortCalls, 0);
   });
+
+  it('invokes onBeforeUninstall inside uninstall critical section after active/task checks and before installer/prune', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const order: string[] = [];
+    const basePorts = makePorts();
+    const manifest = makeLaunchArgsManifest();
+
+    const coordinator = new AddonCatalogCoordinator({
+      addonsDir: '/addons',
+      appVersion: '3.2.0',
+      fs,
+      gameLibrary: {
+        ...basePorts.gameLibrary,
+        isAddonUsedByActiveGame: async () => {
+          order.push('isAddonUsedByActiveGame');
+          return false;
+        },
+        pruneAddonFromAllGames: async () => {
+          order.push('pruneAddonFromAllGames');
+        },
+      },
+      credentials: {
+        clearAddonCredentials: async () => {
+          order.push('clearAddonCredentials');
+        },
+      },
+      taskControl: {
+        hasTaskForAddon: () => false,
+        cancelByAddon: async () => {
+          order.push('cancelByAddon');
+          return 0;
+        },
+      },
+      onBeforeUninstall: async (addonId) => {
+        order.push(`onBeforeUninstall:${addonId}`);
+      },
+    });
+
+    await coordinator.install(manifest);
+    order.length = 0;
+
+    await coordinator.uninstall(manifest.id);
+    assert.deepEqual(order, [
+      'isAddonUsedByActiveGame',
+      'cancelByAddon',
+      `onBeforeUninstall:${manifest.id}`,
+      'pruneAddonFromAllGames',
+      'clearAddonCredentials',
+    ]);
+  });
 });
