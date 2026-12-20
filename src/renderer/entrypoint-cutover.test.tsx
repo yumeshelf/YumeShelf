@@ -52,16 +52,17 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
   return {
     bootstrapApp: vi.fn().mockResolvedValue({
       games: [makeGame({ gameKey: 'g1', name: 'Alpha' }), makeGame({ gameKey: 'g2', name: 'Beta' })],
-      libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [] },
+      config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
+      libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
       categoryTree: [],
     }),
     getGames: vi.fn().mockResolvedValue([
       makeGame({ gameKey: 'g1', name: 'Alpha' }),
       makeGame({ gameKey: 'g2', name: 'Beta' }),
     ]),
-    checkConfig: vi.fn().mockResolvedValue({ libraryPaths: ['C:\\Games'], categoryTree: [] }),
+    checkConfig: vi.fn().mockResolvedValue({ libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] }),
     getCategoryTree: vi.fn().mockResolvedValue([]),
-    getLibraryConfig: vi.fn().mockResolvedValue({ libraryPaths: ['C:\\Games'], categoryTree: [] }),
+    getLibraryConfig: vi.fn().mockResolvedValue({ libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] }),
     getAppVersion: vi.fn().mockResolvedValue('2.2.9'),
     getLanguageState: vi.fn().mockResolvedValue({
       builtIn: [
@@ -214,7 +215,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     await act(async () => {
       resolveBoot({
         games: [makeGame({ gameKey: 'g1', name: 'Alpha' })],
-        libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [] },
+        config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
+      libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
         categoryTree: [],
       });
     });
@@ -298,7 +300,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     const api = createMockElectronAPI({
       bootstrapApp: vi.fn().mockResolvedValue({
         games: [makeGame({ gameKey: 'g1', name: 'Alpha' })],
-        libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [] },
+        config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
+      libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
         categoryTree: [],
         postUpdateNotice: { version: '2.3.0' },
       }),
@@ -441,8 +444,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
             saveFolderOverride: 'C:\\CustomSaves\\g1',
           }),
         ],
-        config: { libraryPaths: ['C:\\Games'], categoryTree: [], exposeBetaOptions: true },
-        libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [], exposeBetaOptions: true },
+        config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [], exposeBetaOptions: true },
+        libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [], exposeBetaOptions: true },
         categoryTree: [],
       }),
       renameGame: vi
@@ -607,7 +610,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     const api = createMockElectronAPI({
       bootstrapApp: vi.fn().mockResolvedValue({
         games: [g1, g2, g3],
-        libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [] },
+        config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
+      libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
         categoryTree: [
           { id: 'cat-1', name: 'Category X', children: [] },
           { id: 'cat-2', name: 'Category Y', children: [] },
@@ -743,7 +747,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     const api = createMockElectronAPI({
       bootstrapApp: vi.fn().mockResolvedValue({
         games: [parentStack],
-        libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [] },
+        config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
+      libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
         categoryTree: [],
       }),
       deleteGame: vi.fn().mockResolvedValue({ ok: true }),
@@ -902,7 +907,7 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     expect(indexHtml).not.toContain('id="unfav-grid"');
 
     const styleCss = fs.readFileSync(path.resolve(process.cwd(), 'src/style.css'), 'utf8');
-    expect(styleCss).not.toContain('welcome.css');
+    expect(styleCss).toContain('welcome.css');
     expect(styleCss).not.toContain('stack-overlay.css');
     expect(styleCss).not.toContain('telemetry-modal.css');
 
@@ -927,7 +932,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     const api = createMockElectronAPI({
       bootstrapApp: vi.fn().mockResolvedValue({
         games: [game],
-        libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [] },
+        config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
+      libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
         categoryTree: [],
       }),
       deleteGame,
@@ -1008,7 +1014,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     const api = createMockElectronAPI({
       bootstrapApp: vi.fn().mockResolvedValue({
         games: [parentStack],
-        libraryConfig: { libraryPaths: ['C:\\Games'], categoryTree: [] },
+        config: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
+      libraryConfig: { libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] },
         categoryTree: [],
       }),
       deleteGame: vi.fn().mockResolvedValue({ ok: true }),

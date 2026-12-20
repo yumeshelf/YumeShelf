@@ -522,7 +522,7 @@ test('Group 4: Cache Version Invalidation & Transparent Border Cropping', async 
         assert.equal(result.toString(), 'mock-png-from-buffer');
     });
 
-    await t.test('convertIcoBufferToPng falls back to createFromPath when createFromBuffer returns empty', async () => {
+    await t.test('convertIcoBufferToPng does not call createFromPath when createFromBuffer returns empty', async () => {
         const emptyImg = {
             isEmpty: () => true
         };
@@ -539,9 +539,8 @@ test('Group 4: Cache Version Invalidation & Transparent Border Cropping', async 
             }
         };
         const result = await convertIcoBufferToPng(Buffer.from('mock-ico-data'), mockFactory);
-        assert.equal(result.toString(), 'mock-png-from-path');
-        assert.ok(createdPath, 'createFromPath must be called with temp file path');
-        assert.ok(createdPath.endsWith('.ico'));
+        assert.strictEqual(result, null);
+        assert.strictEqual(createdPath, null, 'createFromPath must not be called to avoid Windows main-thread freezes');
     });
 
     await t.test('convertIcoBufferToPng returns null when factory returns empty or is absent', async () => {
@@ -779,12 +778,12 @@ test('Group 6: Synthetic Multi-Game Scenario Simulation (End-to-End Invariants)'
             assert.equal(respA.status, 200);
             assert.equal(respA.headers.get('Content-Type'), 'image/png');
 
-            // Test Game B (DIB PE - must use temp path fallback rather than falling through to 48x48 shell icon)
+            // Test Game B (DIB PE - returns raw ICO without createFromPath main-thread freeze)
             const respB = await protocolHandler(new Request(`game-icon://app?path=${encodeURIComponent(gameBExe)}`));
             assert.equal(respB.status, 200);
-            assert.equal(respB.headers.get('Content-Type'), 'image/png');
+            assert.equal(respB.headers.get('Content-Type'), 'image/x-icon');
             const bytesB = Buffer.from(await respB.arrayBuffer());
-            assert.equal(bytesB.toString(), 'dib-converted-png-bytes');
+            assert.ok(bytesB.length > 0);
 
             // Test Game C (Local artwork)
             const respC = await protocolHandler(new Request(`game-icon://app?path=${encodeURIComponent(gameCExe)}`));
@@ -807,10 +806,9 @@ test('Group 6: Synthetic Multi-Game Scenario Simulation (End-to-End Invariants)'
             const cachedA = await tryGetCachedIconBuffer(mockApp, gameAExe);
             assert.ok(cachedA, 'Game A should be cached');
 
-            // Cached Game B (DIB transcoded)
+            // Unconverted ICO Game B is not cached as PNG bytes
             const cachedB = await tryGetCachedIconBuffer(mockApp, gameBExe);
-            assert.ok(cachedB, 'Game B should be cached');
-            assert.equal(cachedB.toString(), 'dib-converted-png-bytes');
+            assert.strictEqual(cachedB, null, 'Raw DIB ICO without PNG transcode should not populate PNG cache');
 
             // Fast path cache hit via protocol handler
             const respA2 = await protocolHandler(new Request(`game-icon://app?path=${encodeURIComponent(gameAExe)}`));

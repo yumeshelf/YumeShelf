@@ -513,7 +513,7 @@ describe('PeResourceDecoder & Resource Tree Traversal (@yumeshelf/engine)', () =
     const grpEntry = decoderForCheck.getResourceDataEntry(14);
     assert.ok(grpEntry);
     const grpOffsetInPe = peWithValidDib.indexOf(
-      decoderForCheck.rsrcSection!.buffer.subarray(grpEntry.offset, grpEntry.offset + grpEntry.size)
+      (decoderForCheck as unknown as { rsrcSection?: { buffer: Buffer } }).rsrcSection!.buffer.subarray(grpEntry.offset, grpEntry.offset + grpEntry.size)
     );
     assert.ok(grpOffsetInPe >= 0);
     // Simulate packager truncating dwBytesInRes (offset 6 + 8 = 14 within RT_GROUP_ICON data)
