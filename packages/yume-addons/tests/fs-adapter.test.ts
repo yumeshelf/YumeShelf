@@ -187,6 +187,54 @@ describe('NodeAddonFileSystem.writeFileAtomic', () => {
   });
 });
 
+describe('NodeAddonFileSystem.rename', () => {
+  it('retries transient EBUSY/EPERM/EACCES errors via sleepFn and rethrows non-transient errors', async () => {
+    const sleeps: number[] = [];
+    const errors = ['EBUSY', 'EPERM', 'EACCES'];
+    let calls = 0;
+
+    const nodeFs = new NodeAddonFileSystem({
+      fsOps: {
+        async rename() {
+          const code = errors[calls++];
+          if (code) {
+            const err = new Error(`transient ${code}`) as NodeJS.ErrnoException;
+            err.code = code;
+            throw err;
+          }
+        },
+      },
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await nodeFs.rename('/a', '/b');
+    assert.equal(calls, 4);
+    assert.deepEqual(sleeps, [50, 100, 150]);
+
+    const nonTransientSleeps: number[] = [];
+    const failingFs = new NodeAddonFileSystem({
+      fsOps: {
+        async rename() {
+          const err = new Error('missing') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        },
+      },
+      sleepFn: async (ms) => {
+        nonTransientSleeps.push(ms);
+      },
+    });
+
+    await assert.rejects(
+      () => failingFs.rename('/missing', '/b'),
+      (err: NodeJS.ErrnoException) => err.code === 'ENOENT'
+    );
+    assert.deepEqual(nonTransientSleeps, []);
+  });
+});
+
 describe('getAvailableBytes', () => {
   it('InMemoryAddonFileSystem defaults to null (unlimited) and honors injectable availableBytes', async () => {
     const unlimited = new InMemoryAddonFileSystem();

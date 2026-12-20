@@ -8,8 +8,10 @@ import {
   ShimFileCollisionError,
   isAddonError,
   parseAddonManifest,
+  type AddonDesiredInput,
   type AddonLogger,
   type AddonManifest,
+  type EnabledAddonInput,
 } from '../dist/index.js';
 
 const VALID_SHA = 'c'.repeat(64);
@@ -73,7 +75,10 @@ describe('AddonLifecycleEngine', () => {
     assert.equal(await fs.readFile('/game/Foo.dll', 'utf8'), 'shim-a');
     assert.equal(await fs.readFile('/game/foo.dll', 'utf8'), 'shim-b');
     const sessionRaw = JSON.parse((await fs.readFile(`/game/${SESSION_FILE_NAME}`, 'utf8')) as string);
-    assert.equal(sessionRaw.status, 'active');
+    assert.equal(sessionRaw.schemaVersion, 2);
+    assert.equal(sessionRaw.sessionActive, true);
+    assert.equal(sessionRaw.addons['addon-a'].status, 'applied');
+    assert.equal(sessionRaw.addons['addon-b'].status, 'applied');
 
     await linuxEngine.cleanupSession('/game');
     assert.equal(await fs.readFile('/game/Foo.dll', 'utf8'), 'vanilla-foo');
@@ -154,7 +159,7 @@ describe('AddonLifecycleEngine', () => {
     assert.equal(await fs.exists(`/game/${SESSION_FILE_NAME}`), false);
   });
 
-  it('rejects future schemaVersion > 1 and tampered session paths without mutating disk', async () => {
+  it('rejects future schemaVersion > 2 and tampered session paths without mutating disk', async () => {
     const fs = new InMemoryAddonFileSystem();
     await fs.mkdir('/game', { recursive: true });
     await fs.mkdir('/outside', { recursive: true });
@@ -162,7 +167,7 @@ describe('AddonLifecycleEngine', () => {
     await fs.writeFile('/game/winhttp.dll.yumeshelf-bak', 'vanilla');
     await fs.writeFile(
       `/game/${SESSION_FILE_NAME}`,
-      JSON.stringify({ schemaVersion: 2, status: 'active', deployedFiles: [], backedUpFiles: [], createdDirs: [] })
+      JSON.stringify({ schemaVersion: 3, sessionActive: true, addons: {} })
     );
 
     const engine = new AddonLifecycleEngine(fs);
@@ -534,5 +539,381 @@ describe('AddonLifecycleEngine', () => {
     assert.equal(plan.companions[1].addonId, 'std-comp');
     assert.equal(plan.companions[1].entryPoint, 'bin/helper.exe');
     assert.equal('externalExecutableSpec' in plan.companions[1], false);
+  });
+});
+
+describe('Epic 37 persistent desired-state AddonLifecycleEngine & game-state-store', () => {
+  it('verifies AddonDesiredInput equals deprecated EnabledAddonInput alias at compile time', () => {
+    const check = (a: AddonDesiredInput): EnabledAddonInput => a;
+    const rev = (b: EnabledAddonInput): AddonDesiredInput => b;
+    void [check, rev];
+  });
+
+  it('persists cleanOnExit: false deployments, performs 0ms no-op repeat launch, and reverts when disabled', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/game', { recursive: true });
+    await fs.mkdir('/addons/shim-p', { recursive: true });
+    await fs.writeFile('/game/winhttp.dll', 'vanilla');
+    await fs.writeFile('/addons/shim-p/winhttp.dll', 'modded');
+
+    const manifest = makeShimManifest('shim-p', ['winhttp.dll']);
+    const engine = new AddonLifecycleEngine(fs);
+
+    // Launch 1 applies shim-p
+    const plan1 = await engine.prepareLaunch('/game', [
+      { manifest, installDir: '/addons/shim-p', cleanOnExit: false },
+    ]);
+    assert.deepEqual(plan1.modifiedAddonIds, ['shim-p']);
+    assert.equal(await fs.readFile('/game/winhttp.dll', 'utf8'), 'modded');
+
+    // Exit with cleanOnExit: false retains files & sets sessionActive: false
+    await engine.reconcileOnExit('/game');
+    assert.equal(await fs.readFile('/game/winhttp.dll', 'utf8'), 'modded');
+    const afterExit = await engine.readGameAddonState('/game');
+    assert.equal(afterExit.kind, 'v2');
+    if (afterExit.kind === 'v2') {
+      assert.equal(afterExit.state.sessionActive, false);
+      assert.equal(afterExit.state.addons['shim-p'].status, 'applied');
+    }
+
+    // Startup crash recovery is a strict no-op when cleanly persisted
+    await engine.recoverCrashedSessions(['/game']);
+    assert.equal(await fs.readFile('/game/winhttp.dll', 'utf8'), 'modded');
+
+    // Launch 2 with identical stateHash performs ZERO copyFile/rename calls
+    let copyCalls = 0;
+    let renameCalls = 0;
+    const origCopy = fs.copyFile.bind(fs);
+    const origRename = fs.rename.bind(fs);
+    fs.copyFile = async (s, d) => {
+      copyCalls++;
+      return origCopy(s, d);
+    };
+    fs.rename = async (a, b) => {
+      renameCalls++;
+      return origRename(a, b);
+    };
+
+    const plan2 = await engine.prepareLaunch('/game', [
+      { manifest, installDir: '/addons/shim-p', cleanOnExit: false },
+    ]);
+    assert.deepEqual(plan2.modifiedAddonIds, []);
+    assert.equal(copyCalls, 0);
+    assert.equal(renameCalls, 0);
+
+    // Restore original methods and disable via empty enabledAddons[]
+    fs.copyFile = origCopy;
+    fs.rename = origRename;
+    await engine.prepareLaunch('/game', []);
+    assert.equal(await fs.readFile('/game/winhttp.dll', 'utf8'), 'vanilla');
+    assert.equal(await fs.exists(`/game/${SESSION_FILE_NAME}`), false);
+  });
+
+  it('switches activeSwap en -> vi and isolates revertAddonDeployment per add-on', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/game/www/data', { recursive: true });
+    await fs.writeFile('/game/www/data/map.json', 'vanilla-map');
+    await fs.mkdir('/game/www/data.item-en', { recursive: true });
+    await fs.writeFile('/game/www/data.item-en/map.json', 'en-map');
+    await fs.mkdir('/game/www/data.item-vi', { recursive: true });
+    await fs.writeFile('/game/www/data.item-vi/map.json', 'vi-map');
+    await fs.mkdir('/addons/shim-x', { recursive: true });
+    await fs.writeFile('/addons/shim-x/helper.dll', 'helper-bin');
+
+    const swapManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'pre-translator',
+      name: 'Pre-Translator',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Swap addon',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      configSchema: [{ key: 'activeLang', type: 'select', label: 'Lang' }],
+      itemsSchema: [
+        { id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['www/data.item-*'], selectableAs: 'activeLang' },
+      ],
+      directorySwap: { itemCategoryId: 'packs', selectionSettingKey: 'activeLang', targetCandidates: ['www/data'] },
+      actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+    });
+    const shimManifest = makeShimManifest('shim-x', ['helper.dll']);
+
+    const engine = new AddonLifecycleEngine(fs);
+    await engine.prepareLaunch('/game', [
+      {
+        manifest: swapManifest,
+        installDir: '/addons/pre-translator',
+        cleanOnExit: false,
+        swapSelection: {
+          itemId: 'en',
+          itemCategoryId: 'packs',
+          itemRelPath: 'www/data.item-en',
+          targetRelPath: 'www/data',
+          backupSuffix: '.yumeshelf-orig',
+        },
+      },
+      { manifest: shimManifest, installDir: '/addons/shim-x', cleanOnExit: false },
+    ]);
+    assert.equal(await fs.readFile('/game/www/data/map.json', 'utf8'), 'en-map');
+    assert.equal(await fs.readFile('/game/helper.dll', 'utf8'), 'helper-bin');
+
+    // Switch activeSwap from en -> vi
+    await engine.prepareLaunch('/game', [
+      {
+        manifest: swapManifest,
+        installDir: '/addons/pre-translator',
+        cleanOnExit: false,
+        swapSelection: {
+          itemId: 'vi',
+          itemCategoryId: 'packs',
+          itemRelPath: 'www/data.item-vi',
+          targetRelPath: 'www/data',
+          backupSuffix: '.yumeshelf-orig',
+        },
+      },
+      { manifest: shimManifest, installDir: '/addons/shim-x', cleanOnExit: false },
+    ]);
+    assert.equal(await fs.readFile('/game/www/data/map.json', 'utf8'), 'vi-map');
+    assert.equal(await fs.readFile('/game/www/data.item-en/map.json', 'utf8'), 'en-map');
+
+    // Revert only pre-translator; shim-x stays intact
+    await engine.revertAddonDeployment('/game', 'pre-translator');
+    assert.equal(await fs.readFile('/game/www/data/map.json', 'utf8'), 'vanilla-map');
+    assert.equal(await fs.readFile('/game/www/data.item-vi/map.json', 'utf8'), 'vi-map');
+    assert.equal(await fs.readFile('/game/helper.dll', 'utf8'), 'helper-bin');
+  });
+
+  it('isolates Phase 4 selective rollback so untouched applied cleanOnExit:false add-ons are preserved', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/game', { recursive: true });
+    await fs.mkdir('/addons/addon-a', { recursive: true });
+    await fs.mkdir('/addons/addon-b', { recursive: true });
+    await fs.writeFile('/addons/addon-a/a.dll', 'bin-a');
+    await fs.writeFile('/addons/addon-b/b.dll', 'bin-b');
+    await fs.writeFile('/game/b.dll', 'vanilla-b');
+
+    const engine = new AddonLifecycleEngine(fs);
+    const addonA = makeShimManifest('addon-a', ['a.dll']);
+    const addonB = makeShimManifest('addon-b', ['b.dll']);
+
+    await engine.prepareLaunch('/game', [{ manifest: addonA, installDir: '/addons/addon-a', cleanOnExit: false }]);
+    const beforeState = await engine.readGameAddonState('/game');
+    assert.equal(beforeState.kind, 'v2');
+
+    const origCopy = fs.copyFile.bind(fs);
+    fs.copyFile = async (src, dst) => {
+      if (dst.endsWith('/b.dll')) {
+        throw new Error('simulated-copy-failure');
+      }
+      return origCopy(src, dst);
+    };
+
+    await assert.rejects(
+      () =>
+        engine.prepareLaunch('/game', [
+          { manifest: addonA, installDir: '/addons/addon-a', cleanOnExit: false },
+          { manifest: addonB, installDir: '/addons/addon-b', cleanOnExit: false },
+        ]),
+      /simulated-copy-failure/
+    );
+
+    // addon-b rolled back cleanly & vanilla-b restored; addon-a untouched
+    assert.equal(await fs.readFile('/game/b.dll', 'utf8'), 'vanilla-b');
+    assert.equal(await fs.readFile('/game/a.dll', 'utf8'), 'bin-a');
+    const afterState = await engine.readGameAddonState('/game');
+    assert.equal(afterState.kind, 'v2');
+    if (afterState.kind === 'v2' && beforeState.kind === 'v2') {
+      assert.deepEqual(afterState.state.addons['addon-a'], beforeState.state.addons['addon-a']);
+      assert.equal(afterState.state.addons['addon-b'], undefined);
+    }
+  });
+
+  it('handles UTF-8 BOM v2 journals, symlink session rejection, quarantine logging, and bounded fallback scan', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/game/d1/d2', { recursive: true });
+    await fs.mkdir('/game/data.yumeshelf-orig', { recursive: true });
+    const bomJournal = '\uFEFF' + JSON.stringify({
+      schemaVersion: 2,
+      sessionActive: false,
+      addons: {},
+    });
+    await fs.writeFile(`/game/${SESSION_FILE_NAME}`, bomJournal);
+
+    const logs: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+    const logger: AddonLogger = { warn: (msg, meta) => logs.push({ msg, meta }) };
+    const engine = new AddonLifecycleEngine(fs, {
+      logger,
+      nowFn: () => 1700000000000,
+      maxScanDepth: 2,
+      maxScanEntries: 3,
+    });
+
+    const parsedBom = await engine.readGameAddonState('/game');
+    assert.equal(parsedBom.kind, 'v2');
+    assert.equal(logs.length, 0);
+
+    // Corrupt journal triggers fallback scan (bounded -> single truncation summary) then quarantine
+    await fs.writeFile(`/game/${SESSION_FILE_NAME}`, '{not-json');
+    await engine.cleanupSession('/game');
+    assert.equal(await fs.exists(`/game/${SESSION_FILE_NAME}`), false);
+    assert.equal(await fs.exists(`/game/${SESSION_FILE_NAME}.corrupt.1700000000000`), true);
+    assert.equal(logs.some((l) => l.meta?.operation === 'lifecycle.quarantineJournal' && l.meta?.quarantineFileName === `${SESSION_FILE_NAME}.corrupt.1700000000000`), true);
+    assert.equal(logs.filter((l) => l.meta?.operation === 'lifecycle.fallbackScanTruncated').length, 1);
+
+    // Symlink .yumeshelf-session.json throws PATH_CONTAINMENT_VIOLATION without quarantining
+    const fsSym = new InMemoryAddonFileSystem();
+    await fsSym.mkdir('/game', { recursive: true });
+    fsSym.addSymlink(`/game/${SESSION_FILE_NAME}`, '/outside/file.json');
+    const symEngine = new AddonLifecycleEngine(fsSym);
+    await assert.rejects(
+      () => symEngine.readGameAddonState('/game'),
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+  });
+
+  it('rejects strict v2 ingress violations (mismatched addonId, non-boolean flags, overlapping activeSwap paths, non-string arrays)', async () => {
+    const engine = new AddonLifecycleEngine(new InMemoryAddonFileSystem());
+    const badPayloads = [
+      { schemaVersion: 2, sessionActive: 'yes', addons: {} },
+      { schemaVersion: 2, sessionActive: false, addons: { a: { addonId: 'b', stateHash: 'h', status: 'applied', cleanOnExit: false, deployedFiles: [], backedUpFiles: [], createdDirs: [] } } },
+      { schemaVersion: 2, sessionActive: false, addons: { a: { addonId: 'a', stateHash: 'h', status: 'weird', cleanOnExit: false, deployedFiles: [], backedUpFiles: [], createdDirs: [] } } },
+      { schemaVersion: 2, sessionActive: false, addons: { a: { addonId: 'a', stateHash: 'h', status: 'applied', cleanOnExit: 'no', deployedFiles: [], backedUpFiles: [], createdDirs: [] } } },
+      { schemaVersion: 2, sessionActive: false, addons: { a: { addonId: 'a', stateHash: 'h', status: 'applied', cleanOnExit: false, deployedFiles: [123], backedUpFiles: [], createdDirs: [] } } },
+      {
+        schemaVersion: 2,
+        sessionActive: false,
+        addons: {
+          a: {
+            addonId: 'a',
+            stateHash: 'h',
+            status: 'applied',
+            cleanOnExit: false,
+            deployedFiles: [],
+            backedUpFiles: [],
+            createdDirs: [],
+            activeSwap: {
+              targetRelPath: 'data',
+              origBackupRelPath: 'data/sub',
+              activeItemRelPath: 'data.item-en',
+              activeItemId: 'en',
+              itemCategoryId: 'tr',
+            },
+          },
+        },
+      },
+    ];
+
+    for (const payload of badPayloads) {
+      const fs = new InMemoryAddonFileSystem();
+      await fs.mkdir('/game', { recursive: true });
+      await fs.writeFile(`/game/${SESSION_FILE_NAME}`, JSON.stringify(payload));
+      const e = new AddonLifecycleEngine(fs);
+      const res = await e.readGameAddonState('/game');
+      assert.equal(res.kind, 'corrupt', `Expected payload ${JSON.stringify(payload)} to be rejected as corrupt`);
+    }
+    void engine;
+  });
+
+  it('dispatches companions via isCompanionVariantEligible and detects bidirectional prefix collisions', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/game/data', { recursive: true });
+    await fs.mkdir('/game/data.item-en', { recursive: true });
+    await fs.mkdir('/addons/cli', { recursive: true });
+    await fs.mkdir('/addons/shim/data', { recursive: true });
+    await fs.writeFile('/addons/shim/data/foo.json', '{}');
+
+    // Actions-only CLI without companionArgs -> companions.length === 0
+    const actionOnly = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'action-cli',
+      name: 'Action CLI',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Actions only',
+      engineCompatibility: '*',
+      category: 'utility',
+      entryPoint: 'dist/cli.mjs',
+      runtime: 'node',
+      actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+    }, { source: 'local' });
+    const engine = new AddonLifecycleEngine(fs);
+    const plan1 = await engine.prepareLaunch('/game', [
+      { manifest: actionOnly, installDir: '/addons/cli' },
+    ]);
+    assert.equal(plan1.companions.length, 0);
+
+    // Hybrid actions + companionArgs -> companions.length === 1
+    const hybrid = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'hybrid-cli',
+      name: 'Hybrid CLI',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Hybrid',
+      engineCompatibility: '*',
+      category: 'utility',
+      entryPoint: 'dist/cli.mjs',
+      runtime: 'node',
+      companionArgs: ['--watch'],
+      actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+    }, { source: 'local' });
+    const plan2 = await engine.prepareLaunch('/game', [
+      { manifest: hybrid, installDir: '/addons/cli' },
+    ]);
+    assert.equal(plan2.companions.length, 1);
+
+    // Empty launchEnv: {} without launchArgs -> no env mutation; launchArgs + empty launchEnv -> args kept
+    const emptyEnv = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'empty-env',
+      name: 'Empty Env',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Empty env',
+      engineCompatibility: '*',
+      category: 'utility',
+      launchArgs: ['--flag'],
+      launchEnv: {},
+    });
+    const plan3 = await engine.prepareLaunch('/game', [
+      { manifest: emptyEnv, installDir: '/addons/cli' },
+    ]);
+    assert.deepEqual(plan3.launchArgs, ['--flag']);
+    assert.deepEqual(plan3.launchEnv, {});
+
+    // Bidirectional prefix-overlap collision: directorySwap 'data' vs shim 'data/foo.json'
+    const swapAddon = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'swap-a',
+      name: 'Swap A',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Swap',
+      engineCompatibility: '*',
+      category: 'translation',
+      configSchema: [{ key: 'lang', type: 'select', label: 'Lang' }],
+      itemsSchema: [{ id: 'tr', label: 'TR', kind: 'directory-pattern', root: 'gameDir', patterns: ['data.item-*'], selectableAs: 'lang' }],
+      directorySwap: { itemCategoryId: 'tr', selectionSettingKey: 'lang', targetCandidates: ['data'] },
+      actions: [{ id: 'go', label: 'Go', argsTemplate: [] }],
+    });
+    const shimB = makeShimManifest('shim-b', ['data/foo.json']);
+    await assert.rejects(
+      () =>
+        engine.prepareLaunch('/game', [
+          {
+            manifest: swapAddon,
+            installDir: '/addons/cli',
+            swapSelection: {
+              itemId: 'en',
+              itemCategoryId: 'tr',
+              itemRelPath: 'data.item-en',
+              targetRelPath: 'data',
+              backupSuffix: '.yumeshelf-orig',
+            },
+          },
+          { manifest: shimB, installDir: '/addons/shim' },
+        ]),
+      (err: unknown) => err instanceof ShimFileCollisionError
+    );
   });
 });

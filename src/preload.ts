@@ -220,6 +220,12 @@ const api: ElectronAPI = {
             ipcRenderer.removeListener('addons:task-event', handler);
         };
     },
+    listGameAddonItems: (gameKey: string, addonId: string) =>
+        ipcRenderer.invoke('addons:list-items', { gameKey, addonId }),
+    deleteGameAddonItem: (gameKey: string, addonId: string, categoryId: string, itemId: string) =>
+        ipcRenderer.invoke('addons:delete-item', { gameKey, addonId, categoryId, itemId }),
+    cleanGameAddonDeployment: (gameKey: string, addonId: string) =>
+        ipcRenderer.invoke('addons:clean-deployed', { gameKey, addonId }),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

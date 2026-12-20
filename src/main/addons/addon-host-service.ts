@@ -7,10 +7,12 @@ import {
   AddonSessionCoordinator,
   CompanionSupervisor,
   InstalledAddonStore,
+  ManagedItemsService,
   NodeAddonFileSystem,
   SSRFValidator,
   SentRequestsStore,
   TaskRunnerService,
+  buildCanonicalFolderKey,
   resolveDefaultAddonDataDir,
   resolveRegistryUrlFromEnv,
   type AddonCredentialField,
@@ -27,7 +29,10 @@ import {
   type EnqueueAddonTaskParams,
   type GameAddonCompatibilityEntry,
   type GameAddonConfig,
+  type GameAddonItemsSnapshot,
+  type GameFolderEntry,
   type IAddonFileSystem,
+  type IAddonSessionGamePort,
   type InstalledAddonRecord,
   type KillTreeFn,
   type ListCatalogResult,
@@ -36,6 +41,7 @@ import {
   type SessionGameRecordView,
   type TaskSpawnFn,
 } from '@yumeshelf/addons';
+import type { GameAddonItemsDeleteResult } from '../../shared/types/ipc';
 import type { GameEngineProfile } from '@yumeshelf/engine';
 import { buildLogicalGameId } from '../library-state/continuity';
 import type { StoredGameRecord } from '../library-state/migrations';
@@ -86,7 +92,7 @@ export interface AddonHostServiceOptions {
     Partial<
       Pick<
         ReturnType<typeof import('../library-state/index').createLibraryState>,
-        'getPendingMigratedAddons' | 'clearPendingMigratedAddon'
+        'getPendingMigratedAddons' | 'clearPendingMigratedAddon' | 'resolveLibraryConfig'
       >
     >;
   readonly playtimeSessionManager: Pick<PlaytimeSessionManager, 'registerSessionLifecycleHook' | 'isGameActive'>;
@@ -244,6 +250,7 @@ export class AddonHostService {
 
   private readonly catalogCoordinator: AddonCatalogCoordinator;
   private readonly docFetcher: AddonDocFetcher;
+  private readonly managedItemsService: ManagedItemsService;
   private readonly sessionCoordinator: AddonSessionCoordinator;
 
   private readonly disposeAbortController = new AbortController();
@@ -408,6 +415,7 @@ export class AddonHostService {
           return 0;
         },
       },
+      onBeforeUninstall: (addonId) => this.managedItemsService.revertAllPersistedForAddon(addonId),
     });
 
     this.docFetcher = new AddonDocFetcher({
@@ -427,6 +435,69 @@ export class AddonHostService {
       setLastKnownCatalog: (addons) => this.catalogCoordinator.setLastKnownCatalog(addons),
     });
 
+    const gamePort: IAddonSessionGamePort = {
+      getGameRecord: async (gameKey): Promise<SessionGameRecordView | null> => {
+        const record = (await this.libraryState.getGameRecord(gameKey)) as StoredGameRecord | null;
+        return record ?? null;
+      },
+      listAllGameFolderPaths: async () => {
+        const db = await this.libraryState.loadDB();
+        const allRecords: unknown[] = [
+          ...Object.values(db?.games ?? {}),
+          ...Object.values(db?.archivedGames ?? {}),
+        ];
+        const folderPaths: string[] = [];
+        for (const rec of allRecords) {
+          const folderPath =
+            rec !== null && typeof rec === 'object'
+              ? (rec as { folderPath?: unknown }).folderPath
+              : undefined;
+          if (typeof folderPath === 'string' && folderPath.trim().length > 0) {
+            folderPaths.push(folderPath);
+          }
+        }
+        return folderPaths;
+      },
+      listAllGameFolderEntries: async (): Promise<readonly GameFolderEntry[]> => {
+        const db = await this.libraryState.loadDB();
+        const entries: GameFolderEntry[] = [];
+        const sources = [
+          ...Object.entries(db?.games ?? {}),
+          ...Object.entries(db?.archivedGames ?? {}),
+        ];
+        for (const [gameKey, rawRec] of sources) {
+          if (!isSafeRecordKey(gameKey) || !rawRec || typeof rawRec !== 'object') {
+            continue;
+          }
+          const rec = rawRec as StoredGameRecord;
+          if (typeof rec.folderPath !== 'string' || rec.folderPath.trim().length === 0) {
+            continue;
+          }
+          const logicalGameId = buildLogicalGameId({ ...rec, gameKey });
+          entries.push({
+            gameKey,
+            folderPath: rec.folderPath,
+            ...(logicalGameId ? { logicalGameId } : {}),
+          });
+        }
+        return entries;
+      },
+      isGameActive: (gameKey) => this.playtimeSessionManager.isGameActive(gameKey),
+    };
+
+    this.managedItemsService = new ManagedItemsService({
+      fs: this.fs,
+      addonDataDir,
+      installedStore: this.installedStore,
+      lifecycleEngine: this.lifecycleEngine,
+      gamePort,
+      hasBlockingTaskForGame: (k) => this.taskRunner.hasBlockingTaskForGame(k),
+      isGameLaunching: (k) => this.sessionCoordinator.isGameLaunching(k),
+      withGameMutationLock: (k, fn) => this.sessionCoordinator.withGameMutationLock(k, fn),
+      targetPlatform: this.targetPlatform,
+      logger: this.logger,
+    });
+
     this.sessionCoordinator = new AddonSessionCoordinator({
       addonsDir: options.addonsDir,
       addonDataDir,
@@ -443,31 +514,10 @@ export class AddonHostService {
       ...(options.getBaseEnv !== undefined ? { getBaseEnv: options.getBaseEnv } : {}),
       signal: this.disposeAbortController.signal,
       logger: this.logger,
-      gamePort: {
-        getGameRecord: async (gameKey): Promise<SessionGameRecordView | null> => {
-          const record = (await this.libraryState.getGameRecord(gameKey)) as StoredGameRecord | null;
-          return record ?? null;
-        },
-        listAllGameFolderPaths: async () => {
-          const db = await this.libraryState.loadDB();
-          const allRecords: unknown[] = [
-            ...Object.values(db?.games ?? {}),
-            ...Object.values(db?.archivedGames ?? {}),
-          ];
-          const folderPaths: string[] = [];
-          for (const rec of allRecords) {
-            const folderPath =
-              rec !== null && typeof rec === 'object'
-                ? (rec as { folderPath?: unknown }).folderPath
-                : undefined;
-            if (typeof folderPath === 'string' && folderPath.trim().length > 0) {
-              folderPaths.push(folderPath);
-            }
-          }
-          return folderPaths;
-        },
-        isGameActive: (gameKey) => this.playtimeSessionManager.isGameActive(gameKey),
-      },
+      getGlobalCleanOnExitMode: async () =>
+        (await this.libraryState.resolveLibraryConfig?.())?.addonCleanOnExitMode ?? 'default',
+      managedItems: this.managedItemsService,
+      gamePort,
       credentials: {
         getStatus: (addonId, schema) => this.credentialVault.getStatus(addonId, schema),
         resolveEnvForAddon: (addonId, schema) =>
@@ -610,6 +660,91 @@ export class AddonHostService {
     return this.catalogCoordinator.setExternalExecutable(addonId, exePath);
   }
 
+  private async isGameLogicalGroupActive(gameKey: string): Promise<boolean> {
+    if (this.playtimeSessionManager.isGameActive(gameKey)) {
+      return true;
+    }
+    const db = await this.libraryState.loadDB();
+    const games = db?.games && typeof db.games === 'object' ? db.games : undefined;
+    const archivedGames =
+      db?.archivedGames && typeof db.archivedGames === 'object' ? db.archivedGames : undefined;
+
+    let record: StoredGameRecord | undefined;
+    if (isSafeRecordKey(gameKey)) {
+      if (games && Object.prototype.hasOwnProperty.call(games, gameKey)) {
+        const raw = games[gameKey];
+        if (raw && typeof raw === 'object') {
+          record = raw as StoredGameRecord;
+        }
+      }
+      if (!record && archivedGames && Object.prototype.hasOwnProperty.call(archivedGames, gameKey)) {
+        const raw = archivedGames[gameKey];
+        if (raw && typeof raw === 'object') {
+          record = raw as StoredGameRecord;
+        }
+      }
+    }
+
+    const logicalId = record
+      ? buildLogicalGameId({ ...record, gameKey })
+      : gameKey.startsWith('game:') || gameKey.startsWith('path:')
+        ? gameKey
+        : '';
+
+    const folderKeys = new Set<string>();
+    if (typeof record?.folderPath === 'string' && record.folderPath.trim().length > 0) {
+      folderKeys.add(buildCanonicalFolderKey(record.folderPath, this.targetPlatform));
+    }
+
+    const sources: Array<[string, unknown]> = [
+      ...(games ? Object.entries(games) : []),
+      ...(archivedGames ? Object.entries(archivedGames) : []),
+    ];
+
+    if (!record && logicalId) {
+      for (const [k, rawRec] of sources) {
+        if (!isSafeRecordKey(k) || !rawRec || typeof rawRec !== 'object') {
+          continue;
+        }
+        const rec = rawRec as StoredGameRecord;
+        if (buildLogicalGameId({ ...rec, gameKey: k }) === logicalId) {
+          if (typeof rec.folderPath === 'string' && rec.folderPath.trim().length > 0) {
+            folderKeys.add(buildCanonicalFolderKey(rec.folderPath, this.targetPlatform));
+          }
+        }
+      }
+    }
+
+    if (logicalId && this.playtimeSessionManager.isGameActive(logicalId)) {
+      return true;
+    }
+
+    for (const [k, rawRec] of sources) {
+      if (!isSafeRecordKey(k) || !rawRec || typeof rawRec !== 'object') {
+        continue;
+      }
+      const rec = rawRec as StoredGameRecord;
+      const recLogicalId = buildLogicalGameId({ ...rec, gameKey: k });
+      const recFolderKey =
+        typeof rec.folderPath === 'string' && rec.folderPath.trim().length > 0
+          ? buildCanonicalFolderKey(rec.folderPath, this.targetPlatform)
+          : '';
+      const matchesLogical = Boolean(logicalId && recLogicalId === logicalId);
+      const matchesFolder = Boolean(recFolderKey && folderKeys.has(recFolderKey));
+      if (!matchesLogical && !matchesFolder) {
+        continue;
+      }
+      if (
+        this.playtimeSessionManager.isGameActive(k) ||
+        (Boolean(recLogicalId) && this.playtimeSessionManager.isGameActive(recLogicalId))
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   public async setGameAddonConfig(
     gameKey: string,
     config: GameAddonConfig
@@ -620,12 +755,12 @@ export class AddonHostService {
     }
     assertValidAddonId(config.addonId);
 
-    if (this.playtimeSessionManager.isGameActive(gameKey)) {
+    if (await this.isGameLogicalGroupActive(gameKey)) {
       throw new Error(`Cannot modify add-on configuration while game "${gameKey}" is active`);
     }
 
     return this.catalogCoordinator.enqueueForAddon(config.addonId, async () => {
-      if (this.playtimeSessionManager.isGameActive(gameKey)) {
+      if (await this.isGameLogicalGroupActive(gameKey)) {
         throw new Error(`Cannot modify add-on configuration while game "${gameKey}" is active`);
       }
       return this.libraryState.setGameAddonConfig(gameKey, config);
@@ -639,15 +774,88 @@ export class AddonHostService {
     assertValidGameKey(gameKey);
     assertValidAddonId(addonId);
 
-    if (this.playtimeSessionManager.isGameActive(gameKey)) {
+    if (await this.isGameLogicalGroupActive(gameKey)) {
       throw new Error(`Cannot remove add-on configuration while game "${gameKey}" is active`);
     }
 
     return this.catalogCoordinator.enqueueForAddon(addonId, async () => {
-      if (this.playtimeSessionManager.isGameActive(gameKey)) {
+      if (await this.isGameLogicalGroupActive(gameKey)) {
         throw new Error(`Cannot remove add-on configuration while game "${gameKey}" is active`);
       }
       return this.libraryState.removeGameAddonConfig(gameKey, addonId);
+    });
+  }
+
+  public async listGameAddonItems(
+    gameKey: string,
+    addonId: string
+  ): Promise<GameAddonItemsSnapshot> {
+    assertValidGameKey(gameKey);
+    assertValidAddonId(addonId);
+    return this.managedItemsService.listItemsForGameAddon(gameKey, addonId);
+  }
+
+  public async deleteGameAddonItem(
+    gameKey: string,
+    addonId: string,
+    categoryId: string,
+    itemId: string
+  ): Promise<GameAddonItemsDeleteResult> {
+    assertValidGameKey(gameKey);
+    assertValidAddonId(addonId);
+
+    return this.catalogCoordinator.enqueueForAddon(addonId, async () => {
+      const result = await this.managedItemsService.deleteItem(
+        gameKey,
+        addonId,
+        categoryId,
+        itemId
+      );
+
+      let updatedAddons: GameAddonConfig[] | undefined;
+      if (result.clearedSettingKey && result.clearedSettingValue !== undefined) {
+        const gameRecord = (await this.libraryState.getGameRecord(
+          gameKey
+        )) as StoredGameRecord | null;
+        const existingAddonCfg = Array.isArray(gameRecord?.addons)
+          ? gameRecord.addons.find((entry) => entry && entry.addonId === addonId)
+          : undefined;
+        if (
+          existingAddonCfg?.settings !== undefined &&
+          Object.prototype.hasOwnProperty.call(existingAddonCfg.settings, result.clearedSettingKey) &&
+          existingAddonCfg.settings[result.clearedSettingKey] === result.clearedSettingValue
+        ) {
+          const nextSettings = { ...existingAddonCfg.settings };
+          delete nextSettings[result.clearedSettingKey];
+          updatedAddons = await this.libraryState.setGameAddonConfig(gameKey, {
+            addonId,
+            enabled: existingAddonCfg.enabled,
+            settings: nextSettings,
+            ...(existingAddonCfg.cleanOnExit !== undefined
+              ? { cleanOnExit: existingAddonCfg.cleanOnExit }
+              : {}),
+          });
+        }
+      }
+
+      const snapshot = await this.managedItemsService.listItemsForGameAddon(gameKey, addonId);
+      return {
+        snapshot,
+        ...(updatedAddons !== undefined ? { updatedAddons } : {}),
+      };
+    });
+  }
+
+  public async cleanGameAddonDeployment(
+    gameKey: string,
+    addonId: string
+  ): Promise<GameAddonItemsSnapshot> {
+    assertValidGameKey(gameKey);
+    assertValidAddonId(addonId);
+
+    return this.catalogCoordinator.enqueueForAddon(addonId, async () => {
+      await this.managedItemsService.cleanPersistedDeployment(gameKey, addonId);
+      return this.managedItemsService.listItemsForGameAddon(gameKey, addonId);
     });
   }
 

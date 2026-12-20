@@ -2,8 +2,8 @@
 
 - **Change Mode:** `BROWNFIELD`
 - **Spec Depth:** `CONCRETE`
-- **Review Status:** `TO_BE_REVIEWED`
-- **Reviewed-At-Commit:** `99c93526fc156c73281ab3130ab85ff9c3e41e44`
+- **Review Status:** `VERIFIED`
+- **Reviewed-At-Commit:** `7c28381e995ae607213135852ddffc81e4676662`
 
 ## Problem Statement
 YumeShelf's current add-on lifecycle (`packages/yume-addons/`) and UI have four structural limitations:
@@ -41,7 +41,7 @@ Upgrade YumeShelf's add-on platform (`minAppVersion: "3.2.0"`) with four orthogo
 - **`O(1)` `directorySwap` Contract:**
   - Declares `{ itemCategoryId, selectionSettingKey, targetCandidates, backupSuffix? }` (default `backupSuffix: '.yumeshelf-orig'`).
   - Target directory and source item directory MUST reside strictly inside `gameDirReal` (same volume, no symlinks, containment verified before every `rename`).
-  - Reuse `IAddonFileSystem.rename` (whose `NodeAddonFileSystem` already implements `EBUSY`/`EPERM`/`EACCES` retry with injectable `sleepFn`) and `IAddonFileSystem.rm` directly — zero duplicate leaf retry loops.
+  - Route swaps through `IAddonFileSystem.rename` and `IAddonFileSystem.rm` after extracting a shared `renameWithRetry` helper (`EBUSY`/`EPERM`/`EACCES` with existing `RENAME_RETRY_DELAYS_MS`, `TRANSIENT_RENAME_CODES`, and injectable `sleepFn`) inside `NodeAddonFileSystem` (`fs-adapter.ts`) so both `writeFileAtomic` and `rename` share it — zero duplicate leaf retry loops.
   - Swap sequence with journal persistence before/after each step: (1) locate live target from `targetCandidates` (or descriptor `swapTarget` restricted to `targetCandidates`), (2) `fs.rename(target, origBackupPath)`, (3) `fs.rename(itemDirPath, target)` (on failure, restore `origBackupPath -> target`), (4) commit `status: 'applied'` with `activeSwap` record.
   - Idempotent 4-state physical-evidence recovery on `applying`/`reverting`: (1) `origBackup` + `target` exist & `activeItem` absent -> `rename(target, activeItem)` then `rename(origBackup, target)`; (2) `origBackup` + `activeItem` exist & `target` absent (crash mid-swap) -> `rename(origBackup, target)` only; (3) `origBackup` absent & `target` exists (never started) -> drop journal entry only; (4) any other externally tampered combination -> fail fast with typed `AddonError('SWAP_STATE_CORRUPT')` without overwriting or deleting.
   - **Pre-Task Auto-Revert Invariant:** Before executing any task on an add-on that currently holds an `activeSwap` in `gameDir` (while game is not running), `AddonSessionCoordinator.enqueueTask` automatically calls `lifecycleEngine.revertAddonDeployment(gameDir, addonId)` (`O(1)`, `<1ms`). This guarantees pristine original source directories during task execution, eliminates `rename` collisions when re-translating the currently active language, and keeps add-on CLIs completely decoupled from `.yumeshelf-orig` host internals.
@@ -63,7 +63,7 @@ Upgrade YumeShelf's add-on platform (`minAppVersion: "3.2.0"`) with four orthogo
 - **`INTENTIONALLY_CHANGED`**: `.yumeshelf-session.json` advances from `schemaVersion: 1` to `schemaVersion: 2` with full backward-compatible recovery of existing `v1` session files.
 
 ## Testing Decisions
-- **In-Memory MultiOS Tests (`packages/yume-addons/tests/`):** Test strategy-free capability manifest parsing (plus legacy `strategy` backward compatibility), `pinnedActions` validation (`"actions_tab"` sentinel, reserved ID collision, dangling/duplicate IDs), `resolveAddonCapabilities` / `resolvePinnedMenuEntries` (including anti-ghost-pin invariant), 3-tier `cleanOnExit` truth table, `v1 -> v2` session recovery, desired-state diffing (`0ms` no-op, disable revert, switch swap, `EBUSY` retry rollback), `ManagedItemsService` scanning/sizing/symlink rejection/active-item auto-revert delete, and capability-driven task enqueueing across `win32`/`linux`/`darwin` using `MockAddonFileSystem` / temp dirs.
+- **In-Memory MultiOS Tests (`packages/yume-addons/tests/`):** Test strategy-free capability manifest parsing (plus legacy `strategy` backward compatibility), `pinnedActions` validation (`"actions_tab"` sentinel, reserved ID collision, dangling/duplicate IDs), `resolveAddonCapabilities` / `resolvePinnedMenuEntries` (including anti-ghost-pin invariant), 3-tier `cleanOnExit` truth table, `v1 -> v2` session recovery, desired-state diffing (`0ms` no-op, disable revert, switch swap, `EBUSY` retry rollback), `ManagedItemsService` scanning/sizing/symlink rejection/active-item auto-revert delete, and capability-driven task enqueueing across `win32`/`linux`/`darwin` using `InMemoryAddonFileSystem` / temp dirs.
 - **Main & IPC Integration Tests (`src/main/`):** Test `LibraryConfig.addonCleanOnExitMode` and `GameAddonConfig.cleanOnExit` persistence/normalization, `AddonHostService` active-game lock enforcement on `delete-item`/`clean-deployed`, and `AddonsIpcController` sender-frame & payload ingress validation.
 - **Renderer Component Tests (`src/renderer/`):** Test `AddonsGameTab` (no inline task action buttons; capability-driven toggle visibility), `AddonDetailView` `'actions'` default-priority subtab + deep-link `initialSubTab` + `'items'` subtab category switching & focus retention on item deletion, `GameCardAddonsSubmenu` `resolvePinnedMenuEntries` rendering & `"actions_tab"` modal deep-link, `AddonSettingsForm` dynamic select options & `cleanOnExit` override, and `SettingsGeneralTab` global `addonCleanOnExitMode` selector.
 - **Registry Validator Single-Source Tests (`packages/yume-addons/tests/manifest-validator-bundle.test.ts` & `D:\Projects\addon-registry\scripts\verify-hashes.test.mjs`):** Verify zero-dependency `dist/manifest-validator.mjs` bundle imports only `node:*` built-ins and delegates `build-registry.mjs` directly to `parseAddonManifest(..., { source: 'registry' })`, catching both Epic 37 fields (strategy-free capability manifests, `pinnedActions`, `cleanOnExitDefault`, `itemsSchema`, `directorySwap`, `actions` + `variants[].runtime`) and previously unvalidated fields (`configSchema`, `credentialsSchema`, `shimTemplates`, `actions[]`).
@@ -81,4 +81,4 @@ Upgrade YumeShelf's add-on platform (`minAppVersion: "3.2.0"`) with four orthogo
 - `05` — Renderer UI (`Actions` Tab, `Items` Tab, `pinnedActions` Menu, Dynamic Selectors, `Clean on Exit` Controls & 5-Locale i18n) (`tickets/05-renderer-items-tab-and-settings-ui.md`) — *Blocked by: `04`*
 - `06` — Single-Source Manifest Validator Bundle (`@yumeshelf/addons` -> `yumeshelf/addon-registry`) (`tickets/06-addon-registry-validator-parity.md`) — *Blocked by: `01`*
 
-**Critical Path:** `01 -> 02 -> 03 -> 04 -> 05` (with `06` parallelizable after `01`).
+**Critical Path:** `01 -> 02 -> 03 -> 04 -> 05` (with `06` parallelizable after `01`; run `06` sequentially or in an isolated git worktree because its `dist/` clean step can race with concurrent `02`/`03` `npm run test:addons` runs in the same working tree).

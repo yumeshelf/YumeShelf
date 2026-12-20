@@ -1,7 +1,16 @@
 import type { SaveEditorTranslationConfig } from '@yumeshelf/translator/types';
-import type { GameAddonConfig } from '@yumeshelf/addons';
+import type {
+  AddonCleanOnExitGlobalMode,
+  GameAddonCleanOnExitOverride,
+  GameAddonConfig,
+} from '@yumeshelf/addons';
 
-export type { GameAddonConfig, SaveEditorTranslationConfig };
+export type {
+  AddonCleanOnExitGlobalMode,
+  GameAddonCleanOnExitOverride,
+  GameAddonConfig,
+  SaveEditorTranslationConfig,
+};
 
 export interface GameEntry {
   gameKey: string;
@@ -56,4 +65,5 @@ export interface LibraryConfig extends LibraryPathConfig {
   preferredLocale?: string;
   folderAliases?: Record<string, string>;
   saveEditorTranslation?: SaveEditorTranslationConfig;
+  addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
 }

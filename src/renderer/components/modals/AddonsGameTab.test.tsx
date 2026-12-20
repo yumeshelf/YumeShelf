@@ -37,6 +37,7 @@ function makeManifest(overrides: Partial<AddonManifest> = {}): AddonManifest {
     engineCompatibility: ['Unity'],
     category: 'translation',
     strategy: 'launch-args',
+    launchArgs: ['--flag'],
     ...overrides,
   } as AddonManifest;
 }
@@ -339,60 +340,12 @@ describe('AddonsGameTab (via AddonsManagerModal)', () => {
     );
 
     const taskRow = await screen.findByTestId('game-addon-row-addon-task-tool');
-    // No launch-bound enable checkbox on strategy="task" row
+    // No launch-bound enable checkbox on actions-only row
     expect(within(taskRow).queryByRole('checkbox')).toBeNull();
-
-    const translateBtn = screen.getByTestId('task-action-btn-addon-task-tool-translate');
-    const revertBtn = screen.getByTestId('task-action-btn-addon-task-tool-revert');
-    const inspectBtn = screen.getByTestId('task-action-btn-addon-task-tool-inspect');
-
-    // Parameterized action opens addon-task-input modal via OverlayProvider
-    fireEvent.click(translateBtn);
-    expect(screen.getByTestId('task-modal-probe')).toHaveTextContent('addon-task-tool:translate');
-
-    // Non-parameterized action with missing credentials surfaces inline prompt + Settings deep-link
-    await act(async () => {
-      fireEvent.click(revertBtn);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(runAddonTask).not.toHaveBeenCalled();
-    expect(screen.getByTestId('addons-game-tab-missing-credentials')).toHaveTextContent('API Key');
-
-    // Second click (now credentials configured) dispatches runAddonTask directly
-    await act(async () => {
-      fireEvent.click(revertBtn);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(runAddonTask).toHaveBeenCalledWith({
-      gameKey: 'game-rpgm-1',
-      addonId: 'addon-task-tool',
-      actionId: 'revert',
-    });
-
-    // Running game locks mutating actions via aria-disabled (focusable) while leaving read-only Inspect enabled
-    act(() => {
-      store.setGameRunning('game-rpgm-1', true);
-    });
-    expect(revertBtn).toHaveAttribute('aria-disabled', 'true');
-    expect((revertBtn as HTMLButtonElement).disabled).toBe(false);
-    expect(revertBtn).toHaveAttribute('title', 'Stop the game before changing add-ons.');
-    expect(inspectBtn).toHaveAttribute('aria-disabled', 'false');
-
-    runAddonTask.mockClear();
-    fireEvent.click(revertBtn);
-    expect(runAddonTask).not.toHaveBeenCalled();
-
-    await act(async () => {
-      fireEvent.click(inspectBtn);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(runAddonTask).toHaveBeenCalledWith({
-      gameKey: 'game-rpgm-1',
-      addonId: 'addon-task-tool',
-      actionId: 'inspect',
-    });
+    // Inline task action buttons were moved to the AddonDetailView Actions tab
+    expect(taskRow.querySelector('.addons-task-action-group')).toBeNull();
+    expect(screen.queryByTestId('task-action-btn-addon-task-tool-translate')).toBeNull();
+    expect(screen.queryByTestId('task-action-btn-addon-task-tool-revert')).toBeNull();
+    expect(screen.queryByTestId('task-action-btn-addon-task-tool-inspect')).toBeNull();
   });
 });

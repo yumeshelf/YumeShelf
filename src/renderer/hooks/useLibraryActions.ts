@@ -441,7 +441,14 @@ export function useLibraryActions({
           }
           case 'manage-addons': {
             if (!key) return;
-            openModal('addons-manager', { gameKey: key, initialTab: 'game' });
+            openModal('addons-manager', {
+              gameKey: key,
+              initialTab: 'game',
+              ...(payload?.focusAddonId ? { focusAddonId: payload.focusAddonId } : {}),
+              ...(payload?.initialDetailSubTab
+                ? { initialDetailSubTab: payload.initialDetailSubTab }
+                : {}),
+            });
             break;
           }
           case 'toggle-addon': {
@@ -457,6 +464,9 @@ export function useLibraryActions({
                 addonId,
                 enabled: nextEnabled,
                 ...(existing?.settings ? { settings: existing.settings } : {}),
+                ...(existing?.cleanOnExit !== undefined
+                  ? { cleanOnExit: existing.cleanOnExit }
+                  : {}),
               });
               store.updateGame(key, { addons: updatedAddons });
             } catch (err) {

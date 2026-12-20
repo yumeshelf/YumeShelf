@@ -209,6 +209,7 @@ describe('xunity-autotranslator shim parity', () => {
         manifest,
         installDir: '/addons/xunity-autotranslator',
         variantIndex: 0,
+        cleanOnExit: true,
       },
     ]);
 

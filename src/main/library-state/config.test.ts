@@ -1442,4 +1442,22 @@ describe('Library Path Mutation Seams & Storage Canonicalization (Ticket 01.4.1.
             warnSpy.mockRestore();
         });
     });
+
+    describe('addonCleanOnExitMode persistence & normalization', () => {
+        it('accepts default | always | never via updateLibraryConfig and normalizes invalid values to default without spurious writes', async () => {
+            const context = createMutationContext({});
+            expect(normalizeLibraryConfigShape({}).addonCleanOnExitMode).toBe('default');
+            expect(normalizeLibraryConfigShape({ addonCleanOnExitMode: 'always' }).addonCleanOnExitMode).toBe('always');
+            expect(normalizeLibraryConfigShape({ addonCleanOnExitMode: 'never' }).addonCleanOnExitMode).toBe('never');
+            expect(normalizeLibraryConfigShape({ addonCleanOnExitMode: 'bogus' }).addonCleanOnExitMode).toBe('default');
+
+            const updated = await updateLibraryConfig(context, { addonCleanOnExitMode: 'always' });
+            expect(updated?.addonCleanOnExitMode).toBe('always');
+            expect(context.getDb().config.addonCleanOnExitMode).toBe('always');
+
+            const normalized = await updateLibraryConfig(context, { addonCleanOnExitMode: 'invalid' as any });
+            expect(normalized?.addonCleanOnExitMode).toBe('default');
+            expect(context.getDb().config.addonCleanOnExitMode).toBe('default');
+        });
+    });
 });

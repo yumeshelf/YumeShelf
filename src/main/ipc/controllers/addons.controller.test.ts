@@ -1073,4 +1073,169 @@ describe('AddonsIpcController', () => {
     expect(clearRes).toEqual(clearedRecords);
     expect(setExternalExecutable).toHaveBeenLastCalledWith('luna-addon', null);
   });
+
+  it('registers addons:list-items, addons:delete-item, and addons:clean-deployed with fail-closed senderFrame and strict ingress validation', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const mockSnapshot = {
+      gameKey: 'game-1',
+      addonId: 'rpgm-pretranslator',
+      hasPersistedDeployment: true,
+      categories: [],
+    };
+    const mockDeleteResult = {
+      snapshot: mockSnapshot,
+      updatedAddons: [{ addonId: 'rpgm-pretranslator', enabled: true }],
+    };
+
+    const listGameAddonItems = vi.fn(async () => mockSnapshot);
+    const deleteGameAddonItem = vi.fn(async () => mockDeleteResult);
+    const cleanGameAddonDeployment = vi.fn(async () => mockSnapshot);
+
+    const { handlers } = createHarness({
+      paths: { indexHtmlPath: '/app/dist/index.html' },
+      addonHostService: {
+        listGameAddonItems,
+        deleteGameAddonItem,
+        cleanGameAddonDeployment,
+      },
+    });
+
+    const validEvt = createMockEvent({ frameUrl: 'file:///app/dist/index.html' });
+    const missingEvt = { senderFrame: undefined } as any;
+    const evilEvt = createMockEvent({ frameUrl: 'https://evil.example.com' });
+
+    // Valid calls succeed and forward exact payloads
+    expect(
+      await handlers.get('addons:list-items')!(validEvt.event, {
+        gameKey: 'game-1',
+        addonId: 'rpgm-pretranslator',
+      })
+    ).toEqual(mockSnapshot);
+    expect(
+      await handlers.get('addons:delete-item')!(validEvt.event, {
+        gameKey: 'game-1',
+        addonId: 'rpgm-pretranslator',
+        categoryId: 'translations',
+        itemId: 'cache/abc123',
+      })
+    ).toEqual(mockDeleteResult);
+    expect(
+      await handlers.get('addons:clean-deployed')!(validEvt.event, {
+        gameKey: 'game-1',
+        addonId: 'rpgm-pretranslator',
+      })
+    ).toEqual(mockSnapshot);
+
+    // Fail-closed sender-frame checks across all 3 channels
+    for (const ch of ['addons:list-items', 'addons:delete-item', 'addons:clean-deployed']) {
+      await expect(handlers.get(ch)!(missingEvt, { gameKey: 'g', addonId: 'a' })).rejects.toThrow(
+        'disallowed-sender-frame'
+      );
+      await expect(handlers.get(ch)!(evilEvt.event, { gameKey: 'g', addonId: 'a' })).rejects.toThrow(
+        'disallowed-sender-frame'
+      );
+    }
+
+    // Strict unset-origin fail-closed check
+    const unsetOriginHarness = createHarness({
+      paths: {},
+      addonHostService: { listGameAddonItems, deleteGameAddonItem, cleanGameAddonDeployment },
+    });
+    const prevVite = process.env.VITE_DEV_SERVER_URL;
+    delete process.env.VITE_DEV_SERVER_URL;
+    try {
+      for (const ch of ['addons:list-items', 'addons:delete-item', 'addons:clean-deployed']) {
+        await expect(
+          unsetOriginHarness.handlers.get(ch)!(validEvt.event, { gameKey: 'g', addonId: 'a' })
+        ).rejects.toThrow('disallowed-sender-frame');
+      }
+    } finally {
+      if (prevVite !== undefined) {
+        process.env.VITE_DEV_SERVER_URL = prevVite;
+      }
+    }
+
+    // Rejects unknown keys and unsafe itemIds
+    await expect(
+      handlers.get('addons:list-items')!(validEvt.event, { gameKey: 'g', addonId: 'a', extra: true })
+    ).rejects.toThrow('disallowed-list-items-key:extra');
+    await expect(
+      handlers.get('addons:delete-item')!(validEvt.event, {
+        gameKey: 'g',
+        addonId: 'a',
+        categoryId: 'INVALID_UPPER',
+        itemId: 'en',
+      })
+    ).rejects.toThrow('invalid-item-category-id');
+    for (const badId of ['', '../escape', 'a\\b', 'a:b', 'trailing.', 'trailing ', '__proto__']) {
+      await expect(
+        handlers.get('addons:delete-item')!(validEvt.event, {
+          gameKey: 'g',
+          addonId: 'a',
+          categoryId: 'translations',
+          itemId: badId,
+        })
+      ).rejects.toThrow('invalid-item-id');
+    }
+  });
+
+  it('validates cleanOnExit matrix and rejects unknown keys in validateGameAddonConfig', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const setGameAddonConfig = vi.fn(async (_gk: string, cfg: any) => [cfg]);
+    const { handlers } = createHarness({ addonHostService: { setGameAddonConfig } });
+    const evt = createMockEvent();
+
+    // Without settings
+    await handlers.get('addons:set-game-config')!(evt.event, {
+      gameKey: 'g1',
+      config: { addonId: 'a1', enabled: true },
+    });
+    expect(setGameAddonConfig).toHaveBeenLastCalledWith('g1', { addonId: 'a1', enabled: true });
+
+    await handlers.get('addons:set-game-config')!(evt.event, {
+      gameKey: 'g1',
+      config: { addonId: 'a1', enabled: true, cleanOnExit: 'inherit' },
+    });
+    expect(setGameAddonConfig).toHaveBeenLastCalledWith('g1', { addonId: 'a1', enabled: true });
+
+    await handlers.get('addons:set-game-config')!(evt.event, {
+      gameKey: 'g1',
+      config: { addonId: 'a1', enabled: true, cleanOnExit: true },
+    });
+    expect(setGameAddonConfig).toHaveBeenLastCalledWith('g1', {
+      addonId: 'a1',
+      enabled: true,
+      cleanOnExit: true,
+    });
+
+    // With settings
+    await handlers.get('addons:set-game-config')!(evt.event, {
+      gameKey: 'g1',
+      config: { addonId: 'a1', enabled: false, settings: { k: 'v' }, cleanOnExit: false },
+    });
+    expect(setGameAddonConfig).toHaveBeenLastCalledWith('g1', {
+      addonId: 'a1',
+      enabled: false,
+      settings: { k: 'v' },
+      cleanOnExit: false,
+    });
+
+    // Rejects invalid cleanOnExit and unknown keys
+    for (const bad of ['always', 1, null]) {
+      await expect(
+        handlers.get('addons:set-game-config')!(evt.event, {
+          gameKey: 'g1',
+          config: { addonId: 'a1', enabled: true, cleanOnExit: bad },
+        })
+      ).rejects.toThrow('invalid-addon-clean-on-exit');
+    }
+    await expect(
+      handlers.get('addons:set-game-config')!(evt.event, {
+        gameKey: 'g1',
+        config: { addonId: 'a1', enabled: true, unknownKey: true },
+      })
+    ).rejects.toThrow('disallowed-config-key:unknownKey');
+  });
 });

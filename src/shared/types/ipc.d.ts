@@ -2,12 +2,17 @@ import type { EngineCompatibilityResult } from '@yumeshelf/engine';
 import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
 import type {
     AddonCatalogUpdateSummary,
+    AddonCleanOnExitGlobalMode,
     AddonManifest,
     AddonTaskEvent,
     AddonTaskListSnapshot,
     AddonTaskRecord,
+    GameAddonCleanOnExitOverride,
     GameAddonConfig,
+    GameAddonItemsSnapshot,
     InstalledAddonRecord,
+    ManagedItemCategorySnapshot,
+    ManagedItemEntry,
 } from '@yumeshelf/addons';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
@@ -314,6 +319,14 @@ export interface ElectronAPI {
     cancelAddonTask: (taskId: string) => Promise<boolean>;
     listAddonTasks: () => Promise<AddonTaskListSnapshot>;
     onAddonTaskEvent: (callback: (payload: AddonTaskEvent) => void) => () => void;
+    listGameAddonItems: (gameKey: string, addonId: string) => Promise<GameAddonItemsSnapshot>;
+    deleteGameAddonItem: (
+        gameKey: string,
+        addonId: string,
+        categoryId: string,
+        itemId: string
+    ) => Promise<GameAddonItemsDeleteResult>;
+    cleanGameAddonDeployment: (gameKey: string, addonId: string) => Promise<GameAddonItemsSnapshot>;
     
     // Event Listeners (Callbacks)
     onBootStatus: (callback: (payload: BootStatusPayload) => void) => () => void;
@@ -391,7 +404,22 @@ export interface RunAddonTaskIpcInput {
     readonly inputs?: Readonly<Record<string, string | number | boolean>>;
 }
 
-export type { AddonCatalogUpdateSummary, AddonTaskEvent, AddonTaskListSnapshot, AddonTaskRecord };
+export type {
+    AddonCatalogUpdateSummary,
+    AddonCleanOnExitGlobalMode,
+    AddonTaskEvent,
+    AddonTaskListSnapshot,
+    AddonTaskRecord,
+    GameAddonCleanOnExitOverride,
+    GameAddonItemsSnapshot,
+    ManagedItemCategorySnapshot,
+    ManagedItemEntry,
+};
+
+export interface GameAddonItemsDeleteResult {
+    readonly snapshot: GameAddonItemsSnapshot;
+    readonly updatedAddons?: GameAddonConfig[];
+}
 
 export interface AddonCatalogIpcResult {
     readonly addons: readonly AddonManifest[];

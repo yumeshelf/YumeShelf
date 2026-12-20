@@ -21,15 +21,20 @@ export default defineConfig({
                     const chunk = bundle[fileName];
                     if (chunk.type === 'chunk') {
                         const moduleIds = Object.keys(chunk.modules);
-                        const offendingModules = moduleIds.filter(
-                            (m) =>
+                        const offendingModules = moduleIds.filter((m) => {
+                            const normalized = m.replace(/\\/g, '/');
+                            if (normalized.endsWith('/packages/yume-addons/src/capabilities.ts')) {
+                                return false;
+                            }
+                            return (
                                 m.includes('__vite-browser-external') ||
                                 m.includes('browser-external') ||
-                                m.replace(/\\/g, '/').includes('packages/yume-engine/src/') ||
-                                m.replace(/\\/g, '/').includes('packages/yume-translator/src/') ||
-                                m.replace(/\\/g, '/').includes('packages/yume-addons/src/') ||
-                                m.replace(/\\/g, '/').includes('packages/yume-playtime/src/')
-                        );
+                                normalized.includes('packages/yume-engine/src/') ||
+                                normalized.includes('packages/yume-translator/src/') ||
+                                normalized.includes('packages/yume-addons/src/') ||
+                                normalized.includes('packages/yume-playtime/src/')
+                            );
+                        });
                         if (offendingModules.length > 0) {
                             throw new Error(
                                 `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons/playtime modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, @yumeshelf/playtime, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
@@ -47,6 +52,7 @@ export default defineConfig({
             '@yumeshelf/translator/bergamot': resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
             '@yumeshelf/translator/types': resolve(__dirname, 'packages/yume-translator/src/types.ts'),
             '@yumeshelf/translator': resolve(__dirname, 'packages/yume-translator/src/index.ts'),
+            '@yumeshelf/addons/capabilities': resolve(__dirname, 'packages/yume-addons/src/capabilities.ts'),
             '@yumeshelf/addons': resolve(__dirname, 'packages/yume-addons/src/index.ts'),
             '@yumeshelf/playtime': resolve(__dirname, 'packages/yume-playtime/src/index.ts')
         }

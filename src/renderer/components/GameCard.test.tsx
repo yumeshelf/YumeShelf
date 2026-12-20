@@ -393,6 +393,7 @@ describe('GameCard', () => {
         engineCompatibility: ['Unity'],
         category: 'utility',
         strategy: 'launch-args',
+        launchArgs: ['--flag'],
       } as AddonManifest,
     });
 
@@ -588,6 +589,7 @@ describe('GameCard', () => {
             engineCompatibility: ['RPGM'],
             category: 'translation',
             strategy: 'launch-args',
+            launchArgs: ['--flag'],
           },
         },
       },
@@ -609,6 +611,7 @@ describe('GameCard', () => {
             engineCompatibility: ['RPGM'],
             category: 'translation',
             strategy: 'task',
+            pinnedActions: ['translate', 'inspect'],
             variants: [
               {
                 downloadUrl: 'https://example.com/tool.zip',
@@ -823,7 +826,13 @@ describe('GameCard', () => {
               category: 'utility',
               engineCompatibility: ['RPGM'],
               strategy: 'shim',
-              variants: [],
+              variants: [
+                {
+                  downloadUrl: 'https://example.com/bg-win32.zip',
+                  sha256: 'a'.repeat(64),
+                  shimFiles: ['hook.dll'],
+                },
+              ],
             },
           },
           compatibility: 'exact',
@@ -845,6 +854,7 @@ describe('GameCard', () => {
               category: 'translation',
               engineCompatibility: ['RPGM'],
               strategy: 'task',
+              pinnedActions: ['apply'],
               variants: [
                 {
                   downloadUrl: 'https://example.com/patcher.zip',
@@ -930,6 +940,7 @@ describe('GameCard', () => {
             category: 'utility',
             engineCompatibility: ['Unity'],
             strategy: 'launch-args',
+            launchArgs: ['--flag'],
           } as AddonManifest,
         },
         compatibility: 'exact',
@@ -972,6 +983,74 @@ describe('GameCard', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       fireEvent.doubleClick(card);
       expect(onLaunch).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: originalElectronApi,
+      });
+    }
+  });
+
+  it('renders only open-actions-tab entry when actions-only pinned add-on omits pinnedActions and deep-links to Actions tab', async () => {
+    const entries: GameAddonCompatibilityIpcEntry[] = [
+      {
+        compatibility: 'exact',
+        record: {
+          id: 'actions-only-unpinned-actions',
+          version: '1.0.0',
+          installedAt: '2026-01-01T00:00:00.000Z',
+          pinned: true,
+          autoUpdate: false,
+          manifest: {
+            manifestVersion: 1,
+            id: 'actions-only-unpinned-actions',
+            name: 'CLI Helper',
+            version: '1.0.0',
+            author: 'Dev',
+            description: 'Actions only',
+            category: 'utility',
+            engineCompatibility: ['RPGM'],
+            actions: [
+              { id: 'run', label: 'Run Tool', argsTemplate: ['--run'] },
+            ],
+          } as AddonManifest,
+        },
+      },
+    ];
+    const listAddonsForGame = vi.fn().mockResolvedValue(entries);
+    const onMenuAction = vi.fn();
+    const originalElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { listAddonsForGame },
+    });
+
+    try {
+      const store = createUiRuntimeState();
+      render(
+        <LibraryStateProvider store={store}>
+          <GameCard game={BASE_GAME} onMenuAction={onMenuAction} />
+        </LibraryStateProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Game options' }));
+      const actionsTabBtn = await screen.findByTestId(
+        'pinned-addon-actions-tab-actions-only-unpinned-actions'
+      );
+      expect(
+        screen.queryByTestId('pinned-addon-task-actions-only-unpinned-actions-run')
+      ).toBeNull();
+      expect(
+        screen.queryByTestId('pinned-addon-item-actions-only-unpinned-actions')
+      ).toBeNull();
+
+      fireEvent.click(actionsTabBtn);
+      expect(onMenuAction).toHaveBeenCalledWith('manage-addons', BASE_GAME, {
+        focusAddonId: 'actions-only-unpinned-actions',
+        initialDetailSubTab: 'actions',
+      });
     } finally {
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,

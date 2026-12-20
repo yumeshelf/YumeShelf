@@ -10,13 +10,16 @@ import {
   InMemoryAddonFileSystem,
   InstalledAddonStore,
   MAX_RECOVERY_CONCURRENCY,
+  ManagedItemsService,
   SESSION_FILE_NAME,
   TaskRunnerService,
   isAddonError,
   parseAddonManifest,
+  type AddonCleanOnExitGlobalMode,
   type AddonManifest,
   type AddonSessionCoordinatorOptions,
   type EnqueueAddonTaskParams,
+  type GameFolderEntry,
   type GameLaunchAddonResult,
   type GameLaunchContext,
   type GameSessionTerminatedContext,
@@ -38,7 +41,9 @@ function _typeContractChecks(
   gamePort: IAddonSessionGamePort,
   credentials: IAddonCredentialReadPort,
   taskParams: EnqueueAddonTaskParams,
-  variantProfile: GameVariantProfile
+  variantProfile: GameVariantProfile,
+  managedItems: ManagedItemsService,
+  coordinator: AddonSessionCoordinator
 ): void {
   const validOpts: AddonSessionCoordinatorOptions = {
     addonsDir: '/addons',
@@ -48,7 +53,11 @@ function _typeContractChecks(
     taskRunner,
     gamePort,
     credentials,
+    getGlobalCleanOnExitMode: async (): Promise<AddonCleanOnExitGlobalMode> => 'default',
+    managedItems,
   };
+  const _launching: boolean = coordinator.isGameLaunching('g1');
+  void _launching;
   const excessOpts: AddonSessionCoordinatorOptions = {
     addonsDir: '/addons',
     installedStore,
@@ -284,7 +293,8 @@ describe('AddonSessionCoordinator (in-memory headless)', () => {
 
     const termCtx: GameSessionTerminatedContext = { gameKey: 'unity-1' };
     await coordinator.terminateGameSession(termCtx);
-    assert.equal(await fs.exists(`${gameDir}/il2cpp.dll`), false);
+    // Persistent lifecycle default (cleanOnExit: false) keeps deployed shims across sessions
+    assert.equal(await fs.exists(`${gameDir}/il2cpp.dll`), true);
 
     // 2. inspectExecutable throws -> falls back to stored engine profile ('Unity (Mono x64)')
     const fallbackCoordinator = new AddonSessionCoordinator({
@@ -308,6 +318,7 @@ describe('AddonSessionCoordinator (in-memory headless)', () => {
       exePath: `${gameDir}/Game.x86_64`,
     });
     assert.equal(await fs.exists(`${gameDir}/mono.dll`), true);
+    assert.equal(await fs.exists(`${gameDir}/il2cpp.dll`), false);
     await fallbackCoordinator.terminateGameSession({ gameKey: 'unity-1' });
   });
 
@@ -929,5 +940,301 @@ describe('AddonSessionCoordinator (in-memory headless)', () => {
     } finally {
       await taskRunner.dispose();
     }
+  });
+
+  it('reconciles capability-driven node task with pre-task activeSwap auto-revert and zero strategy field', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const addonsDir = '/addons';
+    const addonDataDir = '/addon-data';
+    const gameDir = '/games/rpgm-cap';
+    const manifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'cap-pretranslator',
+      name: 'Capability Pre-Translator',
+      version: '2.0.0',
+      description: 'Strategy-free hybrid addon',
+      author: 'YumeShelf',
+      category: 'translation',
+      engineCompatibility: ['RPGM'],
+      configSchema: [{ key: 'activeLang', type: 'select', label: 'Active Language' }],
+      itemsSchema: [
+        {
+          id: 'translations',
+          label: 'Translations',
+          kind: 'directory-pattern',
+          root: 'gameDir',
+          patterns: ['www/data_*'],
+          selectableAs: 'activeLang',
+        },
+      ],
+      directorySwap: {
+        itemCategoryId: 'translations',
+        selectionSettingKey: 'activeLang',
+        targetCandidates: ['www/data'],
+      },
+      actions: [
+        {
+          id: 'translate',
+          label: 'Translate',
+          argsTemplate: ['--dir', '{{gameDir}}'],
+          mutatesGameFiles: false,
+        },
+      ],
+      variants: [
+        {
+          id: 'node-cli',
+          os: ['win32', 'linux', 'darwin'],
+          arch: ['x64', 'arm64', 'x86'],
+          downloadUrl: 'https://cdn.example.com/cap-2.0.0.zip',
+          sha256: 'b'.repeat(64),
+          entryPoint: 'dist/cli.mjs',
+          runtime: 'node',
+        },
+      ],
+    });
+    const record = makeInstalledRecord(addonsDir, manifest);
+    await fs.mkdir(`${record.installDir}/dist`, { recursive: true });
+    await fs.writeFile(`${record.installDir}/dist/cli.mjs`, 'console.log("ok")');
+    await fs.mkdir(`${gameDir}/www/data`, { recursive: true });
+    await fs.writeFile(`${gameDir}/www/data/Actors.json`, 'orig');
+    await fs.mkdir(`${gameDir}/www/data_en`, { recursive: true });
+    await fs.writeFile(`${gameDir}/www/data_en/Actors.json`, 'en');
+
+    const installedStore = new InstalledAddonStore(`${addonsDir}/installed.json`, fs);
+    await installedStore.upsert(record);
+    const lifecycleEngine = new AddonLifecycleEngine(fs, { targetPlatform: 'linux' });
+    const companionSupervisor = new CompanionSupervisor({ fs });
+    const taskRunner = new TaskRunnerService({
+      fs,
+      targetPlatform: 'linux',
+      nodeExecutablePath: '/runtime/node',
+      spawnFn: () => createMockChildProcess(),
+    });
+    const gamePort: IAddonSessionGamePort = {
+      getGameRecord: async () => ({
+        folderPath: gameDir,
+        addons: [{ addonId: manifest.id, enabled: true, settings: { activeLang: 'en' } }],
+      }),
+      listAllGameFolderPaths: async () => [gameDir],
+      isGameActive: () => false,
+    };
+    const managedItems = new ManagedItemsService({
+      fs,
+      addonDataDir,
+      installedStore,
+      lifecycleEngine,
+      gamePort,
+      hasBlockingTaskForGame: (k) => taskRunner.hasBlockingTaskForGame(k),
+      targetPlatform: 'linux',
+    });
+
+    let listCalls = 0;
+    managedItems.listItemsForGameAddon = async () => {
+      listCalls++;
+      throw new Error('prepareGameLaunch must not call listItemsForGameAddon');
+    };
+
+    const coordinator = new AddonSessionCoordinator({
+      addonsDir,
+      addonDataDir,
+      fs,
+      installedStore,
+      lifecycleEngine,
+      companionSupervisor,
+      taskRunner,
+      gamePort,
+      credentials: {
+        getStatus: async () => ({ configured: {} }),
+        resolveEnvForAddon: async () => ({ env: {}, secretValues: [], missingRequired: [] }),
+      },
+      managedItems,
+      targetPlatform: 'linux',
+      targetArch: 'x64',
+    });
+
+    try {
+      await coordinator.prepareGameLaunch({ gameKey: 'cap-1', exePath: `${gameDir}/Game` });
+      assert.equal(listCalls, 0);
+      assert.equal(await fs.readFile(`${gameDir}/www/data/Actors.json`, 'utf8'), 'en');
+      await coordinator.terminateGameSession({ gameKey: 'cap-1' });
+      // Default cleanOnExit=false keeps swap active
+      assert.equal(await fs.readFile(`${gameDir}/www/data/Actors.json`, 'utf8'), 'en');
+
+      // Enqueue task -> auto-reverts activeSwap BEFORE executing task
+      await coordinator.enqueueTask({
+        gameKey: 'cap-1',
+        addonId: manifest.id,
+        actionId: 'translate',
+      });
+      assert.equal(await fs.readFile(`${gameDir}/www/data/Actors.json`, 'utf8'), 'orig');
+      assert.equal(await fs.exists(`${gameDir}/www/data_en`), true);
+    } finally {
+      await taskRunner.dispose();
+    }
+  });
+
+  it('calls getGlobalCleanOnExitMode lazily (0 on empty exits, 1 for N>=2 enabled addons) and probes empty exits via lstat', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const addonsDir = '/addons';
+    const gameDir = '/games/lazy-test';
+    await fs.mkdir(gameDir, { recursive: true });
+
+    const a1 = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'args-one',
+      name: 'Args One',
+      version: '1.0.0',
+      description: 'one',
+      author: 'YumeShelf',
+      category: 'utility',
+      launchArgs: ['--one'],
+      engineCompatibility: ['HTML'],
+    });
+    const a2 = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'args-two',
+      name: 'Args Two',
+      version: '1.0.0',
+      description: 'two',
+      author: 'YumeShelf',
+      category: 'utility',
+      launchArgs: ['--two'],
+      engineCompatibility: ['HTML'],
+    });
+    const installedStore = new InstalledAddonStore(`${addonsDir}/installed.json`, fs);
+    await fs.mkdir(addonsDir, { recursive: true });
+    await installedStore.upsert(makeInstalledRecord(addonsDir, a1));
+    await installedStore.upsert(makeInstalledRecord(addonsDir, a2));
+
+    let modeCalls = 0;
+    let existsCalls = 0;
+    let prepareCalls = 0;
+    const origExists = fs.exists.bind(fs);
+    fs.exists = async (...args) => {
+      existsCalls++;
+      return origExists(...args);
+    };
+
+    const lifecycleEngine = new AddonLifecycleEngine(fs, { targetPlatform: 'linux' });
+    const origPrepare = lifecycleEngine.prepareLaunch.bind(lifecycleEngine);
+    lifecycleEngine.prepareLaunch = async (dir, inputs) => {
+      prepareCalls++;
+      return origPrepare(dir, inputs);
+    };
+
+    let currentAddons: SessionGameRecordView['addons'] = [];
+    const coordinator = new AddonSessionCoordinator({
+      addonsDir,
+      fs,
+      installedStore,
+      lifecycleEngine,
+      companionSupervisor: new CompanionSupervisor({ fs }),
+      taskRunner: new TaskRunnerService({ fs, targetPlatform: 'linux' }),
+      gamePort: {
+        getGameRecord: async () => ({ folderPath: gameDir, addons: currentAddons }),
+        listAllGameFolderPaths: async () => [gameDir],
+        isGameActive: () => false,
+      },
+      credentials: {
+        getStatus: async () => ({ configured: {} }),
+        resolveEnvForAddon: async () => ({ env: {}, secretValues: [], missingRequired: [] }),
+      },
+      getGlobalCleanOnExitMode: async () => {
+        modeCalls++;
+        return 'default';
+      },
+      targetPlatform: 'linux',
+    });
+
+    // Empty configs + ENOENT journal -> 0 modeCalls, 0 prepareCalls, 0 existsCalls
+    assert.equal(
+      await coordinator.prepareGameLaunch({ gameKey: 'lazy-1', exePath: `${gameDir}/Game` }),
+      undefined
+    );
+    assert.equal(modeCalls, 0);
+    assert.equal(prepareCalls, 0);
+    assert.equal(existsCalls, 0);
+
+    // Enabled uninstalled addon (enabledInputs.length === 0) + dangling symlink journal -> delegates to prepareLaunch
+    currentAddons = [{ addonId: 'missing-addon', enabled: true }];
+    await fs.addSymlink(`${gameDir}/${SESSION_FILE_NAME}`, '/nonexistent');
+    await assert.rejects(
+      () => coordinator.prepareGameLaunch({ gameKey: 'lazy-1', exePath: `${gameDir}/Game` }),
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+    assert.equal(modeCalls, 0);
+    assert.equal(prepareCalls, 1);
+    assert.equal(existsCalls, 0);
+    await fs.unlink(`${gameDir}/${SESSION_FILE_NAME}`);
+
+    // N >= 2 enabled valid addons -> exactly 1 modeCall
+    currentAddons = [
+      { addonId: 'args-one', enabled: true },
+      { addonId: 'args-two', enabled: true },
+    ];
+    const res = await coordinator.prepareGameLaunch({ gameKey: 'lazy-1', exePath: `${gameDir}/Game` });
+    assert.deepEqual(res?.launchArgs, ['--one', '--two']);
+    assert.equal(modeCalls, 1);
+  });
+
+  it('serializes terminateGameSession behind an in-flight mutation lock and skips reconcileOnExit if re-launched', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const addonsDir = '/addons';
+    const gameDir = '/games/serialize-test';
+    await fs.mkdir(gameDir, { recursive: true });
+    const installedStore = new InstalledAddonStore(`${addonsDir}/installed.json`, fs);
+    const lifecycleEngine = new AddonLifecycleEngine(fs, { targetPlatform: 'linux' });
+
+    let reconcileCalls = 0;
+    lifecycleEngine.reconcileOnExit = async () => {
+      reconcileCalls++;
+    };
+
+    let active = false;
+    const entries: GameFolderEntry[] = [{ gameKey: 'ser-1', folderPath: gameDir }];
+    const coordinator = new AddonSessionCoordinator({
+      addonsDir,
+      fs,
+      installedStore,
+      lifecycleEngine,
+      companionSupervisor: new CompanionSupervisor({ fs }),
+      taskRunner: new TaskRunnerService({ fs, targetPlatform: 'linux' }),
+      gamePort: {
+        getGameRecord: async () => ({ folderPath: gameDir, addons: [] }),
+        listAllGameFolderPaths: async () => [gameDir],
+        listAllGameFolderEntries: async () => entries,
+        isGameActive: () => active,
+      },
+      credentials: {
+        getStatus: async () => ({ configured: {} }),
+        resolveEnvForAddon: async () => ({ env: {}, secretValues: [], missingRequired: [] }),
+      },
+      targetPlatform: 'linux',
+    });
+
+    let releaseLock!: () => void;
+    const lockHeld = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+    let lockAcquired!: () => void;
+    const acquiredPromise = new Promise<void>((r) => {
+      lockAcquired = r;
+    });
+
+    const mutating = coordinator.withGameMutationLock('ser-1', async () => {
+      lockAcquired();
+      await lockHeld;
+    });
+    await acquiredPromise;
+
+    const termPromise = coordinator.terminateGameSession({ gameKey: 'ser-1' });
+    await Promise.resolve();
+    assert.equal(reconcileCalls, 0);
+
+    // Game re-launches while terminateGameSession is waiting on the mutation lock
+    active = true;
+    releaseLock();
+    await Promise.all([mutating, termPromise]);
+    assert.equal(reconcileCalls, 0);
   });
 });

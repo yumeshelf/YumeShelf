@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 
 const WINDOWS_DRIVE_RE = /^([a-zA-Z]):(\/.*)?$/;
@@ -99,4 +100,175 @@ export function normalizeGameDirPath(rawPath: string): string {
 export function resolveDefaultAddonDataDir(addonsDir: string): string {
   const parent = dirnameCrossPlatform(addonsDir);
   return parent.endsWith('/') ? `${parent}addon-data` : `${parent}/addon-data`;
+}
+
+/**
+ * Compute a deterministic lowercase SHA-256 hex hash of a game directory path.
+ * Normalizes separators, resolves via platform path implementation, strips trailing separators
+ * above root, applies NFC normalization, and lowercases on case-insensitive platforms (`win32`/`darwin`).
+ */
+export function computeGameDirHash(
+  gameDir: string,
+  targetPlatform: NodeJS.Platform = process.platform
+): string {
+  const pathImpl = targetPlatform === 'win32' ? path.win32 : path.posix;
+  const normalizedSep =
+    targetPlatform === 'win32' ? gameDir.replace(/\//g, '\\') : gameDir.replace(/\\/g, '/');
+  let resolved = pathImpl.resolve(normalizedSep);
+  const { root } = pathImpl.parse(resolved);
+  while (
+    resolved.length > root.length &&
+    (resolved.endsWith('/') || resolved.endsWith('\\'))
+  ) {
+    resolved = resolved.slice(0, -1);
+  }
+  resolved = resolved.normalize('NFC');
+  if (targetPlatform === 'win32' || targetPlatform === 'darwin') {
+    resolved = resolved.toLowerCase();
+  }
+  return createHash('sha256').update(resolved, 'utf8').digest('hex');
+}
+
+export interface ReservedHostArtifactOptions {
+  readonly backupSuffix?: string;
+  readonly descriptorFile?: string;
+  readonly allowDefaultDescriptorFile?: boolean;
+}
+
+const SESSION_FILE_BASENAME = '.yumeshelf-session.json';
+const SESSION_CORRUPT_PREFIX = '.yumeshelf-session.json.corrupt.';
+const DEFAULT_ITEM_DESCRIPTOR_BASENAME = '.yumeshelf-item.json';
+const DEFAULT_SHIM_BAK_SUFFIX = '.yumeshelf-bak';
+const DEFAULT_SWAP_ORIG_SUFFIX = '.yumeshelf-orig';
+
+/**
+ * Return true if a relative path collides with a host-reserved artifact filename or backup suffix.
+ * Uses NFC case-folded POSIX matching with zero external dependencies.
+ */
+export function isReservedHostArtifact(
+  relPath: string,
+  options?: ReservedHostArtifactOptions
+): boolean {
+  const normalized = relPath
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+    .normalize('NFC')
+    .toLowerCase();
+  if (normalized.length === 0) {
+    return false;
+  }
+
+  if (
+    normalized === SESSION_FILE_BASENAME ||
+    normalized.startsWith(SESSION_CORRUPT_PREFIX)
+  ) {
+    return true;
+  }
+
+  if (
+    !options?.allowDefaultDescriptorFile &&
+    normalized === DEFAULT_ITEM_DESCRIPTOR_BASENAME
+  ) {
+    return true;
+  }
+
+  const segments = normalized.split('/');
+  const baseName = segments[segments.length - 1];
+  const normDescriptor = options?.descriptorFile?.normalize('NFC').toLowerCase();
+  if (normDescriptor !== undefined && baseName === normDescriptor) {
+    return true;
+  }
+
+  const normBackupSuffix = (options?.backupSuffix ?? DEFAULT_SWAP_ORIG_SUFFIX)
+    .normalize('NFC')
+    .toLowerCase();
+
+  for (const seg of segments) {
+    if (
+      seg.endsWith(DEFAULT_SHIM_BAK_SUFFIX) ||
+      (normBackupSuffix.length > 0 && seg.endsWith(normBackupSuffix))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export interface GameFolderEntry {
+  readonly gameKey: string;
+  readonly folderPath: string;
+  readonly logicalGameId?: string;
+}
+
+export interface AliasedGameKeysResult {
+  readonly aliasKeys: readonly string[];
+  readonly activeCheckKeys: readonly string[];
+}
+
+/**
+ * Compute a canonical folder key strictly for alias/collision grouping across game entries.
+ * Do NOT substitute this inside `computeGameDirHash`, which must preserve `win32` backslash
+ * hashing parity with `addon-rpgm-pretranslator`.
+ */
+export function buildCanonicalFolderKey(
+  folderPath: string,
+  targetPlatform: NodeJS.Platform = process.platform
+): string {
+  const trimmed = folderPath.trim();
+  const slashProbe = trimmed.replace(/\\/g, '/');
+  const pathImpl =
+    isWindowsStylePath(slashProbe) || (targetPlatform === 'win32' && !slashProbe.startsWith('/'))
+      ? path.win32
+      : path.posix;
+  const normalizedSep =
+    pathImpl === path.win32 ? trimmed.replace(/\//g, '\\') : trimmed.replace(/\\/g, '/');
+  let stripped = pathImpl.resolve(normalizedSep);
+  const { root } = pathImpl.parse(stripped);
+  while (
+    stripped.length > root.length &&
+    (stripped.endsWith('/') || stripped.endsWith('\\'))
+  ) {
+    stripped = stripped.slice(0, -1);
+  }
+  let key = toPosixPath(stripped).normalize('NFC');
+  if (targetPlatform === 'win32' || targetPlatform === 'darwin' || pathImpl === path.win32) {
+    key = key.toLowerCase();
+  }
+  return key;
+}
+
+/**
+ * Resolve all aliased `gameKey`s and associated `logicalGameId`s sharing the same canonical folder.
+ * Always unions the caller's own `gameKey` into both deduplicated, lexicographically sorted arrays.
+ */
+export function resolveAliasedGameKeysForFolder(
+  entries: readonly GameFolderEntry[],
+  folderPath: string,
+  gameKey: string,
+  targetPlatform: NodeJS.Platform = process.platform
+): AliasedGameKeysResult {
+  const targetKey = buildCanonicalFolderKey(folderPath, targetPlatform);
+  const aliasSet = new Set<string>([gameKey]);
+  const activeSet = new Set<string>([gameKey]);
+
+  for (const entry of entries) {
+    if (typeof entry?.folderPath !== 'string' || entry.folderPath.trim().length === 0) {
+      continue;
+    }
+    if (buildCanonicalFolderKey(entry.folderPath, targetPlatform) === targetKey) {
+      if (typeof entry.gameKey === 'string' && entry.gameKey.length > 0) {
+        aliasSet.add(entry.gameKey);
+        activeSet.add(entry.gameKey);
+      }
+      if (typeof entry.logicalGameId === 'string' && entry.logicalGameId.length > 0) {
+        activeSet.add(entry.logicalGameId);
+      }
+    }
+  }
+
+  return {
+    aliasKeys: [...aliasSet].sort(),
+    activeCheckKeys: [...activeSet].sort(),
+  };
 }

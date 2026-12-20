@@ -29,7 +29,8 @@ export type AddonErrorCode =
   | 'CREDENTIAL_INVALID_KEY'
   | 'ADDON_CONFIG_INVALID'
   | 'EXTERNAL_EXECUTABLE_INVALID'
-  | 'EXTERNAL_EXECUTABLE_MISSING';
+  | 'EXTERNAL_EXECUTABLE_MISSING'
+  | 'SWAP_STATE_CORRUPT';
 
 function redactString(value: string): string {
   return value.replace(URL_USERINFO_PATTERN, '$1[REDACTED]@');

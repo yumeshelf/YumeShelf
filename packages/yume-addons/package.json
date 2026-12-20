@@ -13,13 +13,20 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs",
       "default": "./dist/index.js"
-    }
+    },
+    "./capabilities": {
+      "types": "./dist/capabilities.d.ts",
+      "import": "./dist/capabilities.js",
+      "require": "./dist/capabilities.cjs",
+      "default": "./dist/capabilities.js"
+    },
+    "./manifest-validator": "./dist/manifest-validator.mjs"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsup && tsc --emitDeclarationOnly",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsup && tsc --emitDeclarationOnly",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test:run": "node --experimental-strip-types --test tests/**/*.test.ts",
     "test": "npm run build && npm run test:run"

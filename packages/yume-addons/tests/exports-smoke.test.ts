@@ -1,8 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const VALIDATOR_BUNDLE_URL = pathToFileURL(
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'manifest-validator.mjs')
+).href;
 
 describe('@yumeshelf/addons dual-format exports smoke test', () => {
   it('exports core runtime symbols from both ESM and CJS builds with cross-realm isAddonError()', async () => {
@@ -42,6 +47,12 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'buildGitHubDraftIssueUrl',
       'AddonDocFetcher',
       'normalizeGameDirPath',
+      'computeGameDirHash',
+      'isReservedHostArtifact',
+      'resolveEffectiveCleanOnExit',
+      'isCompanionVariantEligible',
+      'resolveAddonCapabilities',
+      'resolvePinnedMenuEntries',
       'resolveDefaultAddonDataDir',
       'AddonCatalogCoordinator',
       'AddonSessionCoordinator',
@@ -80,5 +91,25 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
     assert.equal(cjs.isAddonError(esmCollision), true);
     assert.equal(esm.isAddonError(new Error('plain')), false);
     assert.equal(cjs.isAddonError(null), false);
+
+    // Subpath export: @yumeshelf/addons/capabilities
+    const capEsm = await import('../dist/capabilities.js');
+    const capCjs = require('../dist/capabilities.cjs') as typeof capEsm;
+    const capExports = [
+      'resolveEffectiveCleanOnExit',
+      'isCompanionVariantEligible',
+      'resolveAddonCapabilities',
+      'resolvePinnedMenuEntries',
+    ] as const;
+    for (const key of capExports) {
+      assert.equal(typeof capEsm[key], 'function', `capabilities ESM missing export ${key}`);
+      assert.equal(typeof capCjs[key], 'function', `capabilities CJS missing export ${key}`);
+    }
+
+    // Standalone validator bundle: @yumeshelf/addons/manifest-validator
+    const validatorEsm = (await import(VALIDATOR_BUNDLE_URL)) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(validatorEsm).sort(), ['AddonError', 'parseAddonManifest']);
+    assert.equal(typeof validatorEsm.parseAddonManifest, 'function');
+    assert.equal(typeof validatorEsm.AddonError, 'function');
   });
 });

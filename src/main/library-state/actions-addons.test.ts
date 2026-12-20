@@ -8,7 +8,7 @@ import {
     pruneAddonFromAllGames,
     CURRENT_SCHEMA_VERSION
 } from './index';
-import { buildArchiveRestoreMap, buildLogicalGames, normalizeGameRecord } from './continuity';
+import { buildArchiveRestoreMap, buildLogicalGames, mergeGameAddons, normalizeGameRecord } from './continuity';
 import { normalizePathForComparison } from './scanner';
 import { loadGamesForConfig } from './loader';
 
@@ -563,6 +563,83 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
             ]);
             expect(res.game?.addons).toEqual([
                 { addonId: 'preserved-addon', enabled: true, settings: { fps: 144 } }
+            ]);
+        });
+
+        it('preserves explicit boolean cleanOnExit across setGameAddonConfig, cloneAddonEntry, normalizeGameAddons, and mergeGameAddons while omitting inherit/invalid', async () => {
+            const dbState: any = {
+                schemaVersion: CURRENT_SCHEMA_VERSION,
+                config: { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games', maxDepth: 5, autoLaunch: false, minimizeToTray: false },
+                games: {
+                    Game1: {
+                        folderPath: 'D:/Games/Game1',
+                        exePath: 'D:/Games/Game1/Game.exe'
+                    }
+                },
+                archivedGames: {},
+                committedSessionIds: []
+            };
+            const state = createLibraryState({
+                categoryState: null,
+                defaultGamesDir: 'D:/Games',
+                dialog: null,
+                fs: {},
+                fsSync: {},
+                dbFilePath: '',
+                targetPlatform: 'win32',
+                loadDB: async () => dbState,
+                saveDB: async () => {}
+            });
+
+            // Explicit true without settings
+            const res1 = await state.setGameAddonConfig('Game1', { addonId: 'addon-a', enabled: true, cleanOnExit: true });
+            expect(res1).toEqual([{ addonId: 'addon-a', enabled: true, cleanOnExit: true }]);
+            expect(dbState.games.Game1.addons).toEqual([{ addonId: 'addon-a', enabled: true, cleanOnExit: true }]);
+
+            // Sibling entry preserves addon-a.cleanOnExit: true; explicit false with settings persists
+            const res2 = await state.setGameAddonConfig('Game1', {
+                addonId: 'addon-b',
+                enabled: true,
+                settings: { lang: 'en' },
+                cleanOnExit: false
+            });
+            expect(res2).toEqual([
+                { addonId: 'addon-a', enabled: true, cleanOnExit: true },
+                { addonId: 'addon-b', enabled: true, settings: { lang: 'en' }, cleanOnExit: false }
+            ]);
+
+            // 'inherit' omits cleanOnExit property cleanly
+            const res3 = await state.setGameAddonConfig('Game1', {
+                addonId: 'addon-a',
+                enabled: true,
+                cleanOnExit: 'inherit'
+            });
+            const entryA = res3.find((e) => e.addonId === 'addon-a');
+            expect(entryA).toEqual({ addonId: 'addon-a', enabled: true });
+            expect('cleanOnExit' in entryA!).toBe(false);
+
+            // normalizeGameAddons & mergeGameAddons preserve booleans and omit invalid values
+            expect(
+                normalizeGameAddons([
+                    { addonId: 'x', enabled: true, cleanOnExit: true },
+                    { addonId: 'y', enabled: false, cleanOnExit: 'inherit' },
+                    { addonId: 'z', enabled: true, settings: { k: 'v' }, cleanOnExit: false },
+                    { addonId: 'w', enabled: true, cleanOnExit: 'invalid' }
+                ])
+            ).toEqual([
+                { addonId: 'x', enabled: true, cleanOnExit: true },
+                { addonId: 'y', enabled: false },
+                { addonId: 'z', enabled: true, settings: { k: 'v' }, cleanOnExit: false },
+                { addonId: 'w', enabled: true }
+            ]);
+            expect(
+                mergeGameAddons(
+                    [{ addonId: 'm1', enabled: true, cleanOnExit: true }],
+                    [{ addonId: 'm2', enabled: false, cleanOnExit: false }]
+                )
+            ).toEqual([
+                { addonId: 'm1', enabled: true, cleanOnExit: true },
+                { addonId: 'm2', enabled: false, cleanOnExit: false }
             ]);
         });
     });

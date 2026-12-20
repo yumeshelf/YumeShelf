@@ -24,9 +24,23 @@ export {
 } from './external-executable.js';
 
 export {
+  buildCanonicalFolderKey,
+  computeGameDirHash,
+  isReservedHostArtifact,
   normalizeGameDirPath,
+  resolveAliasedGameKeysForFolder,
   resolveDefaultAddonDataDir,
+  type AliasedGameKeysResult,
+  type GameFolderEntry,
+  type ReservedHostArtifactOptions,
 } from './path-utils.js';
+
+export {
+  isCompanionVariantEligible,
+  resolveAddonCapabilities,
+  resolveEffectiveCleanOnExit,
+  resolvePinnedMenuEntries,
+} from './capabilities.js';
 
 export {
   compareSemver,
@@ -142,16 +156,58 @@ export {
 } from './installer.js';
 
 export {
-  AddonLifecycleEngine,
   BACKUP_FILE_SUFFIX,
-  MAX_SHIM_TEMPLATE_BYTES,
+  DEFAULT_MAX_SCAN_DEPTH,
+  DEFAULT_MAX_SCAN_ENTRIES,
+  DEFAULT_SWAP_ORIG_SUFFIX,
+  MAX_SESSION_JOURNAL_BYTES,
   SESSION_FILE_NAME,
+  assertTargetContainment,
+  hasNormalizedPathOverlap,
+  normalizeCollisionKey,
+  quarantineCorruptSessionJournal,
+  readGameAddonState,
+  runFallbackBackupScan,
+  safeUnlinkSessionFile,
+  writeGameAddonStateV2,
+  type ActiveDirectorySwapRecord,
+  type FallbackScanOptions,
+  type LegacySessionJournalV1,
+  type ParsedGameStateResult,
+  type PersistedAddonDeployment,
+  type PersistentGameAddonStateV2,
+  type QuarantineJournalOptions,
+  type ReadGameStateOptions,
+} from './game-state-store.js';
+
+export {
+  applyDirectorySwap,
+  isCompletedDirectorySwapIntact,
+  revertOrRecoverDirectorySwap,
+  type DirectorySwapSelection,
+  type SwapPathProbeState,
+} from './directory-swap.js';
+
+export {
+  AddonLifecycleEngine,
+  MAX_SHIM_TEMPLATE_BYTES,
   isStrictlyContained,
+  type AddonDesiredInput,
   type AddonLifecycleEngineOptions,
   type CompanionLaunchSpec,
   type EnabledAddonInput,
   type PreparedLaunchPlan,
+  type ReconcileOnExitOptions,
 } from './lifecycle-engine.js';
+
+export {
+  ManagedItemsService,
+  type DeleteManagedItemResult,
+  type GameAddonItemsSnapshot,
+  type ManagedItemCategorySnapshot,
+  type ManagedItemEntry,
+  type ManagedItemsServiceOptions,
+} from './managed-items.js';
 
 export {
   CompanionSupervisor,
@@ -212,10 +268,16 @@ export {
   type AddonActionInputField,
   type AddonActionProgressFormat,
   type AddonActionSpec,
+  type AddonCapabilities,
   type AddonCatalogUpdateSummary,
   type AddonCategory,
+  type AddonCleanOnExitGlobalMode,
   type AddonConfigField,
   type AddonCredentialField,
+  type AddonItemCategoryBase,
+  type AddonItemCategorySpec,
+  type AddonItemKind,
+  type AddonItemRoot,
   type AddonLogger,
   type AddonManifest,
   type AddonManifestBase,
@@ -226,14 +288,22 @@ export {
   type AddonTaskRecord,
   type AddonTaskRuntime,
   type AddonVariantAsset,
+  type CapabilityAddonManifest,
   type CompanionVariantAsset,
   type CompositeVariantAsset,
+  type DeployedShimsItemCategorySpec,
+  type DirectoryPatternItemCategorySpec,
+  type DirectorySwapSpec,
   type EngineCompatibilityRule,
   type EngineCompatibilityRules,
   type ExternalExecutableSpec,
   type F95EngineTag,
+  type GameAddonCleanOnExitOverride,
   type GameAddonConfig,
   type InstalledAddonRecord,
+  type PathItemCategorySpec,
+  type PinnedActionToken,
+  type PinnedMenuEntry,
   type ShimTemplateSpec,
   type ShimVariantAsset,
   type TaskAddonManifest,

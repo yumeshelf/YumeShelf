@@ -124,6 +124,24 @@ export class NodeAddonFileSystem implements IAddonFileSystem {
     await this.fsOps.writeFile(filePath, data);
   }
 
+  private async renameWithRetry(oldPath: string, newPath: string): Promise<void> {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= RENAME_RETRY_DELAYS_MS.length; attempt++) {
+      try {
+        await this.fsOps.rename(oldPath, newPath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = getErrorCode(err);
+        if (!code || !TRANSIENT_RENAME_CODES.has(code) || attempt === RENAME_RETRY_DELAYS_MS.length) {
+          throw err;
+        }
+        await this.sleepFn(RENAME_RETRY_DELAYS_MS[attempt]);
+      }
+    }
+    throw lastErr;
+  }
+
   async writeFileAtomic(filePath: string, data: string | Buffer): Promise<void> {
     const dir = path.dirname(filePath);
     const tmpPath = path.join(dir, `.${path.basename(filePath)}.${crypto.randomUUID()}.tmp`);
@@ -136,21 +154,7 @@ export class NodeAddonFileSystem implements IAddonFileSystem {
       await handle.close();
       handle = undefined;
 
-      let lastErr: unknown;
-      for (let attempt = 0; attempt <= RENAME_RETRY_DELAYS_MS.length; attempt++) {
-        try {
-          await this.fsOps.rename(tmpPath, filePath);
-          return;
-        } catch (err) {
-          lastErr = err;
-          const code = getErrorCode(err);
-          if (!code || !TRANSIENT_RENAME_CODES.has(code) || attempt === RENAME_RETRY_DELAYS_MS.length) {
-            throw err;
-          }
-          await this.sleepFn(RENAME_RETRY_DELAYS_MS[attempt]);
-        }
-      }
-      throw lastErr;
+      await this.renameWithRetry(tmpPath, filePath);
     } catch (err) {
       if (handle !== undefined) {
         await handle.close().catch(() => {});
@@ -189,7 +193,7 @@ export class NodeAddonFileSystem implements IAddonFileSystem {
   }
 
   async rename(oldPath: string, newPath: string): Promise<void> {
-    await this.fsOps.rename(oldPath, newPath);
+    await this.renameWithRetry(oldPath, newPath);
   }
 
   async unlink(filePath: string): Promise<void> {

@@ -1206,4 +1206,74 @@ describe('SettingsModal', () => {
     expect(css).toMatch(/\.modal-backdrop\.settings-overlay\s*\{[^}]*display:\s*flex;/s);
     expect(css).toMatch(/\.settings-body\s*\{[^}]*scrollbar-gutter:\s*auto;/s);
   });
+
+  it('persists global addonCleanOnExitMode, guards concurrent updates, and leaves store intact on rejection', async () => {
+    let resolveFirst!: (cfg: LibraryConfig) => void;
+    let rejectSecond!: (err: Error) => void;
+    const getGames = vi.fn().mockResolvedValue([]);
+    const updateLibraryConfig = vi
+      .fn<NonNullable<ElectronAPI['updateLibraryConfig']>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<LibraryConfig>((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<LibraryConfig>((_resolve, reject) => {
+            rejectSecond = reject;
+          })
+      );
+
+    const baseConfig: LibraryConfig = {
+      libraryPaths: ['D:\\Games'],
+      libraryPath: 'D:\\Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      titleDisplayMode: 'metadata',
+      displayProductCodes: false,
+      addonCleanOnExitMode: 'default',
+    };
+    const electronAPI = createMockElectronAPI({ updateLibraryConfig, getGames });
+    const { store } = renderSettingsModal({ electronAPI }, { config: baseConfig });
+
+    const select = document.getElementById('addon-clean-on-exit-select') as HTMLSelectElement;
+    expect(select).toBeTruthy();
+    expect(select.value).toBe('default');
+
+    // (a) + (b) Change default -> always and fire second change while first is pending
+    fireEvent.change(select, { target: { value: 'always' } });
+    fireEvent.change(select, { target: { value: 'never' } });
+    expect(updateLibraryConfig).toHaveBeenCalledTimes(1);
+    expect(updateLibraryConfig).toHaveBeenCalledWith({ addonCleanOnExitMode: 'always' });
+
+    await act(async () => {
+      resolveFirst({ ...baseConfig, addonCleanOnExitMode: 'always' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(store.getSnapshot().currentLibraryConfig?.addonCleanOnExitMode).toBe('always');
+    });
+    expect(screen.getByText('Updated add-on clean-on-exit policy.')).toBeInTheDocument();
+    expect(getGames).not.toHaveBeenCalled();
+
+    // (c) Rejection leaves store unchanged and emits failure toast
+    fireEvent.change(select, { target: { value: 'never' } });
+    await act(async () => {
+      rejectSecond(new Error('disk full'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Failed to update add-on clean-on-exit policy.')
+      ).toBeInTheDocument();
+    });
+    expect(store.getSnapshot().currentLibraryConfig?.addonCleanOnExitMode).toBe('always');
+  });
 });

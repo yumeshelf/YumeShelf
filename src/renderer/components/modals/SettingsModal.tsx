@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AddonCleanOnExitGlobalMode,
   ElectronAPI,
   SaveEditorTranslationConfigStatus,
   TestSaveEditorTranslationPayload,
@@ -130,6 +131,7 @@ export function SettingsModal({
     Array<{ code: string; label: string }>
   >([{ code: 'en', label: 'English' }]);
   const [isUpdatingConfig, setIsUpdatingConfig] = useState(false);
+  const isUpdatingConfigRef = useRef<boolean>(false);
 
   // Updates preferences
   const [appUpdateMode, setAppUpdateMode] = useState<string>(
@@ -959,6 +961,37 @@ export function SettingsModal({
     }
   };
 
+  const handleAddonCleanOnExitModeChange = async (nextMode: AddonCleanOnExitGlobalMode) => {
+    if (isUpdatingConfigRef.current) return;
+    if (!api?.updateLibraryConfig) {
+      showToast(strings.settings_addons_clean_on_exit_update_failed);
+      return;
+    }
+
+    isUpdatingConfigRef.current = true;
+    setIsUpdatingConfig(true);
+    try {
+      const nextConfig = await api.updateLibraryConfig({ addonCleanOnExitMode: nextMode });
+      const freshConfig = store.getSnapshot().currentLibraryConfig;
+      if (nextConfig) {
+        store.setCurrentLibraryConfig(nextConfig);
+      } else if (freshConfig !== null) {
+        store.setCurrentLibraryConfig({ ...freshConfig, addonCleanOnExitMode: nextMode });
+      }
+      showToast(strings.settings_addons_clean_on_exit_updated);
+    } catch (err) {
+      console.error('[SettingsModal] Failed to update addon clean-on-exit mode:', {
+        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+      });
+      showToast(strings.settings_addons_clean_on_exit_update_failed);
+    } finally {
+      isUpdatingConfigRef.current = false;
+      if (isMountedRef.current) {
+        setIsUpdatingConfig(false);
+      }
+    }
+  };
+
   const persistStandaloneMascotSetting = (key: string, value: string) => {
     if (!resolvedStorage) return;
     try {
@@ -1141,8 +1174,13 @@ export function SettingsModal({
                 strings={strings}
                 theme={theme}
                 installedLanguages={installedLanguages}
+                addonCleanOnExitMode={config?.addonCleanOnExitMode ?? 'default'}
+                isUpdatingConfig={isUpdatingConfig}
                 onThemeChange={handleThemeChange}
                 onLanguageChange={handleLanguageChange}
+                onAddonCleanOnExitModeChange={(nextMode) =>
+                  void handleAddonCleanOnExitModeChange(nextMode)
+                }
                 onOpenLanguagePack={onOpenLanguagePack}
               />
             </section>

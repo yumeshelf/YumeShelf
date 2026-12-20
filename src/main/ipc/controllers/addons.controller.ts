@@ -12,6 +12,7 @@ import {
   type AddonTaskRecord,
   type CreateSentRequestInput,
   type GameAddonConfig,
+  type GameAddonItemsSnapshot,
   type InstalledAddonRecord,
   type SentRequestRecord,
   type SentRequestToggleAnswer,
@@ -25,6 +26,7 @@ import type {
   AddonPickExternalExecutableIpcResult,
   CreateSentRequestIpcResult,
   GameAddonCompatibilityIpcEntry,
+  GameAddonItemsDeleteResult,
 } from '../../../shared/types/ipc';
 import { MAX_CREDENTIAL_VALUE_CHARS } from '../../addons/addon-credential-vault';
 import type { AddonHostService } from '../../addons/addon-host-service';
@@ -783,6 +785,105 @@ export class AddonsIpcController {
       }
     );
 
+    ipcMain.handle(
+      'addons:list-items',
+      async (event, rawArg: unknown): Promise<GameAddonItemsSnapshot> => {
+        const channel = 'addons:list-items';
+        this.assertAllowedSenderFrame(event, channel, { failClosed: true });
+        let rawGameKey: unknown;
+        let rawAddonId: unknown;
+        try {
+          if (!isStrictPlainObject(rawArg) || Object.getOwnPropertySymbols(rawArg).length > 0) {
+            throw new Error('invalid-list-items-payload');
+          }
+          for (const key of Object.getOwnPropertyNames(rawArg)) {
+            if (key !== 'gameKey' && key !== 'addonId') {
+              throw new Error(`disallowed-list-items-key:${key}`);
+            }
+          }
+          rawGameKey = rawArg.gameKey;
+          rawAddonId = rawArg.addonId;
+          const gameKey = this.assertValidGameKey(rawGameKey);
+          const addonId = this.assertValidAddonId(rawAddonId);
+          const service = this.requireAddonHostService();
+          return await service.listGameAddonItems(gameKey, addonId);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { gameKey: rawGameKey, addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:delete-item',
+      async (event, rawArg: unknown): Promise<GameAddonItemsDeleteResult> => {
+        const channel = 'addons:delete-item';
+        this.assertAllowedSenderFrame(event, channel, { failClosed: true });
+        let rawGameKey: unknown;
+        let rawAddonId: unknown;
+        let rawCategoryId: unknown;
+        let rawItemId: unknown;
+        try {
+          if (!isStrictPlainObject(rawArg) || Object.getOwnPropertySymbols(rawArg).length > 0) {
+            throw new Error('invalid-delete-item-payload');
+          }
+          for (const key of Object.getOwnPropertyNames(rawArg)) {
+            if (
+              key !== 'gameKey' &&
+              key !== 'addonId' &&
+              key !== 'categoryId' &&
+              key !== 'itemId'
+            ) {
+              throw new Error(`disallowed-delete-item-key:${key}`);
+            }
+          }
+          rawGameKey = rawArg.gameKey;
+          rawAddonId = rawArg.addonId;
+          rawCategoryId = rawArg.categoryId;
+          rawItemId = rawArg.itemId;
+          const gameKey = this.assertValidGameKey(rawGameKey);
+          const addonId = this.assertValidAddonId(rawAddonId);
+          const categoryId = this.assertValidCategoryId(rawCategoryId);
+          const itemId = this.assertValidItemId(rawItemId);
+          const service = this.requireAddonHostService();
+          return await service.deleteGameAddonItem(gameKey, addonId, categoryId, itemId);
+        } catch (err: unknown) {
+          this.logAndRethrow(
+            channel,
+            { gameKey: rawGameKey, addonId: rawAddonId, categoryId: rawCategoryId },
+            err
+          );
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:clean-deployed',
+      async (event, rawArg: unknown): Promise<GameAddonItemsSnapshot> => {
+        const channel = 'addons:clean-deployed';
+        this.assertAllowedSenderFrame(event, channel, { failClosed: true });
+        let rawGameKey: unknown;
+        let rawAddonId: unknown;
+        try {
+          if (!isStrictPlainObject(rawArg) || Object.getOwnPropertySymbols(rawArg).length > 0) {
+            throw new Error('invalid-clean-deployed-payload');
+          }
+          for (const key of Object.getOwnPropertyNames(rawArg)) {
+            if (key !== 'gameKey' && key !== 'addonId') {
+              throw new Error(`disallowed-clean-deployed-key:${key}`);
+            }
+          }
+          rawGameKey = rawArg.gameKey;
+          rawAddonId = rawArg.addonId;
+          const gameKey = this.assertValidGameKey(rawGameKey);
+          const addonId = this.assertValidAddonId(rawAddonId);
+          const service = this.requireAddonHostService();
+          return await service.cleanGameAddonDeployment(gameKey, addonId);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { gameKey: rawGameKey, addonId: rawAddonId }, err);
+        }
+      }
+    );
+
     if (
       !this.unsubscribeTaskEvents &&
       typeof this.options.addonHostService?.onTaskEvent === 'function'
@@ -800,15 +901,28 @@ export class AddonsIpcController {
     return this.options.addonHostService;
   }
 
-  private assertAllowedSenderFrame(event: IpcMainInvokeEvent | undefined, channel: string): void {
+  private assertAllowedSenderFrame(
+    event: IpcMainInvokeEvent | undefined,
+    channel: string,
+    options?: { readonly failClosed?: boolean }
+  ): void {
+    const failClosed = options?.failClosed === true;
     const frameUrl = event?.senderFrame?.url;
     if (!frameUrl) {
+      if (failClosed) {
+        console.warn(`[IPC][${channel}] Rejected request with missing sender frame URL`);
+        throw new Error('disallowed-sender-frame');
+      }
       return;
     }
     const allowedHtmlPath =
       this.options.paths?.indexHtmlPath ?? this.options.paths?.saveEditorHtmlPath;
     const devServerUrl = process.env.VITE_DEV_SERVER_URL;
     if (!allowedHtmlPath && !devServerUrl) {
+      if (failClosed) {
+        console.warn(`[IPC][${channel}] Rejected request because no allowed origin is configured`);
+        throw new Error('disallowed-sender-frame');
+      }
       return;
     }
     if (
@@ -824,6 +938,36 @@ export class AddonsIpcController {
       );
       throw new Error('disallowed-sender-frame');
     }
+  }
+
+  private assertValidCategoryId(raw: unknown): string {
+    if (typeof raw !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(raw)) {
+      throw new Error('invalid-item-category-id');
+    }
+    return raw;
+  }
+
+  private assertValidItemId(raw: unknown): string {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > 256) {
+      throw new Error('invalid-item-id');
+    }
+    if (raw.includes('\\') || raw.includes(':') || /[\u0000-\u001f\u007f]/.test(raw)) {
+      throw new Error('invalid-item-id');
+    }
+    const segments = raw.split('/');
+    for (const seg of segments) {
+      if (
+        seg.length === 0 ||
+        seg === '.' ||
+        seg === '..' ||
+        seg.endsWith('.') ||
+        seg.endsWith(' ') ||
+        !isSafeRecordKey(seg)
+      ) {
+        throw new Error('invalid-item-id');
+      }
+    }
+    return raw;
   }
 
   private assertValidGameKey(gameKey: unknown): string {
@@ -851,8 +995,9 @@ export class AddonsIpcController {
     if (!isStrictPlainObject(raw) || Object.getOwnPropertySymbols(raw).length > 0) {
       throw new Error('invalid-addon-config');
     }
+    const allowedKeys = new Set(['addonId', 'enabled', 'settings', 'cleanOnExit']);
     for (const key of Object.getOwnPropertyNames(raw)) {
-      if (!isValidSafeNonEmptyKey(key)) {
+      if (!allowedKeys.has(key) || !isValidSafeNonEmptyKey(key)) {
         throw new Error(`disallowed-config-key:${key}`);
       }
     }
@@ -861,10 +1006,19 @@ export class AddonsIpcController {
       throw new Error('invalid-addon-enabled-flag');
     }
 
+    let cleanOnExit: boolean | undefined;
+    if (raw.cleanOnExit !== undefined && raw.cleanOnExit !== 'inherit') {
+      if (typeof raw.cleanOnExit !== 'boolean') {
+        throw new Error('invalid-addon-clean-on-exit');
+      }
+      cleanOnExit = raw.cleanOnExit;
+    }
+
     if (raw.settings === undefined) {
       return {
         addonId: validAddonId,
         enabled: raw.enabled,
+        ...(cleanOnExit !== undefined ? { cleanOnExit } : {}),
       };
     }
 
@@ -895,6 +1049,7 @@ export class AddonsIpcController {
       addonId: validAddonId,
       enabled: raw.enabled,
       settings: cleanSettings,
+      ...(cleanOnExit !== undefined ? { cleanOnExit } : {}),
     };
   }
 
@@ -1050,7 +1205,12 @@ export class AddonsIpcController {
   private logAndRethrow(
     channel: string,
     meta:
-      | { readonly gameKey?: unknown; readonly addonId?: unknown; readonly taskId?: unknown }
+      | {
+          readonly gameKey?: unknown;
+          readonly addonId?: unknown;
+          readonly categoryId?: unknown;
+          readonly taskId?: unknown;
+        }
       | undefined,
     err: unknown
   ): never {
@@ -1060,6 +1220,14 @@ export class AddonsIpcController {
         typeof meta?.gameKey === 'string' ? sanitizeUserPaths(meta.gameKey) : meta?.gameKey,
       addonId:
         typeof meta?.addonId === 'string' ? sanitizeUserPaths(meta.addonId) : meta?.addonId,
+      ...(meta?.categoryId !== undefined
+        ? {
+            categoryId:
+              typeof meta.categoryId === 'string'
+                ? sanitizeUserPaths(meta.categoryId)
+                : meta.categoryId,
+          }
+        : {}),
       taskId:
         typeof meta?.taskId === 'string' ? sanitizeUserPaths(meta.taskId) : meta?.taskId,
       errorCode: isAddonError(err) ? err.code : undefined,

@@ -52,6 +52,8 @@ export interface ShimTemplateSpec {
   readonly target: string;
 }
 
+export type AddonTaskRuntime = 'native' | 'node';
+
 export interface AddonVariantAsset {
   readonly id?: string;
   readonly os?: readonly ('win32' | 'linux' | 'darwin')[];
@@ -64,25 +66,28 @@ export interface AddonVariantAsset {
   readonly shimTemplates?: readonly ShimTemplateSpec[];
   readonly entryPoint?: string;
   readonly companionArgs?: readonly string[];
+  readonly runtime?: AddonTaskRuntime;
 }
 
+/** @deprecated Legacy strategy-specific alias preserved for v1 compatibility. */
 export type ShimVariantAsset = AddonVariantAsset & {
   readonly shimFiles: readonly string[];
 };
 
+/** @deprecated Legacy strategy-specific alias preserved for v1 compatibility. */
 export type CompanionVariantAsset = AddonVariantAsset & {
   readonly entryPoint?: string;
   readonly companionArgs?: readonly string[];
 };
 
+/** @deprecated Legacy strategy-specific alias preserved for v1 compatibility. */
 export type CompositeVariantAsset = AddonVariantAsset & {
   readonly shimFiles?: readonly string[];
   readonly entryPoint?: string;
   readonly companionArgs?: readonly string[];
 };
 
-export type AddonTaskRuntime = 'native' | 'node';
-
+/** @deprecated Legacy strategy-specific alias preserved for v1 compatibility. */
 export type TaskVariantAsset = AddonVariantAsset & {
   readonly entryPoint?: string;
   readonly runtime?: AddonTaskRuntime;
@@ -191,6 +196,64 @@ export interface ExternalExecutableSpec {
   readonly required?: boolean;
 }
 
+export type AddonCleanOnExitGlobalMode = 'default' | 'always' | 'never';
+export type GameAddonCleanOnExitOverride = 'inherit' | boolean;
+
+export type AddonItemRoot = 'gameDir' | 'addonDataDir';
+export type AddonItemKind = 'directory-pattern' | 'path' | 'deployed-shims';
+
+export interface AddonItemCategoryBase {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+}
+
+export interface DirectoryPatternItemCategorySpec extends AddonItemCategoryBase {
+  readonly kind: 'directory-pattern';
+  readonly root: AddonItemRoot;
+  readonly patterns: readonly string[];
+  readonly descriptorFile?: string;
+  readonly selectableAs?: string;
+}
+
+export interface PathItemCategorySpec extends AddonItemCategoryBase {
+  readonly kind: 'path';
+  readonly root: AddonItemRoot;
+  readonly paths: readonly string[];
+}
+
+export interface DeployedShimsItemCategorySpec extends AddonItemCategoryBase {
+  readonly kind: 'deployed-shims';
+  readonly root: 'gameDir';
+}
+
+export type AddonItemCategorySpec =
+  | DirectoryPatternItemCategorySpec
+  | PathItemCategorySpec
+  | DeployedShimsItemCategorySpec;
+
+export interface DirectorySwapSpec {
+  readonly itemCategoryId: string;
+  readonly selectionSettingKey: string;
+  readonly targetCandidates: readonly string[];
+  readonly backupSuffix?: string;
+}
+
+export type PinnedActionToken = 'actions_tab' | (string & {});
+
+export interface AddonCapabilities {
+  readonly hasLaunchBehavior: boolean;
+  readonly hasCompanion: boolean;
+  readonly hasActions: boolean;
+  readonly hasItems: boolean;
+  readonly hasFileDeployment: boolean;
+}
+
+export type PinnedMenuEntry =
+  | { readonly kind: 'toggle' }
+  | { readonly kind: 'action'; readonly action: AddonActionSpec }
+  | { readonly kind: 'open-actions-tab' };
+
 export interface AddonManifestBase {
   readonly manifestVersion: 1;
   readonly id: string;
@@ -209,8 +272,21 @@ export interface AddonManifestBase {
   readonly configSchema?: readonly AddonConfigField[];
   readonly credentialsSchema?: readonly AddonCredentialField[];
   readonly externalExecutable?: ExternalExecutableSpec;
+  readonly cleanOnExitDefault?: boolean;
+  readonly itemsSchema?: readonly AddonItemCategorySpec[];
+  readonly directorySwap?: DirectorySwapSpec;
+  readonly pinnedActions?: readonly PinnedActionToken[];
+  readonly launchArgs?: readonly string[];
+  readonly launchEnv?: Readonly<Record<string, string>>;
+  readonly actions?: readonly AddonActionSpec[];
+  readonly variants?: readonly AddonVariantAsset[];
 }
 
+export type CapabilityAddonManifest = AddonManifestBase & {
+  readonly strategy?: undefined;
+};
+
+/** @deprecated Legacy strategy-specific manifest preserved for v1 compatibility. */
 export type TaskAddonManifest = AddonManifestBase & {
   readonly strategy: 'task';
   readonly variants?: readonly TaskVariantAsset[];
@@ -218,6 +294,7 @@ export type TaskAddonManifest = AddonManifestBase & {
 };
 
 export type AddonManifest =
+  | CapabilityAddonManifest
   | (AddonManifestBase & {
       readonly strategy: 'launch-args';
       readonly launchArgs?: readonly string[];
@@ -256,6 +333,7 @@ export interface GameAddonConfig {
   readonly addonId: string;
   readonly enabled: boolean;
   readonly settings?: Readonly<Record<string, string | number | boolean>>;
+  readonly cleanOnExit?: GameAddonCleanOnExitOverride;
 }
 
 export interface AddonCatalogUpdateSummary {

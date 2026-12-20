@@ -386,17 +386,19 @@ describe('AddonHostService', () => {
     );
     initialGames['g-fail'] = { folderPath: failingDir };
 
-    // Instrument memFs.exists with a deferred gate to measure peak concurrency
-    const origExists = memFs.exists.bind(memFs);
+    // Instrument memFs.lstat with a deferred gate to measure peak concurrency
+    const origLstat = memFs.lstat.bind(memFs);
     let inFlight = 0;
     let maxInFlight = 0;
     let totalSessionChecks = 0;
+    const seenSessionPaths = new Set<string>();
     const firstBatchFull = createDeferred<void>();
     const releaseFirstBatch = createDeferred<void>();
 
-    memFs.exists = async (targetPath: string) => {
+    memFs.lstat = async (targetPath: string) => {
       if (targetPath.endsWith(SESSION_FILE_NAME)) {
         totalSessionChecks++;
+        seenSessionPaths.add(targetPath);
         inFlight++;
         if (inFlight > maxInFlight) {
           maxInFlight = inFlight;
@@ -408,12 +410,12 @@ describe('AddonHostService', () => {
           await releaseFirstBatch.promise;
         }
         try {
-          return await origExists(targetPath);
+          return await origLstat(targetPath);
         } finally {
           inFlight--;
         }
       }
-      return origExists(targetPath);
+      return origLstat(targetPath);
     };
 
     const { service } = createMemoryHarness({
@@ -435,7 +437,7 @@ describe('AddonHostService', () => {
 
     expect(maxInFlight).toBeLessThanOrEqual(16);
     // 20 + 1 (crashedDir) + 1 (failingDir) = 22 unique directories (duplicate skipped)
-    expect(totalSessionChecks).toBe(22);
+    expect(seenSessionPaths.size).toBe(22);
 
     // Crashed session was restored and cleaned up despite failingDir rejecting
     expect(await memFs.readFile(`${crashedDir}/orig.dll`, 'utf8')).toBe('original-binary');
@@ -596,7 +598,7 @@ describe('AddonHostService', () => {
           folderPath: gameDir,
           exePath: `${gameDir}/Game.x86_64`,
           addons: [
-            { addonId: 'comp-1', enabled: true },
+            { addonId: 'comp-1', enabled: true, cleanOnExit: true },
             { addonId: 'comp-2', enabled: true },
           ],
         },
@@ -1213,6 +1215,7 @@ describe('AddonHostService', () => {
       engineCompatibility: '*',
       category: 'utility',
       strategy: 'launch-args',
+      launchArgs: ['--doc-test'],
       readmeUrl: 'https://addons.example.com/README.md',
     });
 
@@ -1411,6 +1414,7 @@ describe('AddonHostService', () => {
               engineCompatibility: '*',
               category: 'utility',
               strategy: 'launch-args',
+              launchArgs: ['--lic-test'],
               licenseUrl: 'https://addons.example.com/LICENSE',
             }),
           },
@@ -1431,6 +1435,7 @@ describe('AddonHostService', () => {
               engineCompatibility: '*',
               category: 'utility',
               strategy: 'launch-args',
+              launchArgs: ['--no-lic-test'],
             }),
           },
         ],
@@ -1497,6 +1502,7 @@ describe('AddonHostService', () => {
             engineCompatibility: item.rules,
             category: 'utility',
             strategy: 'launch-args',
+            launchArgs: ['--compat-test'],
           }),
         })),
       })
@@ -2115,7 +2121,12 @@ describe('AddonHostService task runner integration & mutual exclusion', () => {
     });
 
     const spawned: Array<{ child: ChildProcess & EventEmitter; env?: NodeJS.ProcessEnv }> = [];
-    const killTreeFn = vi.fn();
+    const killTreeFn = vi.fn((pid: number) => {
+      const target = spawned.find((s) => s.child.pid === pid);
+      if (target) {
+        target.child.emit('close', null, 'SIGKILL');
+      }
+    });
     const taskRunner = new TaskRunnerService({
       fs: memFs,
       spawnFn: (_cmd, _args, opts) => {
@@ -2704,6 +2715,7 @@ describe('AddonHostService per-game Unity variant resolution & shimTemplates set
               {
                 addonId: 'xunity-autotranslator',
                 enabled: true,
+                cleanOnExit: true,
                 settings: { targetLanguage: 'es' },
               },
             ],
@@ -4322,5 +4334,139 @@ describe('AddonHostService runtime: "node" task integration', () => {
       }
       await harness.service.dispose();
     }
+  });
+
+  it('enforces logical-group active-game lock in setGameAddonConfig and removeGameAddonConfig across aliased keys and logicalGameId', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const activeKeys = new Set<string>(['alias-b']);
+    const harness = createMemoryHarness({
+      fs: memFs,
+      initialGames: {
+        'alias-a': { folderPath: '/games/shared-game', exePath: '/games/shared-game/Game.exe' },
+        'alias-b': { folderPath: '/games/shared-game/', exePath: '/games/shared-game/Game.exe' },
+      },
+      playtimeSessionManager: {
+        registerSessionLifecycleHook: () => () => {},
+        isGameActive: (k: string) => activeKeys.has(k),
+      },
+    });
+
+    await expect(
+      harness.service.setGameAddonConfig('alias-a', { addonId: 'my-addon', enabled: true })
+    ).rejects.toThrow(/active/i);
+    await expect(
+      harness.service.removeGameAddonConfig('alias-a', 'my-addon')
+    ).rejects.toThrow(/active/i);
+
+    activeKeys.clear();
+    const updated = await harness.service.setGameAddonConfig('alias-a', {
+      addonId: 'my-addon',
+      enabled: true,
+      cleanOnExit: true,
+    });
+    expect(updated).toEqual([{ addonId: 'my-addon', enabled: true, cleanOnExit: true }]);
+    await harness.service.dispose();
+  });
+
+  it('clears stale selectableAs setting on deleteGameAddonItem and preserves sibling settings and cleanOnExit', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const gameDir = '/games/rpgm-del';
+    await memFs.mkdir('/addons', { recursive: true });
+    await memFs.mkdir(`${gameDir}/www/data_en`, { recursive: true });
+    await memFs.writeFile(`${gameDir}/www/data_en/Actors.json`, '[]');
+    await memFs.mkdir(`${gameDir}/www/data_vi`, { recursive: true });
+    await memFs.writeFile(`${gameDir}/www/data_vi/Actors.json`, '[]');
+
+    const manifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'rpgm-pretranslator',
+      name: 'RPGM Pre-Translator',
+      version: '2.0.0',
+      description: 'Pretranslator',
+      author: 'YumeShelf',
+      category: 'translation',
+      engineCompatibility: ['RPGM'],
+      configSchema: [
+        { key: 'activeLang', type: 'select', label: 'Language' },
+        { key: 'model', type: 'string', label: 'Model' },
+      ],
+      itemsSchema: [
+        {
+          id: 'translations',
+          label: 'Translations',
+          kind: 'directory-pattern',
+          root: 'gameDir',
+          patterns: ['www/data_*'],
+          selectableAs: 'activeLang',
+        },
+      ],
+      actions: [{ id: 'run', label: 'Run', argsTemplate: ['--dir', '{{gameDir}}'] }],
+      variants: [
+        {
+          id: 'node',
+          os: ['win32', 'linux', 'darwin'],
+          arch: ['x64', 'arm64', 'x86'],
+          downloadUrl: 'https://cdn.example.com/p.zip',
+          sha256: 'a'.repeat(64),
+          entryPoint: 'cli.mjs',
+          runtime: 'node',
+        },
+      ],
+    });
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: manifest.id,
+      version: manifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: false,
+      installDir: '/addons/rpgm-pretranslator',
+      manifest,
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      targetPlatform: 'linux',
+      initialGames: {
+        'g-del': {
+          folderPath: gameDir,
+          addons: [
+            {
+              addonId: manifest.id,
+              enabled: true,
+              cleanOnExit: false,
+              settings: { activeLang: 'en', model: 'gpt-4o' },
+            },
+          ],
+        },
+      },
+    });
+
+    // Deleting non-selected item leaves settings untouched (updatedAddons === undefined)
+    const nonSelected = await harness.service.deleteGameAddonItem(
+      'g-del',
+      manifest.id,
+      'translations',
+      'vi'
+    );
+    expect(nonSelected.updatedAddons).toBeUndefined();
+
+    // Deleting selected item clears activeLang while preserving model and cleanOnExit: false
+    const selected = await harness.service.deleteGameAddonItem(
+      'g-del',
+      manifest.id,
+      'translations',
+      'en'
+    );
+    expect(selected.updatedAddons).toEqual([
+      {
+        addonId: manifest.id,
+        enabled: true,
+        cleanOnExit: false,
+        settings: { model: 'gpt-4o' },
+      },
+    ]);
+    await harness.service.dispose();
   });
 });

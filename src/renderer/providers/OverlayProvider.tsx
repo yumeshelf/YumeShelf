@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 
 import type { AddonActionSpec, AddonCredentialField } from '@yumeshelf/addons';
+import type { AddonDetailSubTab } from '../components/modals/AddonDetailView';
 import type { GameEntry } from '../types/game';
 
 export type ModalType =
@@ -33,7 +34,7 @@ export interface ModalPayloadMap {
         gameKey?: string;
         initialTab?: 'marketplace' | 'game' | 'installed';
         focusAddonId?: string;
-        initialDetailSubTab?: 'details' | 'settings' | 'changelog';
+        initialDetailSubTab?: AddonDetailSubTab;
       }
     | undefined;
   'addon-task-input': {
