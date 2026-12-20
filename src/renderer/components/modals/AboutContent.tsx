@@ -4,6 +4,8 @@ import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import { useLocaleStrings } from '../../i18n/locale-strings';
 import yumeshelfIcon from '../../../assets/yumeshelf_icon.png';
 
+export const DISCORD_INVITE_URL = 'https://discord.gg/qFH2ndAESG';
+
 export interface AboutContentProps {
   electronAPI?: ElectronAPI;
   version?: string;
@@ -116,43 +118,54 @@ export const AboutContent: React.FC<AboutContentProps> = ({
   return (
     <div className="about-body">
       <div className="about-brand">
-        <img
-          src={yumeshelfIcon}
-          alt="YumeShelf"
-          width={64}
-          height={64}
-          className="about-icon"
-        />
-        <div className="about-brand-text">
-          <h3>
-            <a
-              href="https://github.com/yumeshelf/YumeShelf"
-              className="about-title-link"
-              onClick={(e) => handleOpenLink(e, 'https://github.com/yumeshelf/YumeShelf')}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {strings.title || 'YumeShelf'}
-            </a>
-          </h3>
-          <p className="about-version">{appVersion ? `Version ${appVersion}` : 'Desktop Library'}</p>
-          <p className="about-tagline">
-            {strings.about_tagline ||
-              'A minimalist game library and launcher for your personal collection.'}
-          </p>
-          <p className="about-author">
-            Created by{' '}
-            <a
-              href="https://github.com/loerei"
-              className="about-external-link"
-              onClick={(e) => handleOpenLink(e, 'https://github.com/loerei')}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              loerei
-            </a>
-          </p>
+        <div className="about-brand-main">
+          <img
+            src={yumeshelfIcon}
+            alt="YumeShelf"
+            width={64}
+            height={64}
+            className="about-icon"
+          />
+          <div className="about-brand-text">
+            <h3>
+              <a
+                href="https://github.com/yumeshelf/YumeShelf"
+                className="about-title-link"
+                onClick={(e) => handleOpenLink(e, 'https://github.com/yumeshelf/YumeShelf')}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {strings.title || 'YumeShelf'}
+              </a>
+            </h3>
+            <p className="about-version">{appVersion ? `Version ${appVersion}` : 'Desktop Library'}</p>
+            <p className="about-tagline">
+              {strings.about_tagline ||
+                'A minimalist game library and launcher for your personal collection.'}
+            </p>
+            <p className="about-author">
+              Created by{' '}
+              <a
+                href="https://github.com/loerei"
+                className="about-external-link"
+                onClick={(e) => handleOpenLink(e, 'https://github.com/loerei')}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                loerei
+              </a>
+            </p>
+          </div>
         </div>
+        <a
+          href={DISCORD_INVITE_URL}
+          className="about-discord-link"
+          onClick={(e) => handleOpenLink(e, DISCORD_INVITE_URL)}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          join our discord!
+        </a>
       </div>
 
       <div className="about-credits-section">

@@ -24,6 +24,14 @@
         white-space: nowrap;
     }
 
+    .settings-discord-link {
+        white-space: nowrap;
+        margin-top: 0;
+        margin-left: auto;
+        padding: 0 8px;
+        align-self: center;
+    }
+
     .settings-scroll-body {
         padding: 20px;
     }

@@ -37,7 +37,7 @@ import {
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { LibraryConfig } from '../../types/game';
 import { applyTheme } from '../../utils/theme';
-import { AboutContent } from './AboutContent';
+import { AboutContent, DISCORD_INVITE_URL } from './AboutContent';
 import { Modal } from './Modal';
 import { SettingsGeneralTab } from './SettingsGeneralTab';
 import { SettingsLibraryTab } from './SettingsLibraryTab';
@@ -1100,6 +1100,19 @@ export function SettingsModal({
     return result;
   };
 
+  const handleOpenDiscord = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    if (api?.openExternalUrl) {
+      void Promise.resolve(api.openExternalUrl(DISCORD_INVITE_URL)).catch((err) => {
+        console.warn('[SettingsModal] Failed to open Discord invite URL:', {
+          url: sanitizeUserPaths(DISCORD_INVITE_URL),
+          error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+        });
+      });
+    }
+  };
+
   return (
     <Modal
       isOpen={isOpen}
@@ -1152,6 +1165,15 @@ export function SettingsModal({
               </button>
             );
           })}
+          <a
+            href={DISCORD_INVITE_URL}
+            className="settings-discord-link"
+            onClick={handleOpenDiscord}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            join our discord!
+          </a>
         </nav>
 
         <Modal.Body className="settings-body">
