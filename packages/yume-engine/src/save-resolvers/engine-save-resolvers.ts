@@ -9,6 +9,7 @@ import {
   isStrictlyContained,
 } from './path-utils.js';
 import { resolveBundleRoot } from '../bundle/app-bundle-inspector.js';
+import { RPG_MAKER_CONTENT_ROOTS, joinRpgMakerRoot } from '../rules/rpg-maker-layout.js';
 import {
   isDirectory,
   rankSaveCandidates,
@@ -72,11 +73,15 @@ export async function resolveRpgMakerSave(
     { path: joinPaths(exeDir, 'Contents', 'Resources', 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpgmaker-bundle-data' },
     { path: joinPaths(exeDir, 'Contents', 'Resources', 'app', 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpgmaker-bundle-data' },
     { path: joinPaths(exeDir, 'Contents', 'Resources', 'app', 'www', 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpgmaker-bundle-data' },
-    { path: joinPaths(exeDir, 'www', 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpg-maker-mv-mz' },
-    { path: joinPaths(exeDir, 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpg-maker-mv-mz' },
-    { path: joinPaths(exeDir, 'Save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpg-maker-mv-mz' },
-    { path: joinPaths(exeDir, 'bin', 'www', 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpg-maker-mv-mz' },
-    { path: joinPaths(exeDir, 'bin', 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'rpg-maker-mv-mz' },
+    ...['www', '', 'bin/www', 'bin'].flatMap((root): SaveCandidate[] => {
+      const saveDirs = root === '' ? ['save', 'Save'] : ['save'];
+      return saveDirs.map((dir) => ({
+        path: joinRpgMakerRoot(exeDir, root, dir),
+        confidence: 'high',
+        source: 'deterministic',
+        matchedStrategy: 'rpg-maker-mv-mz',
+      }));
+    }),
   ];
 
   for (const cand of rawInBundleCandidates) {
@@ -97,8 +102,7 @@ export async function resolveRpgMakerSave(
     joinPaths(exeDir, 'Contents', 'Resources', 'app.nw', 'package.json'),
     joinPaths(exeDir, 'Contents', 'Resources', 'app', 'package.json'),
     joinPaths(exeDir, 'Contents', 'Resources', 'package.json'),
-    joinPaths(exeDir, 'package.json'),
-    joinPaths(exeDir, 'www', 'package.json'),
+    ...RPG_MAKER_CONTENT_ROOTS.map((root) => joinRpgMakerRoot(exeDir, root, 'package.json')),
   ];
 
   for (const pkgPath of packageJsonCandidates) {

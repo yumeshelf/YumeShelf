@@ -120,6 +120,19 @@ test('macOS Bundle Layout Engine Classification in YumeEngine', async (t) => {
       assert.strictEqual(profile.saveStrategy, 'rpgmaker-bundle-data');
       assert.strictEqual(profile.detectedBy, 'macOS App Bundle (RPG Maker)');
     });
+
+    await st.test('classifies RPG Maker MZ bundle with Contents/Resources/app.nw/www/js/rmmz_core.js', async () => {
+      const fs = new MockFileSystemProvider();
+      const arm64Bin = buildMachO64({ cputype: CPU_TYPE_ARM64 });
+      fs.writeFile('/Games/RPGMZNested.app/Contents/MacOS/RPGMZNested', arm64Bin);
+      fs.mkdir('/Games/RPGMZNested.app/Contents/Resources/app.nw/www');
+      fs.writeFile('/Games/RPGMZNested.app/Contents/Resources/app.nw/www/js/rmmz_core.js', '// MZ core');
+
+      const profile = await YumeEngine.inspectExecutable('/Games/RPGMZNested.app', fs);
+      assert.strictEqual(profile.family, 'rpg-maker');
+      assert.strictEqual(profile.tag, 'RPGM');
+      assert.strictEqual(profile.variant, 'mz');
+    });
   });
 
   await t.test("Ren'Py bundle layout classification", async (st) => {

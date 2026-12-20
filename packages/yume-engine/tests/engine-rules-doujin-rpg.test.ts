@@ -84,6 +84,51 @@ test('RPG Maker MV / MZ Rules: NW.js container and JavaScript / JSON markers', a
   assert.strictEqual(profileNestedMv.tag, 'RPGM');
   assert.strictEqual(profileNestedMv.variant, 'mv');
 
+  // 4b. MZ wrapped under bin/www/ with launcher stub Game.exe (must classify as mz, not mv)
+  const mockFsBinWwwMz = new MockFileSystemProvider();
+  mockFsBinWwwMz.writeFile('C:/Games/BinWwwMZ/bin/www/js/rmmz_core.js', '// mz core v1.10.0');
+  mockFsBinWwwMz.writeFile('C:/Games/BinWwwMZ/bin/www/data/System.json', '{"gameTitle":"BinWww MZ"}');
+  mockFsBinWwwMz.writeFile('C:/Games/BinWwwMZ/bin/www/save/file0.rmmzsave', 'mz save');
+  mockFsBinWwwMz.writeFile('C:/Games/BinWwwMZ/bin/package.json', '{"main":"www/index.html"}');
+
+  const peLauncherStub = new SyntheticPEBuilder({ arch: 'x64' }).build();
+  const inspStub = PEInspector.fromBuffer(peLauncherStub);
+  const profileBinWwwMz = await registry.resolve(
+    inspStub,
+    'C:/Games/BinWwwMZ/Game.exe',
+    ['Game.exe', 'bin'],
+    mockFsBinWwwMz
+  );
+  assert.strictEqual(profileBinWwwMz.tag, 'RPGM');
+  assert.strictEqual(profileBinWwwMz.family, 'rpg-maker');
+  assert.strictEqual(profileBinWwwMz.variant, 'mz');
+  assert.strictEqual(profileBinWwwMz.saveStrategy, 'rpg-maker-mv-mz');
+
+  // 4c. MV wrapped under bin/www/
+  const mockFsBinWwwMv = new MockFileSystemProvider();
+  mockFsBinWwwMv.writeFile('C:/Games/BinWwwMV/bin/www/js/rpg_core.js', '// mv core');
+  const profileBinWwwMv = await registry.resolve(
+    inspStub,
+    'C:/Games/BinWwwMV/Game.exe',
+    ['Game.exe', 'bin'],
+    mockFsBinWwwMv
+  );
+  assert.strictEqual(profileBinWwwMv.tag, 'RPGM');
+  assert.strictEqual(profileBinWwwMv.variant, 'mv');
+
+  // 4d. MZ under www/js/rmmz_core.js
+  const mockFsWwwMz = new MockFileSystemProvider();
+  mockFsWwwMz.writeFile('C:/Games/WwwMZ/www/js/rmmz_core.js', '// mz core');
+  mockFsWwwMz.writeFile('C:/Games/WwwMZ/www/data/System.json', '{"gameTitle":"Www MZ"}');
+  const profileWwwMz = await registry.resolve(
+    inspClean,
+    'C:/Games/WwwMZ/Game.exe',
+    ['Game.exe', 'nw.dll', 'www'],
+    mockFsWwwMz
+  );
+  assert.strictEqual(profileWwwMz.tag, 'RPGM');
+  assert.strictEqual(profileWwwMz.variant, 'mz');
+
   // 5. NW.js container WITHOUT RPG Maker markers should NOT classify as RPG Maker
   const profileGenericNw = await registry.resolve(
     inspClean,

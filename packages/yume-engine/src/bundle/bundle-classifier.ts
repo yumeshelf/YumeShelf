@@ -8,6 +8,7 @@
  * MIT License - Copyright (c) YumeShelf Contributors
  */
 
+import { RPG_MAKER_CONTENT_ROOTS, joinRpgMakerRoot } from '../rules/rpg-maker-layout.js';
 import type { IFileSystem, GameEngineProfile, AppBundleInspectionResult } from '../types.js';
 import { NodeFileSystemProvider } from '../fs/node-fs-provider.js';
 import { MachOInspector } from '../binary/index.js';
@@ -113,29 +114,49 @@ export async function classifyAppBundle(
 
   if (isRpgMaker) {
     let isMZ = false;
+    let foundExplicit = false;
     try {
-      if (
-        (await fileSystem.exists(`${appNwDir}/js/rmmz_core.js`)) ||
-        (await fileSystem.exists(`${appNwDir}/rmmz_core.js`)) ||
-        (await fileSystem.exists(`${appNwDir}/js/rmmz_managers.js`)) ||
-        (await fileSystem.exists(`${appNwDir}/js/rmmz_scenes.js`))
-      ) {
-        isMZ = true;
-      } else if (
-        (await fileSystem.exists(`${appNwDir}/js/rpg_core.js`)) ||
-        (await fileSystem.exists(`${appNwDir}/www/js/rpg_core.js`)) ||
-        (await fileSystem.exists(`${appNwDir}/www`))
-      ) {
-        isMZ = false;
-      } else {
-        const entries = await fileSystem.readdir(appNwDir);
-        const entriesLower = entries.map((e) => e.toLowerCase());
-        if (entriesLower.some((e) => e.includes('rmmz'))) {
+      for (const root of RPG_MAKER_CONTENT_ROOTS) {
+        if (
+          (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'js/rmmz_core.js'))) ||
+          (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'rmmz_core.js'))) ||
+          (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'js/rmmz_managers.js'))) ||
+          (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'js/rmmz_scenes.js')))
+        ) {
           isMZ = true;
-        } else if (entriesLower.some((e) => e.includes('rpg_') || e === 'www')) {
+          foundExplicit = true;
+          break;
+        }
+      }
+
+      if (!foundExplicit) {
+        for (const root of RPG_MAKER_CONTENT_ROOTS) {
+          if (
+            (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'js/rpg_core.js'))) ||
+            (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'rpg_core.js'))) ||
+            (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'js/rpg_managers.js'))) ||
+            (await fileSystem.exists(joinRpgMakerRoot(appNwDir, root, 'js/rpg_scenes.js')))
+          ) {
+            isMZ = false;
+            foundExplicit = true;
+            break;
+          }
+        }
+      }
+
+      if (!foundExplicit) {
+        if (await fileSystem.exists(`${appNwDir}/www`)) {
           isMZ = false;
-        } else if (await fileSystem.exists(`${appNwDir}/main.js`)) {
-          isMZ = true;
+        } else {
+          const entries = await fileSystem.readdir(appNwDir);
+          const entriesLower = entries.map((e) => e.toLowerCase());
+          if (entriesLower.some((e) => e.includes('rmmz'))) {
+            isMZ = true;
+          } else if (entriesLower.some((e) => e.includes('rpg_') || e === 'www')) {
+            isMZ = false;
+          } else if (await fileSystem.exists(`${appNwDir}/main.js`)) {
+            isMZ = true;
+          }
         }
       }
     } catch {}

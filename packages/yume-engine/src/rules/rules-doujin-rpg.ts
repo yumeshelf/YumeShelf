@@ -9,6 +9,7 @@
 
 import type { EngineClassificationRule, ScanContext } from './types.js';
 import type { GameEngineProfile } from '../types.js';
+import { RPG_MAKER_CONTENT_ROOTS, joinRpgMakerRoot } from './rpg-maker-layout.js';
 
 export const RPGMakerRule: EngineClassificationRule = {
   name: 'rpg-maker',
@@ -39,30 +40,66 @@ export const RPGMakerRule: EngineClassificationRule = {
 
     const hasRpgSave = extensionsSet.has('.rpgsave');
 
-    // Check subdirectories for RPG Maker MV / MZ signatures if fs is provided
+    // Check subdirectories for RPG Maker MV / MZ signatures if fs is provided.
+    // Probe explicit MZ markers across all content roots before generic MV markers
+    // so nested MZ games (e.g. bin/www/) are never misclassified as MV via System.json or save/.
     if (fs && !hasMzMarker && !hasMvMarker) {
-      try {
-        if (await fs.exists(`${ctx.parentDir}/js/rmmz_core.js`)) {
-          hasMzMarker = true;
-        } else if (await fs.exists(`${ctx.parentDir}/data/System.json`) || await fs.exists(`${ctx.parentDir}/data/system.json`)) {
-          if (await fs.exists(`${ctx.parentDir}/main.js`) || filesLowerSet.has('main.js')) {
+      for (const root of RPG_MAKER_CONTENT_ROOTS) {
+        try {
+          if (
+            (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'js/rmmz_core.js'))) ||
+            (root !== '' && await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'rmmz_core.js'))) ||
+            (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'js/rmmz_managers.js'))) ||
+            (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'js/rmmz_scenes.js')))
+          ) {
             hasMzMarker = true;
+            break;
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
-      try {
-        if (
-          (await fs.exists(`${ctx.parentDir}/js/rpg_core.js`)) ||
-          (await fs.exists(`${ctx.parentDir}/www/js/rpg_core.js`)) ||
-          (await fs.exists(`${ctx.parentDir}/www/js/main.js`)) ||
-          (await fs.exists(`${ctx.parentDir}/www/save`))
-        ) {
-          hasMvMarker = true;
-        } else if ((await fs.exists(`${ctx.parentDir}/www/data/System.json`)) || (await fs.exists(`${ctx.parentDir}/www/data/system.json`))) {
-          hasMvMarker = true;
+      if (!hasMzMarker) {
+        for (const root of RPG_MAKER_CONTENT_ROOTS) {
+          try {
+            if (
+              (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'js/rpg_core.js'))) ||
+              (root !== '' && await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'rpg_core.js'))) ||
+              (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'js/rpg_managers.js'))) ||
+              (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'js/rpg_scenes.js')))
+            ) {
+              hasMvMarker = true;
+              break;
+            }
+          } catch {}
         }
-      } catch {}
+      }
+
+      if (!hasMzMarker && !hasMvMarker) {
+        try {
+          if (await fs.exists(joinRpgMakerRoot(ctx.parentDir, '', 'data/System.json')) || await fs.exists(joinRpgMakerRoot(ctx.parentDir, '', 'data/system.json'))) {
+            if (await fs.exists(joinRpgMakerRoot(ctx.parentDir, '', 'main.js')) || filesLowerSet.has('main.js')) {
+              hasMzMarker = true;
+            }
+          }
+        } catch {}
+      }
+
+      if (!hasMzMarker && !hasMvMarker) {
+        for (const root of RPG_MAKER_CONTENT_ROOTS) {
+          if (root === '') continue;
+          try {
+            if (
+              (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'js/main.js'))) ||
+              (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'save'))) ||
+              (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'data/System.json'))) ||
+              (await fs.exists(joinRpgMakerRoot(ctx.parentDir, root, 'data/system.json')))
+            ) {
+              hasMvMarker = true;
+              break;
+            }
+          } catch {}
+        }
+      }
     }
 
     if (hasMzMarker || hasMvMarker || (isNwContainer && hasRpgSave)) {

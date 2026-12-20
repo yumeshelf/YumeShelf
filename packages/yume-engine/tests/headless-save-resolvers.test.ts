@@ -1469,6 +1469,48 @@ describe('macOS In-Bundle & WebStorage save resolvers (Ticket 02.2.1.2.2)', () =
     assert.equal(result.source, 'appdata');
   });
 
+  it('resolves RPG Maker MZ WebStorage LocalStorage save directory via bin/www/package.json', async () => {
+    const fs = new MockFileSystemProvider({
+      macApplicationSupportHome: '/Users/MacUser/Library/Application Support',
+      macPreferencesHome: '/Users/MacUser/Library/Preferences',
+    });
+    fs.writeFile(
+      '/Games/BinWwwWebRPG/bin/www/package.json',
+      JSON.stringify({ name: 'BinWwwWebGame', main: 'index.html' })
+    );
+    fs.writeFile(
+      '/Users/MacUser/Library/Application Support/BinWwwWebGame/Default/Local Storage/leveldb/000003.log',
+      'leveldb log data'
+    );
+    fs.writeFile(
+      '/Users/MacUser/Library/Application Support/BinWwwWebGame/Default/Local Storage/leveldb/CURRENT',
+      'CURRENT'
+    );
+
+    const profile: GameEngineProfile = {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: 'mz',
+      arch: 'x64',
+      runtime: 'nwjs',
+      saveStrategy: 'rpg-maker-mv-mz',
+      detectedBy: 'RPG Maker MZ (NW.js container)',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      '/Games/BinWwwWebRPG/Game.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(
+      result.path,
+      '/Users/MacUser/Library/Application Support/BinWwwWebGame/Default/Local Storage/leveldb'
+    );
+    assert.equal(result.confidence, 'high');
+    assert.equal(result.source, 'appdata');
+  });
+
   it('sanitizes malicious traversal names in package.json and enforces containment within Application Support', async () => {
     const fs = new MockFileSystemProvider({
       macApplicationSupportHome: '/Users/MacUser/Library/Application Support',
