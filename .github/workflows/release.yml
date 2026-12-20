@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.get_tag.outputs.tag }}
+      version: ${{ steps.get_tag.outputs.version }}
       should_publish: ${{ steps.get_tag.outputs.should_publish }}
     steps:
       - name: Determine Target Release Tag
@@ -379,3 +380,101 @@ jobs:
           fi
           gh release upload "$RELEASE_TAG" "${PAYLOAD_ASSETS[@]}" --clobber
           gh release upload "$RELEASE_TAG" "${FEED_ASSETS[@]}" --clobber
+
+  notify-discord:
+    name: Post Release Notes to Discord
+    needs: [prepare-release, build-windows, build-linux, build-macos]
+    if: ${{ needs.prepare-release.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Compile Release Notes
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/compile-release-notes.js --release "$RELEASE_VERSION"
+
+      - name: Post Changelog to Discord Webhook
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "WARNING: DISCORD_RELEASE_WEBHOOK_URL is not set; skipping Discord notification."
+            exit 0
+          fi
+          node - << 'EOF'
+          const fs = require('fs');
+
+          const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
+          const tag = process.env.RELEASE_TAG;
+          const version = process.env.RELEASE_VERSION;
+          const repo = process.env.REPO;
+          const notesFile = `docs/changelogs/compiled.release-notes.${version}.md`;
+          const releaseUrl = `https://github.com/${repo}/releases/tag/${tag}`;
+
+          let raw = fs.readFileSync(notesFile, 'utf8').trim();
+          raw = raw
+            .replace(/<details[^>]*>/gi, '')
+            .replace(/<\/details>/gi, '')
+            .replace(/<summary[^>]*>(.*?)<\/summary>/gi, (_, title) => `\n### ${title.trim()}\n`)
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+
+          const fullMessage = `## YumeShelf ${tag}\n${releaseUrl}\n\n${raw}`;
+          const maxLen = 1900;
+          const chunks = [];
+          let current = '';
+
+          for (const line of fullMessage.split('\n')) {
+            if (line.length > maxLen) {
+              if (current) {
+                chunks.push(current);
+                current = '';
+              }
+              for (let i = 0; i < line.length; i += maxLen) {
+                chunks.push(line.slice(i, i + maxLen));
+              }
+              continue;
+            }
+            const next = current ? `${current}\n${line}` : line;
+            if (next.length > maxLen) {
+              chunks.push(current);
+              current = line;
+            } else {
+              current = next;
+            }
+          }
+          if (current) chunks.push(current);
+
+          (async () => {
+            for (const content of chunks) {
+              const res = await fetch(webhookUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ content }),
+              });
+              if (!res.ok) {
+                const body = await res.text();
+                throw new Error(`Discord webhook failed (${res.status}): ${body}`);
+              }
+            }
+            console.log(`Posted ${chunks.length} message(s) for ${tag} to Discord.`);
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
