@@ -391,10 +391,10 @@ export class AddonInstaller {
       (process.arch === 'arm64' ? 'arm64' : process.arch === 'ia32' ? 'x86' : 'x64');
 
     const isManifestOnly =
-      (manifest.strategy === 'launch-args' && (!manifest.variants || manifest.variants.length === 0)) ||
-      ((manifest.strategy === 'companion' || manifest.strategy === 'task') &&
-        manifest.externalExecutable !== undefined &&
-        (!manifest.variants || manifest.variants.length === 0));
+      (!manifest.variants || manifest.variants.length === 0) &&
+      (Boolean(manifest.launchArgs?.length) ||
+        (manifest.launchEnv !== undefined && Object.keys(manifest.launchEnv).length > 0) ||
+        manifest.externalExecutable !== undefined);
 
     const variant = isManifestOnly
       ? undefined
