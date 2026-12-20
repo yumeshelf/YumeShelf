@@ -11,11 +11,13 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 ### What Changed
 - Fixed RPG Maker MV/MZ games packed inside a `bin/www` wrapper folder not being detected.
 - Previously scanned games with an unknown engine are now re-checked once after rule updates.
+- Fixed the Add-ons Marketplace engine filter hiding RPGM, Flash, and HTML add-ons when opened from a game.
 
 ### For the Nerds
 - [engine] Added internal `RPG_MAKER_CONTENT_ROOTS` (`['', 'www', 'bin', 'bin/www']`) and `joinRpgMakerRoot` helper in `packages/yume-engine/src/rules/rpg-maker-layout.ts` (not exported from `src/index.ts`).
 - [engine] Updated `RPGMakerRule`, `bundle-classifier`, and `resolveRpgMakerSave` (`packageJsonCandidates` and non-bundle save candidates) to share the same content root list, probing explicit MZ markers across all roots before generic MV markers.
 - [engine] Added `ENGINE_RULES_VERSION = 2` on `YumeEngine` and stamped `engineRulesVersion` on game records in `src/main/library-state/loader.ts` so cached `engine: null` entries are re-inspected once when rules bump (without stamping on transient inspection errors).
+- [addons] Normalized display engine labels (e.g. `RPG Maker MZ` -> `RPGM`, `Adobe Flash` -> `Flash`, `HTML / WebGL` -> `HTML`) in `AddonsManagerModal` before Marketplace tag filtering without adding runtime `@yumeshelf/engine` imports to `src/renderer`.
 
 ---
 

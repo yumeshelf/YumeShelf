@@ -80,10 +80,28 @@ function extractManifestEngines(manifest: AddonManifest): string[] {
   return Array.from(tags);
 }
 
+const DISPLAY_ENGINE_TO_TAG: Readonly<Record<string, string>> = {
+  'rpg maker mz': 'RPGM',
+  'rpg maker mv': 'RPGM',
+  'rpg maker vx ace': 'RPGM',
+  'rpg maker vx': 'RPGM',
+  'rpg maker xp': 'RPGM',
+  'rpg maker 2000/2003': 'RPGM',
+  'rpg maker': 'RPGM',
+  'adobe flash': 'Flash',
+  'html / webgl': 'HTML',
+};
+
+function normalizeEngineTag(engine?: string | null): string {
+  const trimmed = engine?.trim() ?? '';
+  if (!trimmed || trimmed.toLowerCase() === 'unknown') return '';
+  return DISPLAY_ENGINE_TO_TAG[trimmed.toLowerCase()] ?? trimmed;
+}
+
 function matchesEngineSelection(manifest: AddonManifest, selectedEngine: string): boolean {
-  if (!selectedEngine) return true;
+  const target = normalizeEngineTag(selectedEngine).toLowerCase();
+  if (!target) return true;
   if (manifest.engineCompatibility === '*') return true;
-  const target = selectedEngine.trim().toLowerCase();
   return manifest.engineCompatibility.some((rule) => {
     const tag = typeof rule === 'string' ? rule : rule.tag;
     return tag.toLowerCase() === target;
@@ -149,7 +167,7 @@ export function AddonsManagerModal({
   }, [gameKey, allGames, store, isOpen]);
 
   const gameDisplayName = resolvedGame?.title || resolvedGame?.name || gameKey || '';
-  const detectedGameEngine = resolvedGame?.engine?.trim() || '';
+  const detectedGameEngine = normalizeEngineTag(resolvedGame?.engine);
 
   const defaultTab: AddonsManagerTab = useMemo(() => {
     if (initialTab === 'game' && gameKey) return 'game';

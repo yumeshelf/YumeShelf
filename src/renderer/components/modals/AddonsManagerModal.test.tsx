@@ -1780,6 +1780,61 @@ describe('AddonsManagerModal', () => {
     expect(screen.queryByTestId('addon-external-exe-clear')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByTestId('addon-external-exe-browse'));
   });
+
+  it('normalizes display engine labels (e.g. RPG Maker MZ) to manifest tags (RPGM) in Marketplace pre-filter', async () => {
+    const store = createUiRuntimeState();
+    store.setAllGames([
+      {
+        gameKey: 'rpgm-mz-game',
+        name: 'BinWww MZ Game',
+        engine: 'RPG Maker MZ',
+        exePath: 'D:/Games/BinWwwMZ/Game.exe',
+        folderPath: 'D:/Games/BinWwwMZ',
+        folderName: 'BinWwwMZ',
+        addons: [],
+      } as any,
+    ]);
+
+    const rpgmManifest = makeManifest({
+      id: 'rpgm-pretranslator',
+      name: 'RPG Maker MV/MZ Pre-Translator',
+      engineCompatibility: [{ tag: 'RPGM', variants: ['mv', 'mz'] }],
+    });
+    const unityManifest = makeManifest({
+      id: 'xunity-autotranslator',
+      name: 'XUnity AutoTranslator',
+      engineCompatibility: ['Unity'],
+    });
+
+    const { api } = createMockAddonsApi({
+      listAddonCatalog: vi.fn(async () => ({
+        addons: [rpgmManifest, unityManifest],
+        lastSyncedAt: '2026-12-20T00:00:00.000Z',
+        offline: false,
+        compatibility: {
+          'rpgm-pretranslator': 'exact' as const,
+          'xunity-autotranslator': 'incompatible' as const,
+        },
+      })),
+    });
+
+    render(
+      <OverlayProvider>
+        <LibraryStateProvider store={store}>
+          <AddonsManagerModal
+            isOpen
+            onClose={vi.fn()}
+            gameKey="rpgm-mz-game"
+            initialTab="marketplace"
+            electronAPI={api}
+          />
+        </LibraryStateProvider>
+      </OverlayProvider>
+    );
+
+    expect(await screen.findByText('RPG Maker MV/MZ Pre-Translator')).toBeInTheDocument();
+    expect(screen.queryByText('XUnity AutoTranslator')).not.toBeInTheDocument();
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {
