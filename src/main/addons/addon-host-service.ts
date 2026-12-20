@@ -118,6 +118,7 @@ export interface AddonHostServiceOptions {
   readonly docFetchTimeoutMs?: number;
   readonly targetPlatform?: NodeJS.Platform;
   readonly targetArch?: 'x64' | 'arm64' | 'x86';
+  readonly legacyTranslatorDirs?: readonly string[];
   readonly inspectExecutable?: (
     exePath: string
   ) => Promise<Pick<GameEngineProfile, 'variant' | 'arch'>>;
@@ -308,6 +309,9 @@ export class AddonHostService {
       new AddonLifecycleEngine(this.fs, {
         logger: this.logger,
         targetPlatform: this.targetPlatform,
+        ...(options.legacyTranslatorDirs !== undefined
+          ? { legacySymlinkTargetPrefixes: options.legacyTranslatorDirs }
+          : {}),
       });
 
     this.companionSupervisor =

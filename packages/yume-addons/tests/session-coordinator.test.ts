@@ -1237,4 +1237,58 @@ describe('AddonSessionCoordinator (in-memory headless)', () => {
     await Promise.all([mutating, termPromise]);
     assert.equal(reconcileCalls, 0);
   });
+
+  it('allows prepareGameLaunch when host reports self gameKey or self logicalGameId active inside onBeforeLaunch, while blocking active other aliases', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const addonsDir = '/addons';
+    const gameDir = '/games/alias-self';
+    await fs.mkdir(addonsDir, { recursive: true });
+    await fs.mkdir(gameDir, { recursive: true });
+
+    const installedStore = new InstalledAddonStore(`${addonsDir}/installed.json`, fs);
+    const lifecycleEngine = new AddonLifecycleEngine(fs, { targetPlatform: 'linux' });
+    const entries: GameFolderEntry[] = [
+      { gameKey: 'self-key', logicalGameId: 'self-logical', folderPath: gameDir },
+      { gameKey: 'other-alias', logicalGameId: 'other-logical', folderPath: gameDir },
+    ];
+    const activeKeys = new Set<string>(['self-key', 'self-logical']);
+
+    const coordinator = new AddonSessionCoordinator({
+      addonsDir,
+      fs,
+      installedStore,
+      lifecycleEngine,
+      companionSupervisor: new CompanionSupervisor({ fs }),
+      taskRunner: new TaskRunnerService({ fs, targetPlatform: 'linux' }),
+      gamePort: {
+        getGameRecord: async (k) => ({ folderPath: gameDir, addons: [], exePath: `${gameDir}/${k}.exe` }),
+        listAllGameFolderPaths: async () => [gameDir],
+        listAllGameFolderEntries: async () => entries,
+        isGameActive: (k) => activeKeys.has(k),
+      },
+      credentials: {
+        getStatus: async () => ({ configured: {} }),
+        resolveEnvForAddon: async () => ({ env: {}, secretValues: [], missingRequired: [] }),
+      },
+      targetPlatform: 'linux',
+    });
+
+    // Self gameKey + self logicalGameId active (PlaytimeSessionManager contract during onBeforeLaunch) -> allowed
+    const selfRes = await coordinator.prepareGameLaunch({
+      gameKey: 'self-key',
+      exePath: `${gameDir}/self-key.exe`,
+    });
+    assert.equal(selfRes, undefined);
+
+    // Another aliased game record sharing the same folder is active -> must reject
+    activeKeys.add('other-alias');
+    await assert.rejects(
+      () =>
+        coordinator.prepareGameLaunch({
+          gameKey: 'self-key',
+          exePath: `${gameDir}/self-key.exe`,
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'GAME_LAUNCH_TASK_CONFLICT'
+    );
+  });
 });

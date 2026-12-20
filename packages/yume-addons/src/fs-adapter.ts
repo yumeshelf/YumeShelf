@@ -31,6 +31,7 @@ export interface IAddonFileSystem {
   rmdir(dirPath: string): Promise<void>;
   rm(targetPath: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
   exists(targetPath: string): Promise<boolean>;
+  readlink?(linkPath: string): Promise<string>;
   getAvailableBytes?(dirPath: string): Promise<number | null>;
 }
 
@@ -51,6 +52,7 @@ export type NodeFsOps = Pick<
   | 'rm'
   | 'access'
 > & {
+  readlink?: typeof fsPromises.readlink;
   statfs?: typeof fsPromises.statfs;
 };
 
@@ -92,6 +94,7 @@ export class NodeAddonFileSystem implements IAddonFileSystem {
       rmdir: fsPromises.rmdir,
       rm: fsPromises.rm,
       access: fsPromises.access,
+      readlink: fsPromises.readlink,
       statfs: fsPromises.statfs,
       ...options?.fsOps,
     };
@@ -215,6 +218,11 @@ export class NodeAddonFileSystem implements IAddonFileSystem {
     } catch {
       return false;
     }
+  }
+
+  async readlink(linkPath: string): Promise<string> {
+    const readlinkFn = this.fsOps.readlink ?? fsPromises.readlink;
+    return readlinkFn(linkPath, { encoding: 'utf8' });
   }
 
   async getAvailableBytes(dirPath: string): Promise<number | null> {
