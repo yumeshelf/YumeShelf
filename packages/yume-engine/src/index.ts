@@ -55,7 +55,7 @@ import {
   FAT_MAGIC_64_LE,
 } from './binary/index.js';
 import { AppBundleInspector, resolveBundleRoot, classifyAppBundle } from './bundle/index.js';
-import { defaultRuleRegistry } from './rules/engine-rule-registry.js';
+import { defaultRuleRegistry, ENGINE_RULES_VERSION } from './rules/engine-rule-registry.js';
 import {
   formatEngineName,
   mapStoredEngineToCompatibilityInput,
@@ -487,6 +487,7 @@ export class YumeEngine {
     return loadRpgMakerRgssMetadataWithSource(paths, fs, options);
   }
 
+  static readonly ENGINE_RULES_VERSION = ENGINE_RULES_VERSION;
   static readonly STRATEGY_CANONICAL_MAP = STRATEGY_CANONICAL_MAP;
 
   static async extractIcon(

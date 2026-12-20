@@ -243,22 +243,31 @@ export async function loadGamesForConfig(
                 }
             }
 
-            const hasCachedEngine = hasMatchingExe && (
-                typeof existingRecord?.engine === 'string' || existingRecord?.engine === null
-            );
+            const hasCachedEngineString = hasMatchingExe && typeof existingRecord?.engine === 'string';
+            const hasCurrentNullEngine =
+                hasMatchingExe &&
+                existingRecord?.engine === null &&
+                existingRecord?.engineRulesVersion === YumeEngine.ENGINE_RULES_VERSION;
+            const hasCachedEngine = hasCachedEngineString || hasCurrentNullEngine;
             let engine: string | null;
+            let engineRulesVersion: number | undefined;
             if (hasCachedEngine) {
                 engine = existingRecord.engine;
+                engineRulesVersion = typeof existingRecord?.engineRulesVersion === 'number'
+                    ? existingRecord.engineRulesVersion
+                    : YumeEngine.ENGINE_RULES_VERSION;
             } else {
                 try {
                     const profile = await YumeEngine.inspectExecutable(candidate.exePath, adaptFileSystem(fs));
                     engine = YumeEngine.formatEngineName(profile) ?? null;
+                    engineRulesVersion = YumeEngine.ENGINE_RULES_VERSION;
                 } catch (err) {
                     console.warn('[LOADER][ENGINE_INSPECT] Failed to inspect executable for engine profile:', {
                         exePath: sanitizeUserPaths(candidate.exePath),
                         errorChain: extractSanitizedCauseChain(err)
                     });
                     engine = null;
+                    engineRulesVersion = undefined;
                 }
             }
 
@@ -292,6 +301,7 @@ export async function loadGamesForConfig(
             const record: Record<string, any> = {
                 dateAdded: existingRecord?.dateAdded || stats?.birthtimeMs || Date.now(),
                 engine,
+                ...(engineRulesVersion !== undefined ? { engineRulesVersion } : {}),
                 exePath: candidate.exePath,
                 platform: candidate.platform || (candidate.exePath.toLowerCase().endsWith('.exe') ? 'windows' : 'linux'),
                 favorite: existingRecord?.favorite || false,

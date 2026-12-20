@@ -1328,6 +1328,87 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
         expect(dirSizeWarn.error).toBeUndefined();
     });
 
+    it('27b. re-inspects cached engine: null without current engineRulesVersion and skips re-inspection once stamped', async () => {
+        const { fs, fsSync } = createVirtualFs({
+            'D:/Games': { isDir: true },
+            'D:/Games/LegacyNull': { isDir: true },
+            'D:/Games/LegacyNull/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/CurrentNull': { isDir: true },
+            'D:/Games/CurrentNull/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/TransientFail': { isDir: true },
+            'D:/Games/TransientFail/Game.exe': { isDir: false, content: 'exe' },
+        });
+
+        const inspectSpy = vi.spyOn(YumeEngine, 'inspectExecutable').mockImplementation(async (exePath: string) => {
+            if (exePath.includes('TransientFail')) {
+                throw new Error('transient read error');
+            }
+            return {
+                tag: 'RPGM',
+                family: 'rpg-maker',
+                variant: 'mz',
+                arch: 'x64',
+                runtime: 'nwjs',
+                saveStrategy: 'rpg-maker-mv-mz',
+                detectedBy: 'RPG Maker MZ (NW.js container)',
+            };
+        });
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, fileCount: 1, mtimeMs: 1 });
+
+        const db: any = {
+            schemaVersion: 3,
+            config: { libraryPaths: ['D:/Games'] },
+            games: {
+                LegacyNull: {
+                    name: 'LegacyNull',
+                    exePath: 'D:/Games/LegacyNull/Game.exe',
+                    folderPath: 'D:/Games/LegacyNull',
+                    folderName: 'LegacyNull',
+                    engine: null,
+                },
+                CurrentNull: {
+                    name: 'CurrentNull',
+                    exePath: 'D:/Games/CurrentNull/Game.exe',
+                    folderPath: 'D:/Games/CurrentNull',
+                    folderName: 'CurrentNull',
+                    engine: null,
+                    engineRulesVersion: YumeEngine.ENGINE_RULES_VERSION,
+                },
+                TransientFail: {
+                    name: 'TransientFail',
+                    exePath: 'D:/Games/TransientFail/Game.exe',
+                    folderPath: 'D:/Games/TransientFail',
+                    folderName: 'TransientFail',
+                    engine: null,
+                },
+            },
+            archivedGames: {},
+        };
+
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => db),
+            saveDB: vi.fn(async () => {}),
+            categoryState: { loadCategoryState: vi.fn(async () => ({})) },
+        };
+
+        await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+
+        const inspectedPaths = inspectSpy.mock.calls.map((c) => c[0]);
+        expect(inspectedPaths.some((p) => p.includes('LegacyNull'))).toBe(true);
+        expect(inspectedPaths.some((p) => p.includes('TransientFail'))).toBe(true);
+        expect(inspectedPaths.some((p) => p.includes('CurrentNull'))).toBe(false);
+
+        expect(db.games.LegacyNull.engine).toBe('RPG Maker MZ');
+        expect(db.games.LegacyNull.engineRulesVersion).toBe(YumeEngine.ENGINE_RULES_VERSION);
+        expect(db.games.CurrentNull.engine).toBeNull();
+        expect(db.games.CurrentNull.engineRulesVersion).toBe(YumeEngine.ENGINE_RULES_VERSION);
+        expect(db.games.TransientFail.engine).toBeNull();
+        expect(db.games.TransientFail.engineRulesVersion).toBeUndefined();
+    });
+
     it('28. soft-archives missing games (quarantined exe / lowered maxDepth) and restores full metadata including runnerConfig when they reappear', async () => {
         const files: Record<string, any> = {
             'D:/Games': { isDir: true },
