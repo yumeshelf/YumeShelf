@@ -1,5 +1,10 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { AddonManifest, GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
+import type {
+  AddonManifest,
+  GameAddonCleanOnExitOverride,
+  GameAddonConfig,
+  InstalledAddonRecord,
+} from '@yumeshelf/addons';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type {
   AddonCatalogIpcResult,
@@ -71,7 +76,8 @@ export interface UseAddonsManagerResult {
   readonly saveGameAddonSettings: (
     targetGameKey: string,
     addonId: string,
-    settings: Readonly<Record<string, string | number | boolean>>
+    settings: Readonly<Record<string, string | number | boolean>>,
+    cleanOnExit?: GameAddonCleanOnExitOverride
   ) => Promise<GameAddonConfig[] | null>;
   readonly removeGameAddonConfig: (targetGameKey: string, addonId: string) => Promise<GameAddonConfig[] | null>;
   readonly createSentRequest: (input: CreateSentAddonRequestIpcInput) => Promise<CreateSentRequestIpcResult | null>;
@@ -796,10 +802,16 @@ export function useAddonsManager({
               g.instances?.some((inst) => inst.gameKey === targetGameKey)
           );
           const existingEntry = existingGame?.addons?.find((a) => a.addonId === config.addonId);
-          const mergedConfig: GameAddonConfig =
-            config.settings === undefined && existingEntry?.settings !== undefined
-              ? { ...config, settings: existingEntry.settings }
-              : config;
+          const mergedSettings =
+            config.settings !== undefined ? config.settings : existingEntry?.settings;
+          const mergedCleanOnExit =
+            config.cleanOnExit !== undefined ? config.cleanOnExit : existingEntry?.cleanOnExit;
+          const mergedConfig: GameAddonConfig = {
+            addonId: config.addonId,
+            enabled: config.enabled,
+            ...(mergedSettings !== undefined ? { settings: mergedSettings } : {}),
+            ...(mergedCleanOnExit !== undefined ? { cleanOnExit: mergedCleanOnExit } : {}),
+          };
 
           const updatedAddons = await api.setGameAddonConfig!(targetGameKey, mergedConfig);
           store?.updateGame(targetGameKey, { addons: updatedAddons });
@@ -822,7 +834,8 @@ export function useAddonsManager({
     async (
       targetGameKey: string,
       addonId: string,
-      settings: Readonly<Record<string, string | number | boolean>>
+      settings: Readonly<Record<string, string | number | boolean>>,
+      cleanOnExit?: GameAddonCleanOnExitOverride
     ): Promise<GameAddonConfig[] | null> => {
       if (!api?.setGameAddonConfig) return null;
       return runSerializedGameAddonMutation(targetGameKey, addonId, async () => {
@@ -837,10 +850,13 @@ export function useAddonsManager({
               g.instances?.some((inst) => inst.gameKey === targetGameKey)
           );
           const existingEntry = existingGame?.addons?.find((a) => a.addonId === addonId);
+          const nextCleanOnExit =
+            cleanOnExit !== undefined ? cleanOnExit : existingEntry?.cleanOnExit;
           const nextConfig: GameAddonConfig = {
             addonId,
             enabled: existingEntry?.enabled ?? false,
             settings,
+            ...(nextCleanOnExit !== undefined ? { cleanOnExit: nextCleanOnExit } : {}),
           };
           const updatedAddons = await api.setGameAddonConfig!(targetGameKey, nextConfig);
           store?.updateGame(targetGameKey, { addons: updatedAddons });

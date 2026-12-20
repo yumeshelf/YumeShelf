@@ -7,7 +7,11 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { AddonManifest, InstalledAddonRecord } from '@yumeshelf/addons';
+import type {
+  AddonCleanOnExitGlobalMode,
+  AddonManifest,
+  InstalledAddonRecord,
+} from '@yumeshelf/addons';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { LibraryStoreContext } from '../../context/LibraryStateContext';
 import { useLocaleStrings } from '../../i18n/locale-strings';
@@ -173,6 +177,34 @@ export function AddonsManagerModal({
   } | null>(null);
   const [removeDataOnUninstall, setRemoveDataOnUninstall] = useState(false);
   const [checkingDataId, setCheckingDataId] = useState<string | null>(null);
+  const [globalCleanOnExitMode, setGlobalCleanOnExitMode] =
+    useState<AddonCleanOnExitGlobalMode>('default');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || !api?.checkConfig) return;
+    let active = true;
+    void (async () => {
+      try {
+        const config = await api.checkConfig!();
+        if (!active || !mountedRef.current) return;
+        setGlobalCleanOnExitMode(config?.addonCleanOnExitMode ?? 'default');
+      } catch {
+        if (!active || !mountedRef.current) return;
+        setGlobalCleanOnExitMode('default');
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [isOpen, api]);
 
   const latestSearchInputRef = useRef('');
   const isComposingRef = useRef(false);
@@ -1065,13 +1097,17 @@ export function AddonsManagerModal({
               </div>
             ) : (
               <AddonDetailView
+                key={`${gameKey ?? ''}:${selectedAddonId}`}
                 addonId={selectedAddonId}
                 gameKey={gameKey}
+                gameName={gameDisplayName}
                 isGameRunning={Boolean(resolvedGame?.isRunning)}
                 initialSubTab={detailInitialSubTab}
+                showToast={showToast}
                 catalogManifest={catalogById.get(selectedAddonId)}
                 installedRecord={installedById.get(selectedAddonId)}
                 gameAddonConfig={resolvedGame?.addons?.find((a) => a.addonId === selectedAddonId)}
+                globalCleanOnExitMode={globalCleanOnExitMode}
                 appVersion={manager.appVersion}
                 pendingAction={
                   manager.pendingById[selectedAddonId] ??
@@ -1086,8 +1122,9 @@ export function AddonsManagerModal({
                 onToggleAutoUpdate={handleToggleAutoUpdate}
                 onPickExternalExecutable={manager.pickExternalExecutable}
                 onClearExternalExecutable={manager.clearExternalExecutable}
-                onSaveSettings={async (gk, id, nextSettings) => {
-                  const res = await manager.saveGameAddonSettings(gk, id, nextSettings);
+                onAddonsUpdated={(gk, addons) => store?.updateGame(gk, { addons })}
+                onSaveSettings={async (gk, id, { settings, cleanOnExit }) => {
+                  const res = await manager.saveGameAddonSettings(gk, id, settings, cleanOnExit);
                   return res !== null;
                 }}
               />

@@ -9,6 +9,7 @@ import { useSubmenuDirection } from '../hooks/useSubmenuDirection';
 import { useLocaleStrings } from '../i18n/locale-strings';
 import type { GameEntry } from '../types/game';
 import { formatBytes, formatPlaytime, timeSince } from '../utils/formatting';
+import type { AddonDetailSubTab } from './modals/AddonDetailView';
 import { GameCardAddonsSubmenu } from './GameCardAddonsSubmenu';
 import { GameIcon } from './GameIcon';
 
@@ -30,6 +31,8 @@ export interface GameCardMenuPayload {
   readonly enabled?: boolean;
   readonly taskAction?: AddonActionSpec;
   readonly credentialsSchema?: readonly AddonCredentialField[];
+  readonly focusAddonId?: string;
+  readonly initialDetailSubTab?: AddonDetailSubTab;
 }
 
 export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -592,6 +595,12 @@ export const GameCard = React.memo(
                       addonName,
                       taskAction,
                       credentialsSchema,
+                    })
+                  }
+                  onOpenAddonActions={(addonId) =>
+                    handleMenuSelect('manage-addons', {
+                      focusAddonId: addonId,
+                      initialDetailSubTab: 'actions',
                     })
                   }
                 />

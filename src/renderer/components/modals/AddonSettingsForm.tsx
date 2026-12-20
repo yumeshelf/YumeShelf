@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { AddonConfigField } from '@yumeshelf/addons';
+import type {
+  AddonCleanOnExitGlobalMode,
+  AddonConfigField,
+  AddonItemCategorySpec,
+  GameAddonCleanOnExitOverride,
+  GameAddonItemsSnapshot,
+  ManagedItemEntry,
+} from '@yumeshelf/addons';
+import { resolveEffectiveCleanOnExit } from '@yumeshelf/addons/capabilities';
 import type { LocaleStrings } from '../../i18n/locale-strings';
 
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -15,14 +23,39 @@ export function isSafeSettingKey(key: string): boolean {
 
 export type AddonSettingsMap = Record<string, string | number | boolean>;
 
+export interface AddonSettingsSavePayload {
+  readonly settings: AddonSettingsMap;
+  readonly cleanOnExit?: GameAddonCleanOnExitOverride;
+}
+
+type CleanOnExitDomValue = 'inherit' | 'off' | 'on';
+
+function toCleanOnExitDomValue(raw?: GameAddonCleanOnExitOverride): CleanOnExitDomValue {
+  if (raw === true) return 'on';
+  if (raw === false) return 'off';
+  return 'inherit';
+}
+
+function fromCleanOnExitDomValue(raw: CleanOnExitDomValue): GameAddonCleanOnExitOverride {
+  if (raw === 'on') return true;
+  if (raw === 'off') return false;
+  return 'inherit';
+}
+
 export interface AddonSettingsFormProps {
   readonly addonId: string;
   readonly gameKey?: string;
   readonly isGameRunning?: boolean;
   readonly configSchema?: readonly AddonConfigField[];
+  readonly itemsSchema?: readonly AddonItemCategorySpec[];
+  readonly itemsSnapshot?: GameAddonItemsSnapshot;
   readonly initialSettings?: Readonly<Record<string, string | number | boolean>>;
+  readonly showCleanOnExitControl?: boolean;
+  readonly manifestCleanOnExitDefault?: boolean;
+  readonly globalCleanOnExitMode?: AddonCleanOnExitGlobalMode;
+  readonly initialCleanOnExit?: GameAddonCleanOnExitOverride;
   readonly strings: LocaleStrings;
-  readonly onSaveSettings: (settings: AddonSettingsMap) => Promise<boolean>;
+  readonly onSaveSettings: (payload: AddonSettingsSavePayload) => Promise<boolean>;
 }
 
 function formatTemplate(template: string, vars: Record<string, string>): string {
@@ -71,7 +104,8 @@ function buildInitialValues(
 export function validateRawSettingsJson(
   rawText: string,
   schema: readonly AddonConfigField[] | undefined,
-  strings: LocaleStrings
+  strings: LocaleStrings,
+  dynamicOptionsByKey?: Readonly<Record<string, readonly string[]>>
 ): { readonly ok: true; readonly settings: AddonSettingsMap } | { readonly ok: false; readonly error: string } {
   let parsed: unknown;
   try {
@@ -134,14 +168,24 @@ export function validateRawSettingsJson(
           error: formatTemplate(strings.addons_settings_error_invalid_value, { key }),
         };
       }
-      if (
-        field.type === 'select' &&
-        (typeof value !== 'string' || (field.options && !field.options.includes(value)))
-      ) {
-        return {
-          ok: false,
-          error: formatTemplate(strings.addons_settings_error_invalid_value, { key }),
-        };
+      if (field.type === 'select') {
+        const isDynamicSelect = Boolean(
+          dynamicOptionsByKey &&
+            Object.prototype.hasOwnProperty.call(dynamicOptionsByKey, field.key)
+        );
+        const allowedOptions = isDynamicSelect
+          ? dynamicOptionsByKey![field.key]
+          : field.options;
+        const isEmptyDynamic = isDynamicSelect && value === '';
+        if (
+          typeof value !== 'string' ||
+          (!isEmptyDynamic && allowedOptions && !allowedOptions.includes(value))
+        ) {
+          return {
+            ok: false,
+            error: formatTemplate(strings.addons_settings_error_invalid_value, { key }),
+          };
+        }
       }
     }
 
@@ -156,7 +200,13 @@ export function AddonSettingsForm({
   gameKey,
   isGameRunning = false,
   configSchema,
+  itemsSchema,
+  itemsSnapshot,
   initialSettings,
+  showCleanOnExitControl = false,
+  manifestCleanOnExitDefault,
+  globalCleanOnExitMode,
+  initialCleanOnExit,
   strings,
   onSaveSettings,
 }: AddonSettingsFormProps): React.ReactElement {
@@ -165,7 +215,41 @@ export function AddonSettingsForm({
     [configSchema, initialSettings]
   );
 
+  const dynamicItemsByKey = useMemo(() => {
+    const map = new Map<string, readonly ManagedItemEntry[]>();
+    if (itemsSchema) {
+      for (const spec of itemsSchema) {
+        if (spec.kind === 'directory-pattern' && spec.selectableAs) {
+          const catSnapshot = itemsSnapshot?.categories.find(
+            (c) => c.categoryId === spec.id
+          );
+          map.set(spec.selectableAs, catSnapshot?.items ?? []);
+        }
+      }
+    }
+    if (itemsSnapshot) {
+      for (const cat of itemsSnapshot.categories) {
+        if (cat.selectableAs && !map.has(cat.selectableAs)) {
+          map.set(cat.selectableAs, cat.items);
+        }
+      }
+    }
+    return map;
+  }, [itemsSchema, itemsSnapshot]);
+
+  const dynamicOptionsByKey = useMemo(() => {
+    if (dynamicItemsByKey.size === 0) return undefined;
+    const record: Record<string, readonly string[]> = {};
+    for (const [key, items] of dynamicItemsByKey.entries()) {
+      record[key] = items.map((item) => item.id);
+    }
+    return record;
+  }, [dynamicItemsByKey]);
+
   const [values, setValues] = useState<AddonSettingsMap>(initialValues);
+  const [cleanOnExit, setCleanOnExit] = useState<CleanOnExitDomValue>(() =>
+    toCleanOnExitDomValue(initialCleanOnExit)
+  );
   const [isRawJsonMode, setIsRawJsonMode] = useState(false);
   const [rawJsonText, setRawJsonText] = useState(() => JSON.stringify(initialValues, null, 2));
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -178,6 +262,10 @@ export function AddonSettingsForm({
     setRawJsonText(JSON.stringify(initialValues, null, 2));
     setValidationError(null);
   }, [addonId, gameKey, initialValues]);
+
+  useEffect(() => {
+    setCleanOnExit(toCleanOnExitDomValue(initialCleanOnExit));
+  }, [addonId, gameKey, initialCleanOnExit]);
 
   const isImeComposing = (e: React.KeyboardEvent): boolean =>
     Boolean(e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current);
@@ -204,7 +292,12 @@ export function AddonSettingsForm({
       return;
     }
 
-    const validated = validateRawSettingsJson(rawJsonText, configSchema, strings);
+    const validated = validateRawSettingsJson(
+      rawJsonText,
+      configSchema,
+      strings,
+      dynamicOptionsByKey
+    );
     if (!validated.ok) {
       setValidationError(validated.error);
       return;
@@ -229,7 +322,12 @@ export function AddonSettingsForm({
 
     let payloadToSave: AddonSettingsMap = values;
     if (isRawJsonMode) {
-      const validated = validateRawSettingsJson(rawJsonText, configSchema, strings);
+      const validated = validateRawSettingsJson(
+        rawJsonText,
+        configSchema,
+        strings,
+        dynamicOptionsByKey
+      );
       if (!validated.ok) {
         setValidationError(validated.error);
         return;
@@ -241,7 +339,15 @@ export function AddonSettingsForm({
     setValidationError(null);
     setIsSaving(true);
     try {
-      await onSaveSettings(payloadToSave);
+      const savePayload: AddonSettingsSavePayload = showCleanOnExitControl
+        ? {
+            settings: payloadToSave,
+            cleanOnExit: fromCleanOnExitDomValue(cleanOnExit),
+          }
+        : {
+            settings: payloadToSave,
+          };
+      await onSaveSettings(savePayload);
     } finally {
       setIsSaving(false);
     }
@@ -317,6 +423,48 @@ export function AddonSettingsForm({
           }
 
           if (field.type === 'select') {
+            const dynamicItems = dynamicItemsByKey.get(field.key);
+            const currentStr = String(currentVal ?? '');
+            if (dynamicItems !== undefined) {
+              const hasCurrentInItems =
+                currentStr !== '' && dynamicItems.some((item) => item.id === currentStr);
+              return (
+                <div key={field.key} className="addons-form-field">
+                  <label htmlFor={inputId} className="addons-form-label">
+                    {field.label}
+                  </label>
+                  <select
+                    id={inputId}
+                    className="addons-form-input"
+                    value={currentStr}
+                    onChange={(e) => handleFieldChange(field.key, e.target.value)}
+                  >
+                    <option value="">{strings.addons_settings_select_none}</option>
+                    {currentStr !== '' && !hasCurrentInItems && (
+                      <option value={currentStr}>
+                        {formatTemplate(strings.addons_settings_select_missing, {
+                          id: currentStr,
+                        })}
+                      </option>
+                    )}
+                    {dynamicItems.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                  {dynamicItems.length === 0 && (
+                    <span className="addons-row-notice">
+                      {strings.addons_settings_select_empty_hint}
+                    </span>
+                  )}
+                  {field.description && (
+                    <span className="addons-row-notice">{field.description}</span>
+                  )}
+                </div>
+              );
+            }
+
             return (
               <div key={field.key} className="addons-form-field">
                 <label htmlFor={inputId} className="addons-form-label">
@@ -325,7 +473,7 @@ export function AddonSettingsForm({
                 <select
                   id={inputId}
                   className="addons-form-input"
-                  value={String(currentVal ?? '')}
+                  value={currentStr}
                   onChange={(e) => handleFieldChange(field.key, e.target.value)}
                 >
                   {(field.options ?? []).map((opt) => (
@@ -394,13 +542,48 @@ export function AddonSettingsForm({
         })
       )}
 
+      {showCleanOnExitControl && (
+        <div className="addons-form-field" data-testid="addon-clean-on-exit-field">
+          <label htmlFor={`addon-clean-on-exit-${addonId}`} className="addons-form-label">
+            {strings.addons_clean_on_exit_label}
+          </label>
+          <select
+            id={`addon-clean-on-exit-${addonId}`}
+            className="addons-form-input"
+            data-testid="addon-clean-on-exit-select"
+            value={cleanOnExit}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === 'inherit' || val === 'off' || val === 'on') {
+                setCleanOnExit(val);
+              }
+            }}
+          >
+            <option value="inherit">
+              {formatTemplate(strings.addons_clean_on_exit_inherit, {
+                effective: resolveEffectiveCleanOnExit(
+                  'inherit',
+                  globalCleanOnExitMode,
+                  manifestCleanOnExitDefault
+                )
+                  ? strings.addons_clean_on_exit_state_on
+                  : strings.addons_clean_on_exit_state_off,
+              })}
+            </option>
+            <option value="off">{strings.addons_clean_on_exit_off}</option>
+            <option value="on">{strings.addons_clean_on_exit_on}</option>
+          </select>
+          <span className="addons-row-notice">{strings.addons_clean_on_exit_description}</span>
+        </div>
+      )}
+
       {validationError && (
         <p className="addons-form-error" role="alert" data-testid="addon-settings-validation-error">
           {validationError}
         </p>
       )}
 
-      {(hasSchema || isRawJsonMode) && (
+      {(hasSchema || isRawJsonMode || showCleanOnExitControl) && (
         <div>
           <button
             type="submit"
