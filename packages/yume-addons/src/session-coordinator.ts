@@ -78,6 +78,11 @@ export interface IAddonSessionGamePort {
   getGameRecord(gameKey: string): Promise<SessionGameRecordView | null>;
   listAllGameFolderPaths(): Promise<readonly string[]>;
   listAllGameFolderEntries?(): Promise<readonly GameFolderEntry[]>;
+  /**
+   * Returns `true` when `gameKey` is currently launching OR running in the host session manager.
+   * Note: `prepareGameLaunch` runs inside the caller's `onBeforeLaunch` hook while `gameKey` is
+   * already in the launching state, so it only checks `isGameActive` for *other* aliased records.
+   */
   isGameActive(gameKey: string): boolean;
 }
 
@@ -320,18 +325,21 @@ export class AddonSessionCoordinator {
     return matchIdx !== -1 ? matchIdx : 0;
   }
 
+  /**
+   * Prepares add-ons before a game process spawns (typically invoked from `onBeforeLaunch` while
+   * the caller already holds its launch lock and reports `isGameActive(context.gameKey) === true`).
+   */
   public async prepareGameLaunch(
     context: GameLaunchContext
   ): Promise<GameLaunchAddonResult | undefined> {
     if (
-      this.gamePort.isGameActive(context.gameKey) ||
       this.launchingGameKeys.has(context.gameKey) ||
       this.mutatingGameKeys.has(context.gameKey) ||
       this.taskRunner.hasBlockingTaskForGame(context.gameKey)
     ) {
       throw new AddonError(
         'GAME_LAUNCH_TASK_CONFLICT',
-        `Cannot launch game "${context.gameKey}" while it is active, launching, mutating, or has a file-mutating add-on task`,
+        `Cannot launch game "${context.gameKey}" while it is launching, mutating, or has a file-mutating add-on task`,
         { gameKey: context.gameKey }
       );
     }
@@ -355,7 +363,20 @@ export class AddonSessionCoordinator {
         context.gameKey,
         this.targetPlatform
       );
+      const selfKeys = new Set<string>([context.gameKey]);
+      for (const entry of folderEntries) {
+        if (
+          entry?.gameKey === context.gameKey &&
+          typeof entry.logicalGameId === 'string' &&
+          entry.logicalGameId.length > 0
+        ) {
+          selfKeys.add(entry.logicalGameId);
+        }
+      }
       for (const k of activeCheckKeys) {
+        if (selfKeys.has(k)) {
+          continue;
+        }
         if (this.gamePort.isGameActive(k)) {
           throw new AddonError(
             'GAME_LAUNCH_TASK_CONFLICT',

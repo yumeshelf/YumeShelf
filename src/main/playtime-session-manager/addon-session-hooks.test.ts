@@ -8,6 +8,14 @@ import {
     type PlaytimeSessionManager,
     type SessionLifecycleHook
 } from '../playtime-session-manager';
+import {
+    AddonLifecycleEngine,
+    AddonSessionCoordinator,
+    CompanionSupervisor,
+    InMemoryAddonFileSystem,
+    InstalledAddonStore,
+    TaskRunnerService
+} from '@yumeshelf/addons';
 import { writeSessionJournal, type SessionJournal } from '@yumeshelf/playtime';
 import type { ResolvedLaunchParameters } from '../game-runner/types';
 
@@ -483,5 +491,53 @@ describe('PlaytimeSessionManager Lifecycle Hooks & Launch-Params Merge Seam (Tic
         expect(observedJournalPaths).toHaveLength(1);
         expect(path.dirname(observedJournalPaths[0])).toBe(customSessionsDir);
         expect(observedJournalPaths[0].startsWith(userDataDir)).toBe(false);
+    });
+
+    it('launches cleanly when real PlaytimeSessionManager wires isGameActive directly into AddonSessionCoordinator', async () => {
+        const { manager } = await createHarness();
+        const memFs = new InMemoryAddonFileSystem();
+        const addonsDir = '/addons';
+        const gameDir = '/games/real-seam';
+        await memFs.mkdir(addonsDir, { recursive: true });
+        await memFs.mkdir(gameDir, { recursive: true });
+
+        const coordinator = new AddonSessionCoordinator({
+            addonsDir,
+            fs: memFs,
+            installedStore: new InstalledAddonStore(`${addonsDir}/installed.json`, memFs),
+            lifecycleEngine: new AddonLifecycleEngine(memFs, { targetPlatform: 'linux' }),
+            companionSupervisor: new CompanionSupervisor({ fs: memFs }),
+            taskRunner: new TaskRunnerService({ fs: memFs, targetPlatform: 'linux' }),
+            gamePort: {
+                getGameRecord: async () => ({
+                    folderPath: gameDir,
+                    exePath: `${gameDir}/Game.exe`,
+                    addons: []
+                }),
+                listAllGameFolderPaths: async () => [gameDir],
+                listAllGameFolderEntries: async () => [
+                    { gameKey: 'real-seam-game', logicalGameId: 'logical-real-seam', folderPath: gameDir }
+                ],
+                isGameActive: (gameKey) => manager.isGameActive(gameKey)
+            },
+            credentials: {
+                getStatus: async () => ({ configured: {} }),
+                resolveEnvForAddon: async () => ({ env: {}, secretValues: [], missingRequired: [] })
+            },
+            targetPlatform: 'linux'
+        });
+
+        let sawSelfActive = false;
+        manager.registerSessionLifecycleHook({
+            onBeforeLaunch: async (ctx) => {
+                sawSelfActive = manager.isGameActive(ctx.gameKey);
+                return coordinator.prepareGameLaunch(ctx);
+            },
+            onSessionTerminated: async (ctx) => coordinator.terminateGameSession(ctx)
+        });
+
+        await manager.launchTrackedGame('real-seam-game', `${gameDir}/Game.exe`);
+        expect(sawSelfActive).toBe(true);
+        expect(manager.isGameActive('real-seam-game')).toBe(true);
     });
 });
