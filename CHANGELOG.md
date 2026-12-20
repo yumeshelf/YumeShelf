@@ -6,6 +6,27 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.3.0] - 2026-12-20 — released
+
+### What Changed
+- Keep installed add-ons active between game launches by default.
+- Added global and per-game Clean on Exit overrides.
+- Added dedicated Actions and Items tabs inside add-on details.
+- Added quick-menu pinning for specific add-on actions.
+- Added one-click removal for persisted add-on files without launching games.
+- Added a Discord invite link in Settings, About, and the README.
+- Fixed launch failures from leftover translator links on upgraded installs.
+
+### For the Nerds
+- [addons] Added capability-based manifests (`strategy` optional/deprecated), `itemsSchema` discriminated unions (`directory-pattern`, `path` with `{{gameHash}}`, `deployed-shims`), `directorySwap` (`O(1)` rename with 4-state recovery), `pinnedActions`, and `cleanOnExitDefault`.
+- [addons] Upgraded `.yumeshelf-session.json` to `schemaVersion: 2` with deterministic `stateHash` no-op launches, 3-tier `cleanOnExit` precedence (per-game override, global `'default' | 'always' | 'never'`, manifest default), pre-task `activeSwap` auto-revert, and pre-uninstall persistence sweep.
+- [addons] Added `ManagedItemsService`, fail-closed `addons:list-items` / `addons:delete-item` / `addons:clean-deployed` IPC, and browser-safe `@yumeshelf/addons/capabilities` helpers.
+- [addons] Auto-unlinked legacy YumeShelf translator symlinks/junctions pointing strictly inside `<userData>/translators` or `<appData>/YumeShelf/translators` before shim deployment (without recursing into target directories).
+- [addons] Emitted zero-dependency `dist/manifest-validator.mjs` bundle from `@yumeshelf/addons` for single-source validation in `addon-registry`.
+- [ui] Added `AddonActionsTab`, `AddonItemsTab`, `useGameAddonItems`, dynamic `selectableAs` settings dropdowns, `pinnedActions` submenu entries, `Clean on Exit` controls, and 5-locale i18n strings.
+
+---
+
 ## [3.2.4] - 2026-12-18 — released
 
 ### What Changed
