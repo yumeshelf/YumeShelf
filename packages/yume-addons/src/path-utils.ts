@@ -194,3 +194,81 @@ export function isReservedHostArtifact(
 
   return false;
 }
+
+export interface GameFolderEntry {
+  readonly gameKey: string;
+  readonly folderPath: string;
+  readonly logicalGameId?: string;
+}
+
+export interface AliasedGameKeysResult {
+  readonly aliasKeys: readonly string[];
+  readonly activeCheckKeys: readonly string[];
+}
+
+/**
+ * Compute a canonical folder key strictly for alias/collision grouping across game entries.
+ * Do NOT substitute this inside `computeGameDirHash`, which must preserve `win32` backslash
+ * hashing parity with `addon-rpgm-pretranslator`.
+ */
+export function buildCanonicalFolderKey(
+  folderPath: string,
+  targetPlatform: NodeJS.Platform = process.platform
+): string {
+  const trimmed = folderPath.trim();
+  const slashProbe = trimmed.replace(/\\/g, '/');
+  const pathImpl =
+    isWindowsStylePath(slashProbe) || (targetPlatform === 'win32' && !slashProbe.startsWith('/'))
+      ? path.win32
+      : path.posix;
+  const normalizedSep =
+    pathImpl === path.win32 ? trimmed.replace(/\//g, '\\') : trimmed.replace(/\\/g, '/');
+  let stripped = pathImpl.resolve(normalizedSep);
+  const { root } = pathImpl.parse(stripped);
+  while (
+    stripped.length > root.length &&
+    (stripped.endsWith('/') || stripped.endsWith('\\'))
+  ) {
+    stripped = stripped.slice(0, -1);
+  }
+  let key = toPosixPath(stripped).normalize('NFC');
+  if (targetPlatform === 'win32' || targetPlatform === 'darwin' || pathImpl === path.win32) {
+    key = key.toLowerCase();
+  }
+  return key;
+}
+
+/**
+ * Resolve all aliased `gameKey`s and associated `logicalGameId`s sharing the same canonical folder.
+ * Always unions the caller's own `gameKey` into both deduplicated, lexicographically sorted arrays.
+ */
+export function resolveAliasedGameKeysForFolder(
+  entries: readonly GameFolderEntry[],
+  folderPath: string,
+  gameKey: string,
+  targetPlatform: NodeJS.Platform = process.platform
+): AliasedGameKeysResult {
+  const targetKey = buildCanonicalFolderKey(folderPath, targetPlatform);
+  const aliasSet = new Set<string>([gameKey]);
+  const activeSet = new Set<string>([gameKey]);
+
+  for (const entry of entries) {
+    if (typeof entry?.folderPath !== 'string' || entry.folderPath.trim().length === 0) {
+      continue;
+    }
+    if (buildCanonicalFolderKey(entry.folderPath, targetPlatform) === targetKey) {
+      if (typeof entry.gameKey === 'string' && entry.gameKey.length > 0) {
+        aliasSet.add(entry.gameKey);
+        activeSet.add(entry.gameKey);
+      }
+      if (typeof entry.logicalGameId === 'string' && entry.logicalGameId.length > 0) {
+        activeSet.add(entry.logicalGameId);
+      }
+    }
+  }
+
+  return {
+    aliasKeys: [...aliasSet].sort(),
+    activeCheckKeys: [...activeSet].sort(),
+  };
+}

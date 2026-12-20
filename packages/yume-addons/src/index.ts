@@ -24,10 +24,14 @@ export {
 } from './external-executable.js';
 
 export {
+  buildCanonicalFolderKey,
   computeGameDirHash,
   isReservedHostArtifact,
   normalizeGameDirPath,
+  resolveAliasedGameKeysForFolder,
   resolveDefaultAddonDataDir,
+  type AliasedGameKeysResult,
+  type GameFolderEntry,
   type ReservedHostArtifactOptions,
 } from './path-utils.js';
 
@@ -195,6 +199,15 @@ export {
   type PreparedLaunchPlan,
   type ReconcileOnExitOptions,
 } from './lifecycle-engine.js';
+
+export {
+  ManagedItemsService,
+  type DeleteManagedItemResult,
+  type GameAddonItemsSnapshot,
+  type ManagedItemCategorySnapshot,
+  type ManagedItemEntry,
+  type ManagedItemsServiceOptions,
+} from './managed-items.js';
 
 export {
   CompanionSupervisor,
