@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AddonManifest, GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
 import type {
   AddonCatalogIpcResult,
@@ -19,6 +19,9 @@ import { AddonsManagerModal } from './AddonsManagerModal';
 type DetailTestElectronAPI = Pick<
   ElectronAPI,
   | 'getAppVersion'
+  | 'checkConfig'
+  | 'listGameAddonItems'
+  | 'cleanGameAddonDeployment'
   | 'openExternalUrl'
   | 'listAddonCatalog'
   | 'listInstalledAddons'
@@ -382,7 +385,20 @@ describe('AddonDetailView & AddonSettingsForm', () => {
     };
 
     const api: DetailTestElectronAPI = {
+      checkConfig: vi.fn(async () => null),
       getAppVersion: vi.fn(async () => '2.10.0'),
+      listGameAddonItems: vi.fn(async () => ({
+        gameKey: 'game-1',
+        addonId: 'addon-alpha',
+        hasPersistedDeployment: false,
+        categories: [],
+      })),
+      cleanGameAddonDeployment: vi.fn(async () => ({
+        gameKey: 'game-1',
+        addonId: 'addon-alpha',
+        hasPersistedDeployment: false,
+        categories: [],
+      })),
       openExternalUrl: vi.fn(async () => ({ ok: true })),
       listAddonCatalog: vi.fn(async () => catalog),
       listInstalledAddons: vi.fn(async () => [alphaRecord]),
@@ -963,5 +979,105 @@ describe('AddonDetailView & AddonSettingsForm', () => {
     expect(onClear).toHaveBeenCalledWith('luna-ext');
     expect(screen.queryByTestId('addon-external-exe-clear')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByTestId('addon-external-exe-browse'));
+  });
+
+  it('clamps unavailable initialSubTab="actions" to details and recovers when installedRecord unmounts or legacy clean completes', async () => {
+    const getAddonDoc = vi.fn().mockResolvedValue('Readme text');
+    const cleanGameAddonDeployment = vi.fn().mockResolvedValue({
+      gameKey: 'g1',
+      addonId: 'legacy-shim',
+      hasPersistedDeployment: false,
+      categories: [],
+    });
+    const listGameAddonItems = vi.fn().mockResolvedValue({
+      gameKey: 'g1',
+      addonId: 'legacy-shim',
+      hasPersistedDeployment: true,
+      categories: [],
+    });
+    const api: Partial<DetailTestElectronAPI> = {
+      getAddonDoc,
+      listGameAddonItems,
+      cleanGameAddonDeployment,
+    };
+
+    const legacyManifest = makeManifest({
+      id: 'legacy-shim',
+      strategy: 'shim',
+      variants: [
+        {
+          downloadUrl: 'https://example.com/shim.zip',
+          sha256: 'a'.repeat(64),
+          shimFiles: ['hook.dll'],
+        },
+      ],
+    });
+    const installed = makeInstalled({ id: 'legacy-shim', manifest: legacyManifest });
+
+    const { rerender } = render(
+      <AddonDetailView
+        addonId="legacy-shim"
+        gameKey="g1"
+        initialSubTab="actions"
+        installedRecord={installed}
+        appVersion="3.2.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    // (a) Unavailable 'actions' clamps to 'details'
+    const detailsTab = screen.getByRole('tab', { name: STRINGS.addons_detail_tab_details });
+    expect(detailsTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('addon-doc-details')).toBeInTheDocument();
+
+    // Wait for legacy v1 persisted deployment to reveal Items tab
+    const itemsTab = await screen.findByTestId('addon-detail-tab-items');
+    fireEvent.click(itemsTab);
+    expect(screen.getByTestId('addon-items-clean-btn')).toBeInTheDocument();
+
+    // (c) Completing Clean Add-on Files on legacy v1 add-on unmounts Items tab & moves focus to Details tab
+    fireEvent.click(screen.getByTestId('addon-items-clean-btn'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('addon-items-confirm-submit-btn'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('addon-detail-tab-items')).toBeNull();
+    });
+    expect(detailsTab).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(detailsTab);
+
+    // (b) Rerender transitioning installedRecord present (viewing 'items') -> undefined clamps to details
+    rerender(
+      <AddonDetailView
+        addonId="legacy-shim"
+        gameKey="g1"
+        initialSubTab="items"
+        installedRecord={undefined}
+        catalogManifest={legacyManifest}
+        appVersion="3.2.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    expect(detailsTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('addon-doc-details')).toBeInTheDocument();
+    expect(getAddonDoc).toHaveBeenCalledWith('legacy-shim', 'readme');
+    expect(screen.queryByTestId('addon-items-tab-content')).toBeNull();
+    expect(screen.queryByTestId('addon-actions-tab-content')).toBeNull();
   });
 });
