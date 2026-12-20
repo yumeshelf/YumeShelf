@@ -6,6 +6,17 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.3.1] - 2026-12-20 — released
+
+### What Changed
+- Fixed RPG Maker MV/MZ games packed inside a `bin/www` wrapper folder not being detected.
+
+### For the Nerds
+- [engine] Added internal `RPG_MAKER_CONTENT_ROOTS` (`['', 'www', 'bin', 'bin/www']`) and `joinRpgMakerRoot` helper in `packages/yume-engine/src/rules/rpg-maker-layout.ts` (not exported from `src/index.ts`).
+- [engine] Updated `RPGMakerRule`, `bundle-classifier`, and `resolveRpgMakerSave` (`packageJsonCandidates` and non-bundle save candidates) to share the same content root list, probing explicit MZ markers across all roots before generic MV markers.
+
+---
+
 ## [3.3.0] - 2026-12-20 — released
 
 ### What Changed
