@@ -9,6 +9,8 @@
     <a href="README.zh.md">简体中文</a> | 
     <a href="README.ja.md">日本語</a>
   </p>
+
+  <p><a href="https://discord.gg/qFH2ndAESG">Join our Discord</a></p>
 </div>
 
 ---
