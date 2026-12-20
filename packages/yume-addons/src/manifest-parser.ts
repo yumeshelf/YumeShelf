@@ -5,6 +5,15 @@ import type {
   F95EngineTag,
 } from '@yumeshelf/engine';
 import { AddonError } from './errors.js';
+import {
+  RESERVED_ACTIONS_TAB_TOKEN,
+  assertNoItemPathOverlaps,
+  parseCleanOnExitDefault,
+  parseDirectorySwap,
+  parseItemsSchema,
+  parsePinnedActions,
+  preExtractSwapBackupSuffix,
+} from './items-manifest-parser.js';
 import type {
   AddonActionInputField,
   AddonActionProgressFormat,
@@ -17,12 +26,8 @@ import type {
   AddonStrategy,
   AddonTaskRuntime,
   AddonVariantAsset,
-  CompanionVariantAsset,
-  CompositeVariantAsset,
   ExternalExecutableSpec,
   ShimTemplateSpec,
-  ShimVariantAsset,
-  TaskVariantAsset,
 } from './types.js';
 
 const ADDON_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
@@ -229,16 +234,16 @@ function assertNoPrototypePollution(value: unknown, seen = new Set<object>()): v
   if (seen.has(value)) return;
   seen.add(value);
 
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      assertNoPrototypePollution(item, seen);
-    }
-    return;
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    throw new AddonError('MANIFEST_INVALID', 'Symbol keys are forbidden in manifest');
   }
 
-  for (const key of Object.keys(value)) {
+  for (const key of Object.getOwnPropertyNames(value)) {
     if (FORBIDDEN_KEYS.has(key)) {
       throw new AddonError('MANIFEST_INVALID', `Forbidden prototype-pollution key "${key}" in manifest`);
+    }
+    if (Array.isArray(value) && key === 'length') {
+      continue;
     }
     assertNoPrototypePollution((value as Record<string, unknown>)[key], seen);
   }
@@ -246,6 +251,10 @@ function assertNoPrototypePollution(value: unknown, seen = new Set<object>()): v
 
 function assertPlainObject(value: unknown, field: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new AddonError('MANIFEST_INVALID', `Field "${field}" must be a plain object`);
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
     throw new AddonError('MANIFEST_INVALID', `Field "${field}" must be a plain object`);
   }
   return value as Record<string, unknown>;
@@ -517,7 +526,10 @@ function parseLaunchEnv(value: unknown): Readonly<Record<string, string>> {
   return out;
 }
 
-function parseConfigSchema(value: unknown): readonly AddonConfigField[] {
+function parseConfigSchema(
+  value: unknown,
+  selectableAsKeys?: ReadonlySet<string>
+): readonly AddonConfigField[] {
   if (!Array.isArray(value)) {
     throw new AddonError('MANIFEST_INVALID', 'Field "configSchema" must be an array');
   }
@@ -542,6 +554,18 @@ function parseConfigSchema(value: unknown): readonly AddonConfigField[] {
       obj.type !== 'select'
     ) {
       throw new AddonError('MANIFEST_INVALID', `Invalid type at ${itemField}.type`);
+    }
+
+    let options: readonly string[] | undefined;
+    if (obj.options !== undefined) {
+      options = parseStringArray(obj.options, `${itemField}.options`);
+    }
+    const isDynamicallyBound = selectableAsKeys?.has(key) === true;
+    if (obj.type === 'select' && !isDynamicallyBound && (!options || options.length === 0)) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Field "${itemField}.options" must be a non-empty array for select config fields`
+      );
     }
 
     if (obj.default !== undefined) {
@@ -576,7 +600,7 @@ function parseConfigSchema(value: unknown): readonly AddonConfigField[] {
         : {}),
       ...(obj.default !== undefined ? { default: obj.default as string | number | boolean } : {}),
       ...(obj.required !== undefined ? { required: obj.required } : {}),
-      ...(obj.options !== undefined ? { options: parseStringArray(obj.options, `${itemField}.options`) } : {}),
+      ...(options !== undefined ? { options } : {}),
     };
   });
 }
@@ -785,6 +809,12 @@ function parseTaskActions(value: unknown): readonly AddonActionSpec[] {
     const obj = assertPlainObject(item, field);
 
     const id = assertNonEmptyString(obj.id, `${field}.id`);
+    if (id === RESERVED_ACTIONS_TAB_TOKEN) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Action id "${RESERVED_ACTIONS_TAB_TOKEN}" is reserved at ${field}.id`
+      );
+    }
     if (!ACTION_ID_PATTERN.test(id)) {
       throw new AddonError(
         'MANIFEST_INVALID',
@@ -1046,12 +1076,49 @@ export function parseAddonManifest(
   }
   const category = obj.category as AddonCategory;
 
-  if (typeof obj.strategy !== 'string' || !VALID_STRATEGIES.has(obj.strategy as AddonStrategy)) {
-    throw new AddonError('MANIFEST_INVALID', `Invalid strategy "${String(obj.strategy)}"`);
+  let strategy: AddonStrategy | undefined;
+  if (obj.strategy !== undefined) {
+    if (typeof obj.strategy !== 'string' || !VALID_STRATEGIES.has(obj.strategy as AddonStrategy)) {
+      throw new AddonError('MANIFEST_INVALID', `Invalid strategy "${String(obj.strategy)}"`);
+    }
+    strategy = obj.strategy as AddonStrategy;
   }
-  const strategy = obj.strategy as AddonStrategy;
 
-  const configSchema = obj.configSchema !== undefined ? parseConfigSchema(obj.configSchema) : undefined;
+  const cleanOnExitDefault =
+    obj.cleanOnExitDefault !== undefined
+      ? parseCleanOnExitDefault(obj.cleanOnExitDefault)
+      : undefined;
+
+  // Step 1: guard directorySwap is undefined or plain object and pre-extract backupSuffix.
+  const parsedBackupSuffix = preExtractSwapBackupSuffix(obj.directorySwap);
+
+  // Step 2: parse itemsSchema and collect selectableAs keys.
+  const parsedItems =
+    obj.itemsSchema !== undefined
+      ? parseItemsSchema(obj.itemsSchema, { backupSuffix: parsedBackupSuffix })
+      : undefined;
+  const itemsSchema = parsedItems?.itemsSchema;
+  const selectableAsKeys = parsedItems?.selectableAsKeys;
+
+  // Step 3: parse configSchema allowing selectableAs-bound select fields to omit static options.
+  const configSchema =
+    obj.configSchema !== undefined
+      ? parseConfigSchema(obj.configSchema, selectableAsKeys)
+      : undefined;
+
+  // Unconditionally assert every selectableAs key exists in configSchema with type === 'select'.
+  if (selectableAsKeys && selectableAsKeys.size > 0) {
+    for (const key of selectableAsKeys) {
+      const targetField = configSchema?.find((f) => f.key === key);
+      if (!targetField || targetField.type !== 'select') {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Item category selectableAs key "${key}" must reference a "select" field in configSchema`
+        );
+      }
+    }
+  }
+
   const credentialsSchema =
     obj.credentialsSchema !== undefined ? parseCredentialsSchema(obj.credentialsSchema) : undefined;
   const externalExecutable =
@@ -1075,7 +1142,14 @@ export function parseAddonManifest(
     ...(configSchema !== undefined ? { configSchema } : {}),
     ...(credentialsSchema !== undefined ? { credentialsSchema } : {}),
     ...(externalExecutable !== undefined ? { externalExecutable } : {}),
+    ...(cleanOnExitDefault !== undefined ? { cleanOnExitDefault } : {}),
   };
+
+  const actions =
+    strategy === 'task' || obj.actions !== undefined
+      ? parseTaskActions(obj.actions)
+      : undefined;
+  const hasActions = actions !== undefined && actions.length > 0;
 
   const hasVariants = obj.variants !== undefined;
   const hasExplicitTopLevelAsset = obj.downloadUrl !== undefined || obj.sha256 !== undefined;
@@ -1098,10 +1172,10 @@ export function parseAddonManifest(
     );
   }
   if (obj.runtime !== undefined && !hasTopLevelAsset) {
-    if (strategy !== 'task') {
+    if (!hasActions) {
       throw new AddonError(
         'MANIFEST_INVALID',
-        `Field "runtime" is only supported for strategy "task" (got strategy "${strategy}")`
+        'Field "runtime" is only supported when "actions" are declared'
       );
     }
     if (obj.runtime !== 'native' && obj.runtime !== 'node') {
@@ -1141,13 +1215,35 @@ export function parseAddonManifest(
     normalizedVariants = obj.variants.map((v, i) => parseVariantAsset(v, `variants[${i}]`, isLocal));
   }
 
-  if (strategy !== 'task' && normalizedVariants !== undefined) {
+  if (normalizedVariants !== undefined) {
     for (let i = 0; i < normalizedVariants.length; i++) {
-      if (normalizedVariants[i].runtime !== undefined) {
+      const v = normalizedVariants[i];
+      if (!hasActions && v.runtime !== undefined) {
         throw new AddonError(
           'MANIFEST_INVALID',
-          `Field "runtime" is only supported for strategy "task" (got strategy "${strategy}" on variants[${i}])`
+          `Field "runtime" is only supported when "actions" are declared (variants[${i}])`
         );
+      }
+      if (hasActions) {
+        if (v.runtime === 'node') {
+          if (!v.entryPoint) {
+            throw new AddonError(
+              'MANIFEST_INVALID',
+              `Actions with runtime "node" require non-empty entryPoint on variants[${i}]`
+            );
+          }
+          if (!ALLOWED_NODE_TASK_SCRIPT_EXT.test(v.entryPoint)) {
+            throw new AddonError(
+              'MANIFEST_INVALID',
+              `Actions with runtime "node" require a .mjs, .cjs, or .js entryPoint (got "${v.entryPoint}") on variants[${i}]`
+            );
+          }
+        } else if (v.entryPoint && BLOCKED_TASK_SCRIPT_EXT.test(v.entryPoint)) {
+          throw new AddonError(
+            'MANIFEST_INVALID',
+            `Actions forbid .bat/.cmd script entryPoint "${v.entryPoint}" on variants[${i}]`
+          );
+        }
       }
     }
   }
@@ -1155,16 +1251,27 @@ export function parseAddonManifest(
   const launchArgs = obj.launchArgs !== undefined ? parseStringArray(obj.launchArgs, 'launchArgs') : undefined;
   const launchEnv = obj.launchEnv !== undefined ? parseLaunchEnv(obj.launchEnv) : undefined;
 
-  if (strategy === 'launch-args') {
-    return {
-      ...base,
-      strategy: 'launch-args',
-      ...(launchArgs !== undefined ? { launchArgs } : {}),
-      ...(launchEnv !== undefined ? { launchEnv } : {}),
-      ...(normalizedVariants !== undefined ? { variants: normalizedVariants } : {}),
-    };
-  }
+  // Step 4: validate directorySwap cross-field rules against itemsSchema, configSchema, and variants.
+  const directorySwap =
+    obj.directorySwap !== undefined
+      ? parseDirectorySwap(
+          obj.directorySwap,
+          itemsSchema,
+          configSchema,
+          normalizedVariants,
+          parsedBackupSuffix
+        )
+      : undefined;
 
+  // Step 5: cross-field directory-pattern & path overlap pass.
+  assertNoItemPathOverlaps(itemsSchema, normalizedVariants, directorySwap, parsedBackupSuffix);
+
+  const pinnedActions =
+    obj.pinnedActions !== undefined
+      ? parsePinnedActions(obj.pinnedActions, actions)
+      : undefined;
+
+  // Preserve legacy strategy-specific structural requirements when strategy is explicitly provided.
   if (strategy === 'shim') {
     if (!normalizedVariants || normalizedVariants.length === 0) {
       throw new AddonError('MANIFEST_INVALID', 'Strategy "shim" requires at least one variant asset');
@@ -1175,108 +1282,73 @@ export function parseAddonManifest(
         throw new AddonError('MANIFEST_INVALID', `Strategy "shim" requires non-empty shimFiles on variants[${i}]`);
       }
     }
-    return {
-      ...base,
-      strategy: 'shim',
-      variants: normalizedVariants as readonly ShimVariantAsset[],
-    };
-  }
-
-  if (strategy === 'companion') {
+  } else if (strategy === 'companion') {
     if (!normalizedVariants || normalizedVariants.length === 0) {
       if (externalExecutable === undefined) {
         throw new AddonError('MANIFEST_INVALID', 'Strategy "companion" requires at least one variant asset');
       }
-      return {
-        ...base,
-        strategy: 'companion',
-      };
-    }
-    for (let i = 0; i < normalizedVariants.length; i++) {
-      const v = normalizedVariants[i];
-      if (!v.entryPoint && externalExecutable === undefined) {
-        throw new AddonError('MANIFEST_INVALID', `Strategy "companion" requires non-empty entryPoint on variants[${i}]`);
+    } else {
+      for (let i = 0; i < normalizedVariants.length; i++) {
+        const v = normalizedVariants[i];
+        if (!v.entryPoint && externalExecutable === undefined) {
+          throw new AddonError('MANIFEST_INVALID', `Strategy "companion" requires non-empty entryPoint on variants[${i}]`);
+        }
       }
     }
-    return {
-      ...base,
-      strategy: 'companion',
-      variants: normalizedVariants as readonly CompanionVariantAsset[],
-    };
-  }
-
-  if (strategy === 'task') {
+  } else if (strategy === 'task') {
     if (!normalizedVariants || normalizedVariants.length === 0) {
       if (externalExecutable === undefined) {
         throw new AddonError('MANIFEST_INVALID', 'Strategy "task" requires at least one variant asset');
       }
-      const actions = parseTaskActions(obj.actions);
-      return {
-        ...base,
-        strategy: 'task',
-        actions,
-      };
-    }
-    for (let i = 0; i < normalizedVariants.length; i++) {
-      const v = normalizedVariants[i];
-      if (v.runtime === 'node') {
-        if (!v.entryPoint) {
-          throw new AddonError(
-            'MANIFEST_INVALID',
-            `Strategy "task" with runtime "node" requires non-empty entryPoint on variants[${i}]`
-          );
-        }
-        if (!ALLOWED_NODE_TASK_SCRIPT_EXT.test(v.entryPoint)) {
-          throw new AddonError(
-            'MANIFEST_INVALID',
-            `Strategy "task" with runtime "node" requires a .mjs, .cjs, or .js entryPoint (got "${v.entryPoint}") on variants[${i}]`
-          );
-        }
-      } else if (!v.entryPoint) {
-        if (externalExecutable === undefined) {
+    } else {
+      for (let i = 0; i < normalizedVariants.length; i++) {
+        const v = normalizedVariants[i];
+        if (!v.entryPoint && externalExecutable === undefined) {
           throw new AddonError('MANIFEST_INVALID', `Strategy "task" requires non-empty entryPoint on variants[${i}]`);
         }
-      } else if (BLOCKED_TASK_SCRIPT_EXT.test(v.entryPoint)) {
-        throw new AddonError(
-          'MANIFEST_INVALID',
-          `Strategy "task" forbids .bat/.cmd script entryPoint "${v.entryPoint}" on variants[${i}]`
-        );
       }
     }
-    const actions = parseTaskActions(obj.actions);
-    return {
-      ...base,
-      strategy: 'task',
-      variants: normalizedVariants as readonly TaskVariantAsset[],
-      actions,
-    };
+  } else if (strategy === 'composite') {
+    if (!normalizedVariants || normalizedVariants.length === 0) {
+      throw new AddonError('MANIFEST_INVALID', 'Strategy "composite" requires at least one variant asset');
+    }
   }
 
-  // strategy === 'composite'
-  if (!normalizedVariants || normalizedVariants.length === 0) {
-    throw new AddonError('MANIFEST_INVALID', 'Strategy "composite" requires at least one variant asset');
-  }
+  // Require at least one execution capability across manifest/variants.
   const hasLaunchPayload =
     (launchArgs !== undefined && launchArgs.length > 0) ||
     (launchEnv !== undefined && Object.keys(launchEnv).length > 0);
-  const hasVariantPayload = normalizedVariants.some(
-    (v) =>
-      (v.shimFiles !== undefined && v.shimFiles.length > 0) ||
-      (v.shimTemplates !== undefined && v.shimTemplates.length > 0) ||
-      Boolean(v.entryPoint)
-  );
-  if (!hasLaunchPayload && !hasVariantPayload) {
+  const hasVariantCapability =
+    normalizedVariants?.some(
+      (v) =>
+        (v.shimFiles !== undefined && v.shimFiles.length > 0) ||
+        (v.shimTemplates !== undefined && v.shimTemplates.length > 0) ||
+        Boolean(v.entryPoint)
+    ) ?? false;
+  const hasExecutionCapability =
+    hasLaunchPayload ||
+    hasVariantCapability ||
+    externalExecutable !== undefined ||
+    hasActions ||
+    directorySwap !== undefined;
+
+  if (!hasExecutionCapability) {
     throw new AddonError(
       'MANIFEST_INVALID',
-      'Strategy "composite" requires at least one strategy payload (launchArgs, launchEnv, shimFiles, or entryPoint)'
+      'Manifest must declare at least one execution capability (launchArgs, launchEnv, shimFiles, shimTemplates, entryPoint, externalExecutable, actions, or directorySwap)'
     );
   }
 
+  // Single capability-preserving return builder.
   return {
     ...base,
-    strategy: 'composite',
+    ...(strategy !== undefined ? { strategy } : {}),
+    ...(itemsSchema !== undefined ? { itemsSchema } : {}),
+    ...(directorySwap !== undefined ? { directorySwap } : {}),
+    ...(pinnedActions !== undefined ? { pinnedActions } : {}),
     ...(launchArgs !== undefined ? { launchArgs } : {}),
     ...(launchEnv !== undefined ? { launchEnv } : {}),
-    variants: normalizedVariants as readonly CompositeVariantAsset[],
-  };
+    ...(actions !== undefined ? { actions } : {}),
+    ...(normalizedVariants !== undefined ? { variants: normalizedVariants } : {}),
+  } as AddonManifest;
 }
