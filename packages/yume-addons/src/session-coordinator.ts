@@ -2,22 +2,36 @@ import {
   YumeEngine,
   mapStoredEngineToCompatibilityInput,
 } from '@yumeshelf/engine';
+import {
+  resolveAddonCapabilities,
+  resolveEffectiveCleanOnExit,
+} from './capabilities.js';
 import type { CompanionSupervisor } from './companion-supervisor.js';
 import { AddonError } from './errors.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
+import { SESSION_FILE_NAME } from './game-state-store.js';
 import type { InstalledAddonStore } from './installed-store.js';
 import { resolveContainedAddonDataPath } from './installer.js';
-import type { AddonLifecycleEngine, EnabledAddonInput } from './lifecycle-engine.js';
+import type {
+  AddonDesiredInput,
+  AddonLifecycleEngine,
+  PreparedLaunchPlan,
+} from './lifecycle-engine.js';
+import type { ManagedItemsService } from './managed-items.js';
 import {
   dirnameCrossPlatform,
   normalizeGameDirPath,
+  resolveAliasedGameKeysForFolder,
+  resolveCrossPlatformPath,
   resolveDefaultAddonDataDir,
+  type GameFolderEntry,
 } from './path-utils.js';
 import { interpolateTaskArgs, validateTaskActionInputs } from './task-parser.js';
 import type { TaskRunnerService } from './task-runner.js';
 import {
   NOOP_LOGGER,
   safeLog,
+  type AddonCleanOnExitGlobalMode,
   type AddonCredentialField,
   type AddonLogger,
   type AddonTaskRecord,
@@ -25,6 +39,8 @@ import {
   type InstalledAddonRecord,
 } from './types.js';
 import { assertValidAddonId, assertValidGameKey } from './validation-utils.js';
+
+export type { GameFolderEntry };
 
 export const MAX_RECOVERY_CONCURRENCY = 16;
 
@@ -61,6 +77,7 @@ export interface SessionGameRecordView {
 export interface IAddonSessionGamePort {
   getGameRecord(gameKey: string): Promise<SessionGameRecordView | null>;
   listAllGameFolderPaths(): Promise<readonly string[]>;
+  listAllGameFolderEntries?(): Promise<readonly GameFolderEntry[]>;
   isGameActive(gameKey: string): boolean;
 }
 
@@ -114,6 +131,8 @@ export interface AddonSessionCoordinatorOptions {
   readonly hostPid?: number;
   readonly signal?: AbortSignal;
   readonly logger?: AddonLogger;
+  readonly getGlobalCleanOnExitMode?: () => Promise<AddonCleanOnExitGlobalMode>;
+  readonly managedItems?: ManagedItemsService;
 }
 
 export class AddonSessionCoordinator {
@@ -135,9 +154,13 @@ export class AddonSessionCoordinator {
   private readonly hostPid: number;
   private readonly signal?: AbortSignal;
   private readonly logger: AddonLogger;
+  private readonly getGlobalCleanOnExitMode: () => Promise<AddonCleanOnExitGlobalMode>;
+  private readonly managedItems?: ManagedItemsService;
 
   private readonly activeSessionGameDirs = new Map<string, string>();
   private readonly launchingGameKeys = new Set<string>();
+  private readonly mutatingGameKeys = new Set<string>();
+  private readonly mutatingGamePromises = new Map<string, Promise<void>>();
 
   constructor(options: AddonSessionCoordinatorOptions) {
     this.normAddonsDir = options.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -161,6 +184,72 @@ export class AddonSessionCoordinator {
     this.hostPid = options.hostPid ?? process.pid;
     this.signal = options.signal;
     this.logger = options.logger ?? NOOP_LOGGER;
+    this.getGlobalCleanOnExitMode = options.getGlobalCleanOnExitMode ?? (async () => 'default');
+    this.managedItems = options.managedItems;
+  }
+
+  public isGameLaunching(gameKey: string): boolean {
+    return this.launchingGameKeys.has(gameKey);
+  }
+
+  public async withGameMutationLock<T>(gameKey: string, fn: () => Promise<T>): Promise<T> {
+    if (
+      this.gamePort.isGameActive(gameKey) ||
+      this.launchingGameKeys.has(gameKey) ||
+      this.mutatingGameKeys.has(gameKey) ||
+      this.taskRunner.hasBlockingTaskForGame(gameKey)
+    ) {
+      throw new AddonError(
+        'TASK_GAME_ACTIVE_CONFLICT',
+        `Cannot mutate game "${gameKey}" while it is active, launching, mutating, or has a blocking task`,
+        { gameKey }
+      );
+    }
+
+    let resolveLock!: () => void;
+    const lockPromise = new Promise<void>((resolve) => {
+      resolveLock = resolve;
+    });
+    this.mutatingGameKeys.add(gameKey);
+    this.mutatingGamePromises.set(gameKey, lockPromise);
+    try {
+      return await fn();
+    } finally {
+      this.mutatingGameKeys.delete(gameKey);
+      this.mutatingGamePromises.delete(gameKey);
+      resolveLock();
+    }
+  }
+
+  private async withSortedMutationLocks<T>(
+    aliasKeys: readonly string[],
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const sorted = [...new Set(aliasKeys)].sort();
+    const acquireAt = (idx: number): Promise<T> => {
+      if (idx >= sorted.length) {
+        return fn();
+      }
+      return this.withGameMutationLock(sorted[idx], () => acquireAt(idx + 1));
+    };
+    return acquireAt(0);
+  }
+
+  private async reconcileEmptyPlanIfJournalExists(gameDir: string): Promise<void> {
+    const sessionPath = resolveCrossPlatformPath(gameDir, SESSION_FILE_NAME);
+    try {
+      await this.fs.lstat(sessionPath);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : undefined;
+      if (code === 'ENOENT') {
+        return;
+      }
+      // Delegate non-ENOENT errors (e.g. EACCES/EPERM/ENOTDIR) to lifecycleEngine so they fail closed.
+    }
+    await this.lifecycleEngine.prepareLaunch(gameDir, []);
   }
 
   private resolveTargetOs(): 'win32' | 'linux' | 'darwin' {
@@ -234,22 +323,73 @@ export class AddonSessionCoordinator {
   public async prepareGameLaunch(
     context: GameLaunchContext
   ): Promise<GameLaunchAddonResult | undefined> {
-    if (this.taskRunner.hasBlockingTaskForGame(context.gameKey)) {
+    if (
+      this.gamePort.isGameActive(context.gameKey) ||
+      this.launchingGameKeys.has(context.gameKey) ||
+      this.mutatingGameKeys.has(context.gameKey) ||
+      this.taskRunner.hasBlockingTaskForGame(context.gameKey)
+    ) {
       throw new AddonError(
         'GAME_LAUNCH_TASK_CONFLICT',
-        `Cannot launch game "${context.gameKey}" while a file-mutating add-on task is active or queued`,
+        `Cannot launch game "${context.gameKey}" while it is active, launching, mutating, or has a file-mutating add-on task`,
         { gameKey: context.gameKey }
       );
     }
 
     this.launchingGameKeys.add(context.gameKey);
+    const acquiredLaunchingKeys = new Set<string>([context.gameKey]);
     try {
       const gameRecord = await this.gamePort.getGameRecord(context.gameKey);
+      const rawFolder =
+        typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0
+          ? gameRecord.folderPath.trim()
+          : dirnameCrossPlatform(context.exePath);
+      const gameDir = normalizeGameDirPath(rawFolder);
+
+      const folderEntries = this.gamePort.listAllGameFolderEntries
+        ? await this.gamePort.listAllGameFolderEntries()
+        : [];
+      const { aliasKeys, activeCheckKeys } = resolveAliasedGameKeysForFolder(
+        folderEntries,
+        gameDir,
+        context.gameKey,
+        this.targetPlatform
+      );
+      for (const k of activeCheckKeys) {
+        if (this.gamePort.isGameActive(k)) {
+          throw new AddonError(
+            'GAME_LAUNCH_TASK_CONFLICT',
+            `Cannot launch game "${context.gameKey}" while aliased game "${k}" is active`,
+            { gameKey: context.gameKey, conflictKey: k }
+          );
+        }
+      }
+      for (const k of aliasKeys) {
+        if (
+          this.mutatingGameKeys.has(k) ||
+          this.taskRunner.hasBlockingTaskForGame(k) ||
+          (k !== context.gameKey && this.launchingGameKeys.has(k))
+        ) {
+          throw new AddonError(
+            'GAME_LAUNCH_TASK_CONFLICT',
+            `Cannot launch game "${context.gameKey}" while aliased game "${k}" is launching, mutating, or has a blocking task`,
+            { gameKey: context.gameKey, conflictKey: k }
+          );
+        }
+      }
+      for (const k of aliasKeys) {
+        if (k !== context.gameKey) {
+          this.launchingGameKeys.add(k);
+          acquiredLaunchingKeys.add(k);
+        }
+      }
+
       const rawAddons = Array.isArray(gameRecord?.addons) ? gameRecord.addons : [];
       const enabledConfigs = rawAddons.filter(
         (entry) => entry && entry.enabled === true && typeof entry.addonId === 'string'
       );
       if (enabledConfigs.length === 0) {
+        await this.reconcileEmptyPlanIfJournalExists(gameDir);
         return undefined;
       }
 
@@ -295,35 +435,72 @@ export class AddonSessionCoordinator {
         }
       }
 
-      const enabledInputs: EnabledAddonInput[] = [];
+      let globalCleanOnExitMode: AddonCleanOnExitGlobalMode | undefined;
+      const enabledInputs: AddonDesiredInput[] = [];
       for (const cfg of enabledConfigs) {
         const record = installedById.get(cfg.addonId);
         if (!record || !record.manifest) {
           continue;
         }
+        globalCleanOnExitMode ??= await this.getGlobalCleanOnExitMode();
+        const cleanOnExit = resolveEffectiveCleanOnExit(
+          cfg.cleanOnExit,
+          globalCleanOnExitMode,
+          record.manifest.cleanOnExitDefault
+        );
+
+        let swapSelection: AddonDesiredInput['swapSelection'];
+        const dirSwap = record.manifest.directorySwap;
+        if (dirSwap) {
+          const rawSelection = cfg.settings?.[dirSwap.selectionSettingKey];
+          if (typeof rawSelection === 'string' && rawSelection.trim().length > 0) {
+            const itemId = rawSelection.trim();
+            if (this.managedItems) {
+              swapSelection = await this.managedItems.resolveSwapSelectionForLaunch(
+                context.gameKey,
+                cfg.addonId,
+                dirSwap.itemCategoryId,
+                itemId
+              );
+            }
+            if (!swapSelection) {
+              safeLog(
+                this.logger,
+                'warn',
+                '[ADDONS][LAUNCH] Selected directorySwap item is missing; reverting any stale swap',
+                () => ({
+                  gameKey: context.gameKey,
+                  addonId: cfg.addonId,
+                  categoryId: dirSwap.itemCategoryId,
+                  itemId,
+                })
+              );
+              await this.lifecycleEngine.revertAddonDeployment(gameDir, cfg.addonId);
+            }
+          }
+        }
+
         const installDir = record.installDir ?? `${this.normAddonsDir}/${record.id}`;
         const variantIndex = this.selectVariantIndex(record, gameProfile);
         enabledInputs.push({
           manifest: record.manifest,
           installDir,
+          cleanOnExit,
           ...(variantIndex !== undefined ? { variantIndex } : {}),
           ...(cfg.settings !== undefined ? { settings: cfg.settings } : {}),
+          ...(swapSelection !== undefined ? { swapSelection } : {}),
         });
       }
 
       if (enabledInputs.length === 0) {
+        await this.reconcileEmptyPlanIfJournalExists(gameDir);
         return undefined;
       }
 
-      const rawFolder =
-        typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0
-          ? gameRecord.folderPath.trim()
-          : dirnameCrossPlatform(context.exePath);
-      const gameDir = normalizeGameDirPath(rawFolder);
-
       let prepared = false;
+      let plan: PreparedLaunchPlan | undefined;
       try {
-        const plan = await this.lifecycleEngine.prepareLaunch(gameDir, enabledInputs);
+        plan = await this.lifecycleEngine.prepareLaunch(gameDir, enabledInputs);
         prepared = true;
 
         for (const comp of plan.companions) {
@@ -413,7 +590,11 @@ export class AddonSessionCoordinator {
 
         if (prepared) {
           try {
-            await this.lifecycleEngine.cleanupSession(gameDir);
+            const modifiedAddonIdSet = new Set(plan?.modifiedAddonIds ?? []);
+            await this.lifecycleEngine.reconcileOnExit(gameDir, {
+              shouldCleanAddon: (addonId, entry) =>
+                entry.cleanOnExit || modifiedAddonIdSet.has(addonId),
+            });
           } catch (cleanupErr) {
             safeLog(
               this.logger,
@@ -431,7 +612,9 @@ export class AddonSessionCoordinator {
         throw launchErr;
       }
     } finally {
-      this.launchingGameKeys.delete(context.gameKey);
+      for (const k of acquiredLaunchingKeys) {
+        this.launchingGameKeys.delete(k);
+      }
     }
   }
 
@@ -472,15 +655,144 @@ export class AddonSessionCoordinator {
     }
 
     if (gameDir) {
+      let aliasKeys: readonly string[] = [context.gameKey];
+      let activeCheckKeys: readonly string[] = [context.gameKey];
+      if (this.gamePort.listAllGameFolderEntries) {
+        try {
+          const entries = await this.gamePort.listAllGameFolderEntries();
+          const resolved = resolveAliasedGameKeysForFolder(
+            entries,
+            gameDir,
+            context.gameKey,
+            this.targetPlatform
+          );
+          aliasKeys = resolved.aliasKeys;
+          activeCheckKeys = resolved.activeCheckKeys;
+        } catch (aliasErr) {
+          safeLog(
+            this.logger,
+            'warn',
+            '[ADDONS][SESSION_TERMINATED] Failed resolving aliased game keys; falling back to session gameKey',
+            () => ({
+              gameKey: context.gameKey,
+              error: aliasErr,
+            })
+          );
+        }
+      }
+
+      const acquiredMutatingKeys = new Set<string>();
+      const deferredResolvers: Array<() => void> = [];
+      let desyncDetected = false;
       try {
-        await this.lifecycleEngine.cleanupSession(gameDir);
-      } catch (cleanupErr) {
-        teardownError ??= cleanupErr;
-        safeLog(this.logger, 'warn', '[ADDONS][SESSION_TERMINATED] Session cleanup failed', () => ({
-          gameKey: context.gameKey,
-          gameDir,
-          error: cleanupErr,
-        }));
+        while (true) {
+          const busyKey = aliasKeys.find(
+            (k) => !acquiredMutatingKeys.has(k) && this.mutatingGameKeys.has(k)
+          );
+          if (!busyKey) {
+            break;
+          }
+          const pending = this.mutatingGamePromises.get(busyKey);
+          if (!pending) {
+            desyncDetected = true;
+            safeLog(
+              this.logger,
+              'error',
+              '[ADDONS][SESSION_TERMINATED] Mutation lock state desync detected; skipping exit reconciliation',
+              () => ({
+                gameKey: context.gameKey,
+                busyKey,
+              })
+            );
+            break;
+          }
+          await pending;
+        }
+
+        if (!desyncDetected) {
+          const hasConflict =
+            activeCheckKeys.some((k) => this.gamePort.isGameActive(k)) ||
+            aliasKeys.some(
+              (k) => this.launchingGameKeys.has(k) || this.taskRunner.hasBlockingTaskForGame(k)
+            );
+          if (hasConflict) {
+            safeLog(
+              this.logger,
+              'warn',
+              '[ADDONS][SESSION_TERMINATED] Skipping exit reconciliation because game re-launched or a blocking task started',
+              () => ({
+                gameKey: context.gameKey,
+                gameDir,
+              })
+            );
+          } else {
+            for (const k of aliasKeys) {
+              let resolveLock!: () => void;
+              const lockPromise = new Promise<void>((resolve) => {
+                resolveLock = resolve;
+              });
+              this.mutatingGameKeys.add(k);
+              this.mutatingGamePromises.set(k, lockPromise);
+              acquiredMutatingKeys.add(k);
+              deferredResolvers.push(resolveLock);
+            }
+
+            try {
+              const [latestGameRecord, globalCleanOnExitMode, installedEnvelope] =
+                await Promise.all([
+                  this.gamePort.getGameRecord(context.gameKey),
+                  this.getGlobalCleanOnExitMode(),
+                  this.installedStore.load(),
+                ]);
+              const installedById = new Map(
+                installedEnvelope.addons.map((rec) => [rec.id, rec])
+              );
+              const latestConfigs = Array.isArray(latestGameRecord?.addons)
+                ? latestGameRecord.addons
+                : [];
+              const configById = new Map(
+                latestConfigs
+                  .filter((e) => e && typeof e.addonId === 'string')
+                  .map((e) => [e.addonId, e])
+              );
+
+              await this.lifecycleEngine.reconcileOnExit(gameDir, {
+                shouldCleanAddon: (addonId) => {
+                  const cfg = configById.get(addonId);
+                  const installed = installedById.get(addonId);
+                  if (!cfg || cfg.enabled !== true || !installed || !installed.manifest) {
+                    return true;
+                  }
+                  return resolveEffectiveCleanOnExit(
+                    cfg.cleanOnExit,
+                    globalCleanOnExitMode,
+                    installed.manifest.cleanOnExitDefault
+                  );
+                },
+              });
+            } catch (cleanupErr) {
+              teardownError ??= cleanupErr;
+              safeLog(
+                this.logger,
+                'warn',
+                '[ADDONS][SESSION_TERMINATED] Session cleanup failed',
+                () => ({
+                  gameKey: context.gameKey,
+                  gameDir,
+                  error: cleanupErr,
+                })
+              );
+            }
+          }
+        }
+      } finally {
+        for (const k of acquiredMutatingKeys) {
+          this.mutatingGameKeys.delete(k);
+          this.mutatingGamePromises.delete(k);
+        }
+        for (const resolveLock of deferredResolvers) {
+          resolveLock();
+        }
       }
     }
 
@@ -549,7 +861,12 @@ export class AddonSessionCoordinator {
     this.signal?.throwIfAborted();
 
     const record = installedEnvelope.addons.find((entry) => entry.id === params.addonId);
-    if (!record || !record.manifest || record.manifest.strategy !== 'task') {
+    if (
+      !record ||
+      !record.manifest ||
+      !resolveAddonCapabilities(record.manifest).hasActions ||
+      !record.manifest.actions?.length
+    ) {
       throw new AddonError(
         'TASK_ACTION_NOT_FOUND',
         `Task add-on "${params.addonId}" is not installed`,
@@ -647,17 +964,54 @@ export class AddonSessionCoordinator {
       }
     }
 
+    const folderEntries = this.gamePort.listAllGameFolderEntries
+      ? await this.gamePort.listAllGameFolderEntries()
+      : [];
+    this.signal?.throwIfAborted();
+    const { aliasKeys, activeCheckKeys } = resolveAliasedGameKeysForFolder(
+      folderEntries,
+      gameDir,
+      params.gameKey,
+      this.targetPlatform
+    );
+
+    let didRevertSwap = false;
+    if (record.manifest.directorySwap) {
+      await this.withSortedMutationLocks(aliasKeys, async () => {
+        const parsedState = await this.lifecycleEngine.readGameAddonState(gameDir);
+        const activeSwap =
+          parsedState.kind === 'v2'
+            ? parsedState.state.addons[params.addonId]?.activeSwap
+            : undefined;
+        if (activeSwap) {
+          didRevertSwap = true;
+          await this.lifecycleEngine.revertAddonDeployment(gameDir, params.addonId);
+        }
+      });
+      this.signal?.throwIfAborted();
+    }
+
     // Synchronous re-check immediately before synchronous taskRunner.enqueue() with zero awaits between them
     const mutatesGameFiles = action.mutatesGameFiles !== false;
-    if (
-      mutatesGameFiles &&
-      (this.gamePort.isGameActive(params.gameKey) || this.launchingGameKeys.has(params.gameKey))
-    ) {
-      throw new AddonError(
-        'TASK_GAME_ACTIVE_CONFLICT',
-        `Cannot run file-mutating task "${action.label}" while game "${params.gameKey}" is active or launching`,
-        { gameKey: params.gameKey, addonId: params.addonId, actionId: params.actionId }
-      );
+    if (mutatesGameFiles || didRevertSwap) {
+      for (const k of activeCheckKeys) {
+        if (this.gamePort.isGameActive(k)) {
+          throw new AddonError(
+            'TASK_GAME_ACTIVE_CONFLICT',
+            `Cannot run task "${action.label}" while game "${k}" is active`,
+            { gameKey: params.gameKey, conflictKey: k, addonId: params.addonId, actionId: params.actionId }
+          );
+        }
+      }
+      for (const k of aliasKeys) {
+        if (this.launchingGameKeys.has(k) || this.mutatingGameKeys.has(k)) {
+          throw new AddonError(
+            'TASK_GAME_ACTIVE_CONFLICT',
+            `Cannot run task "${action.label}" while game "${k}" is launching or mutating`,
+            { gameKey: params.gameKey, conflictKey: k, addonId: params.addonId, actionId: params.actionId }
+          );
+        }
+      }
     }
 
     const taskBaseEnv: NodeJS.ProcessEnv = { ...this.getBaseEnv() };

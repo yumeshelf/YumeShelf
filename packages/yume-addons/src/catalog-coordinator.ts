@@ -118,6 +118,7 @@ export interface AddonCatalogCoordinatorOptions {
   readonly gameLibrary: IAddonGameLibraryPort;
   readonly credentials: IAddonCredentialClearPort;
   readonly taskControl: IAddonTaskControlPort;
+  readonly onBeforeUninstall?: (addonId: string) => Promise<void>;
 }
 
 function getErrCode(err: unknown): string | undefined {
@@ -148,6 +149,7 @@ export class AddonCatalogCoordinator {
   private readonly gameLibrary: IAddonGameLibraryPort;
   private readonly credentials: IAddonCredentialClearPort;
   private readonly taskControl: IAddonTaskControlPort;
+  private readonly onBeforeUninstall?: (addonId: string) => Promise<void>;
 
   private readonly addonQueues = new Map<string, Promise<void>>();
   private readonly installProgressListeners = new Set<(event: AddonInstallProgressEvent) => void>();
@@ -175,6 +177,7 @@ export class AddonCatalogCoordinator {
     this.gameLibrary = options.gameLibrary;
     this.credentials = options.credentials;
     this.taskControl = options.taskControl;
+    this.onBeforeUninstall = options.onBeforeUninstall;
 
     const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
     this.addonDataDir = options.addonDataDir
@@ -573,6 +576,9 @@ export class AddonCatalogCoordinator {
         );
       }
       await this.taskControl.cancelByAddon(addonId);
+      if (this.onBeforeUninstall) {
+        await this.onBeforeUninstall(addonId);
+      }
       await this.installer.uninstall(
         addonId,
         removeData ? { removeData: true, addonDataDir: this.addonDataDir } : undefined
