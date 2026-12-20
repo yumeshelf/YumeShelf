@@ -53,6 +53,7 @@ export interface AddonLifecycleEngineOptions {
   readonly nowFn?: () => number;
   readonly maxScanDepth?: number;
   readonly maxScanEntries?: number;
+  readonly legacySymlinkTargetPrefixes?: readonly string[];
 }
 
 export interface AddonDesiredInput {
@@ -263,6 +264,7 @@ export class AddonLifecycleEngine {
   private readonly nowFn: () => number;
   private readonly maxScanDepth: number;
   private readonly maxScanEntries: number;
+  private readonly legacySymlinkTargetPrefixes: readonly string[];
 
   constructor(fs?: IAddonFileSystem, options?: AddonLifecycleEngineOptions) {
     this.fs = fs ?? new NodeAddonFileSystem();
@@ -271,6 +273,7 @@ export class AddonLifecycleEngine {
     this.nowFn = options?.nowFn ?? Date.now;
     this.maxScanDepth = options?.maxScanDepth ?? DEFAULT_MAX_SCAN_DEPTH;
     this.maxScanEntries = options?.maxScanEntries ?? DEFAULT_MAX_SCAN_ENTRIES;
+    this.legacySymlinkTargetPrefixes = options?.legacySymlinkTargetPrefixes ?? [];
   }
 
   private collectEntryCollisionPaths(
@@ -591,7 +594,10 @@ export class AddonLifecycleEngine {
               gameDirBasename
             );
             const targetPath = resolveCrossPlatformPath(gameDirReal, nfc);
-            await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget');
+            await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget', {
+              legacySymlinkTargetPrefixes: this.legacySymlinkTargetPrefixes,
+              logger: this.logger,
+            });
             ops.push({
               kind: 'copy',
               addonId: manifest.id,
@@ -638,7 +644,10 @@ export class AddonLifecycleEngine {
             }
             seenShimTargets.set(targetKey, manifest.id);
             const targetPath = resolveCrossPlatformPath(gameDirReal, targetNfc);
-            await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget');
+            await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget', {
+              legacySymlinkTargetPrefixes: this.legacySymlinkTargetPrefixes,
+              logger: this.logger,
+            });
             ops.push({
               kind: 'write',
               addonId: manifest.id,

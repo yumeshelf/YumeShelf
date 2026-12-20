@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import { AddonError, isAddonError } from './errors.js';
 import type { IAddonFileSystem } from './fs-adapter.js';
 import {
+  dirnameCrossPlatform,
   isStrictlyContained,
   isWindowsStylePath,
   resolveCrossPlatformPath,
@@ -130,11 +131,71 @@ export function hasNormalizedPathOverlap(keyA: string, keyB: string): boolean {
  * Rejects any symlink/junction (including in-root ancestor symlinks and dangling symlinks)
  * and asserts `isStrictlyContained(rootReal, currReal)` on every existing segment.
  */
+export interface TargetContainmentOptions {
+  /**
+   * Optional legacy cache directories (e.g. `<userData>/translators`). When a symlink or
+   * NTFS junction at or above `targetPath` resolves strictly inside one of these prefixes,
+   * only the link itself is removed (never recursing into the target) before retrying deploy.
+   * Any link pointing elsewhere still fails closed with `PATH_CONTAINMENT_VIOLATION`.
+   */
+  readonly legacySymlinkTargetPrefixes?: readonly string[];
+  readonly logger?: AddonLogger;
+}
+
+function normalizeLinkComparisonPath(rawPath: string): string {
+  let normalized = toPosixPath(rawPath).replace(/^\/\/\?\//, '');
+  // On Windows paths, normalize drive prefix and compare case-insensitively.
+  if (isWindowsStylePath(normalized)) {
+    normalized = normalized.toLowerCase();
+  }
+  if (normalized.length > 1 && normalized.endsWith('/') && !/^[a-zA-Z]:\/$/.test(normalized)) {
+    normalized = normalized.replace(/\/+$/, '');
+  }
+  return normalized.normalize('NFC');
+}
+
+function isLegacyTranslatorLinkTarget(
+  linkParentDir: string,
+  rawLinkTarget: string,
+  prefixes: readonly string[]
+): boolean {
+  if (!rawLinkTarget || rawLinkTarget.trim().length === 0) {
+    return false;
+  }
+  const strippedTarget = rawLinkTarget.replace(/^\\\\\?\\/, '').replace(/^\/\/\?\//, '');
+  const resolvedTarget = resolveCrossPlatformPath(linkParentDir, strippedTarget);
+  const normTarget = normalizeLinkComparisonPath(resolvedTarget);
+  for (const prefix of prefixes) {
+    if (typeof prefix !== 'string' || prefix.trim().length === 0) {
+      continue;
+    }
+    const normPrefix = normalizeLinkComparisonPath(prefix);
+    if (normTarget === normPrefix || isStrictlyContained(normPrefix, normTarget)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function unlinkSymlinkOrJunction(fs: IAddonFileSystem, linkPath: string): Promise<void> {
+  try {
+    await fs.unlink(linkPath);
+  } catch (err) {
+    const code = getErrCode(err);
+    if (code === 'EISDIR' || code === 'EPERM' || code === 'EACCES' || code === 'EINVAL') {
+      await fs.rmdir(linkPath);
+      return;
+    }
+    throw err;
+  }
+}
+
 export async function assertTargetContainment(
   fs: IAddonFileSystem,
   rootReal: string,
   targetPath: string,
-  operation: string
+  operation: string,
+  options?: TargetContainmentOptions
 ): Promise<void> {
   const normRoot = toPosixPath(rootReal);
   const normTarget = resolveCrossPlatformPath(normRoot, targetPath);
@@ -158,6 +219,27 @@ export async function assertTargetContainment(
     try {
       const stat = await fs.lstat(curr);
       if (stat.isSymbolicLink()) {
+        const legacyPrefixes = options?.legacySymlinkTargetPrefixes;
+        if (legacyPrefixes && legacyPrefixes.length > 0 && typeof fs.readlink === 'function') {
+          let rawLinkTarget: string | undefined;
+          try {
+            rawLinkTarget = await fs.readlink(curr);
+          } catch {
+            rawLinkTarget = undefined;
+          }
+          if (
+            rawLinkTarget !== undefined &&
+            isLegacyTranslatorLinkTarget(dirnameCrossPlatform(curr), rawLinkTarget, legacyPrefixes)
+          ) {
+            await unlinkSymlinkOrJunction(fs, curr);
+            safeLog(options?.logger ?? NOOP_LOGGER, 'info', 'Removed legacy translator symlink/junction', () => ({
+              operation,
+              gameDirBasename,
+              segment: part,
+            }));
+            break;
+          }
+        }
         throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Symlink target/ancestor forbidden: "${part}"`, {
           operation,
           gameDirBasename,

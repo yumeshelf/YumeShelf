@@ -916,4 +916,108 @@ describe('Epic 37 persistent desired-state AddonLifecycleEngine & game-state-sto
       (err: unknown) => err instanceof ShimFileCollisionError
     );
   });
+
+  it('auto-unlinks only legacy translator junctions/symlinks matching configured prefixes and still rejects other symlinks', async () => {
+    const legacyRoot = 'C:/Users/Alice/AppData/Roaming/YumeShelf/translators';
+    const gameDir = 'D:/Games/LegacyUnity';
+    const addonDir = 'C:/Users/Alice/AppData/Roaming/YumeShelf/addons/xunity';
+
+    const makeFs = (linkTarget: string | Error) => {
+      const removedLinks: string[] = [];
+      let rmCalled = false;
+      const base = new InMemoryAddonFileSystem();
+      const customFs: typeof base & { readlink: (p: string) => Promise<string> } = Object.assign(
+        Object.create(base),
+        {
+          lstat: async (p: string) => {
+            const norm = p.replace(/\\/g, '/');
+            if (norm.toLowerCase() === `${gameDir}/bepinex`.toLowerCase()) {
+              return {
+                size: 0,
+                isDirectory: () => false,
+                isFile: () => false,
+                isSymbolicLink: () => !removedLinks.some((r) => r.toLowerCase() === norm.toLowerCase()),
+              };
+            }
+            return base.lstat(p);
+          },
+          readlink: async () => {
+            if (linkTarget instanceof Error) throw linkTarget;
+            return linkTarget;
+          },
+          unlink: async (p: string) => {
+            const norm = p.replace(/\\/g, '/');
+            if (norm.toLowerCase() === `${gameDir}/bepinex`.toLowerCase()) {
+              const err = new Error('EPERM: operation not permitted, unlink') as NodeJS.ErrnoException;
+              err.code = 'EPERM';
+              throw err;
+            }
+            return base.unlink(p);
+          },
+          rmdir: async (p: string) => {
+            const norm = p.replace(/\\/g, '/');
+            if (norm.toLowerCase() === `${gameDir}/bepinex`.toLowerCase()) {
+              removedLinks.push(norm);
+              return;
+            }
+            return base.rmdir(p);
+          },
+          rm: async (p: string, opts?: { recursive?: boolean; force?: boolean }) => {
+            rmCalled = true;
+            return base.rm(p, opts);
+          },
+        }
+      );
+      return { fs: customFs, base, removedLinks, wasRmCalled: () => rmCalled };
+    };
+
+    const manifest = makeShimManifest('xunity', ['BepInEx/plugins/test.dll']);
+
+    // 1. Matching legacy Windows junction (with \\?\ prefix and different casing) -> unlinked via rmdir (no rm)
+    const legacyCase = makeFs('\\\\?\\c:\\users\\alice\\appdata\\roaming\\yumeshelf\\translators\\xunity-mono-x64\\BepInEx');
+    await legacyCase.base.mkdir(gameDir, { recursive: true });
+    await legacyCase.base.mkdir(`${addonDir}/BepInEx/plugins`, { recursive: true });
+    await legacyCase.base.writeFile(`${addonDir}/BepInEx/plugins/test.dll`, 'dll');
+
+    const legacyEngine = new AddonLifecycleEngine(legacyCase.fs, {
+      targetPlatform: 'win32',
+      legacySymlinkTargetPrefixes: [legacyRoot],
+    });
+    const plan = await legacyEngine.prepareLaunch(gameDir, [{ manifest, installDir: addonDir }]);
+    assert.equal(legacyCase.removedLinks.length, 1);
+    assert.equal(legacyCase.wasRmCalled(), false);
+    assert.equal(plan.deployedFiles.length, 1);
+
+    // 2. Symlink pointing outside legacy prefix -> still throws PATH_CONTAINMENT_VIOLATION and is not removed
+    const foreignCase = makeFs('C:\\Windows\\System32\\BepInEx');
+    await foreignCase.base.mkdir(gameDir, { recursive: true });
+    await foreignCase.base.mkdir(`${addonDir}/BepInEx/plugins`, { recursive: true });
+    await foreignCase.base.writeFile(`${addonDir}/BepInEx/plugins/test.dll`, 'dll');
+
+    const foreignEngine = new AddonLifecycleEngine(foreignCase.fs, {
+      targetPlatform: 'win32',
+      legacySymlinkTargetPrefixes: [legacyRoot],
+    });
+    await assert.rejects(
+      () => foreignEngine.prepareLaunch(gameDir, [{ manifest, installDir: addonDir }]),
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+    assert.equal(foreignCase.removedLinks.length, 0);
+
+    // 3. readlink failure -> fails closed with PATH_CONTAINMENT_VIOLATION and is not removed
+    const unreadableCase = makeFs(new Error('EACCES: readlink failed'));
+    await unreadableCase.base.mkdir(gameDir, { recursive: true });
+    await unreadableCase.base.mkdir(`${addonDir}/BepInEx/plugins`, { recursive: true });
+    await unreadableCase.base.writeFile(`${addonDir}/BepInEx/plugins/test.dll`, 'dll');
+
+    const unreadableEngine = new AddonLifecycleEngine(unreadableCase.fs, {
+      targetPlatform: 'win32',
+      legacySymlinkTargetPrefixes: [legacyRoot],
+    });
+    await assert.rejects(
+      () => unreadableEngine.prepareLaunch(gameDir, [{ manifest, installDir: addonDir }]),
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+    assert.equal(unreadableCase.removedLinks.length, 0);
+  });
 });

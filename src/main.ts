@@ -208,6 +208,12 @@ const addonCredentialVault = new AddonCredentialVault({
     safeStorage,
     credentialsFilePath: paths.addonCredentialsFile
 });
+const legacyTranslatorDirs = Array.from(
+    new Set([
+        path.join(path.dirname(paths.addonsDir), 'translators'),
+        path.join(app.getPath('appData'), 'YumeShelf', 'translators')
+    ])
+);
 const addonHostService = new AddonHostService({
     addonsDir: paths.addonsDir,
     addonDataDir: paths.addonDataDir,
@@ -215,7 +221,8 @@ const addonHostService = new AddonHostService({
     libraryState,
     playtimeSessionManager,
     credentialVault: addonCredentialVault,
-    nodeExecutablePath: process.execPath
+    nodeExecutablePath: process.execPath,
+    legacyTranslatorDirs
 });
 
 logBootDiagnostics(app);
