@@ -666,6 +666,11 @@
   color: #f59e0b;
 }
 
+.addons-badge.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* Addon Detail & Settings Views */
 .addons-detail-header {
   display: flex;
@@ -707,13 +712,17 @@
 
 .addons-detail-subtabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   border-bottom: 1px solid var(--border-color);
   padding-bottom: 8px;
 }
 
 .addons-detail-subtab {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 6px 12px;
   border-radius: 6px;
   border: 1px solid transparent;
@@ -722,6 +731,11 @@
   font-family: inherit;
   font-size: 13px;
   cursor: pointer;
+}
+
+.addons-detail-subtab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .addons-detail-subtab:hover {

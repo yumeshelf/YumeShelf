@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { AddonManifest, GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
+import type {
+  AddonCleanOnExitGlobalMode,
+  AddonManifest,
+  GameAddonConfig,
+  InstalledAddonRecord,
+} from '@yumeshelf/addons';
+import { resolveAddonCapabilities } from '@yumeshelf/addons/capabilities';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { AddonDocType, AddonInstallProgressEvent, ElectronAPI } from '../../../shared/types/ipc';
 import type { LocaleStrings } from '../../i18n/locale-strings';
@@ -8,12 +14,24 @@ import {
   isAppVersionTooOld,
   type AddonPendingAction,
 } from '../../hooks/useAddonsManager';
+import { useGameAddonItems } from '../../hooks/useGameAddonItems';
 import { MarkdownLite } from '../MarkdownLite';
+import { AddonActionsTab } from './AddonActionsTab';
 import { AddonCredentialsSection } from './AddonCredentialsSection';
+import { AddonItemsTab } from './AddonItemsTab';
 import { isValidHttpOrHttpsUrl } from './AddonRequestView';
-import { AddonSettingsForm, type AddonSettingsMap } from './AddonSettingsForm';
+import {
+  AddonSettingsForm,
+  type AddonSettingsSavePayload,
+} from './AddonSettingsForm';
 
-export type AddonDetailSubTab = 'details' | 'settings' | 'changelog' | 'license';
+export type AddonDetailSubTab =
+  | 'actions'
+  | 'details'
+  | 'settings'
+  | 'items'
+  | 'changelog'
+  | 'license';
 
 const DOC_SUBTAB_MAP: Partial<Record<AddonDetailSubTab, AddonDocType>> = {
   details: 'readme',
@@ -50,11 +68,14 @@ function getSafeHttpsUrl(raw?: string | null): string | null {
 export interface AddonDetailViewProps {
   readonly addonId: string;
   readonly gameKey?: string;
+  readonly gameName?: string;
   readonly isGameRunning?: boolean;
   readonly initialSubTab?: AddonDetailSubTab;
+  readonly showToast?: (message: string, durationMs?: number) => void;
   readonly catalogManifest?: AddonManifest;
   readonly installedRecord?: InstalledAddonRecord;
   readonly gameAddonConfig?: GameAddonConfig;
+  readonly globalCleanOnExitMode?: AddonCleanOnExitGlobalMode;
   readonly iconDataUrl?: string | null;
   readonly appVersion: string | null;
   readonly pendingAction?: AddonPendingAction;
@@ -70,8 +91,9 @@ export interface AddonDetailViewProps {
   readonly onSaveSettings: (
     gameKey: string,
     addonId: string,
-    settings: AddonSettingsMap
+    payload: AddonSettingsSavePayload
   ) => Promise<boolean>;
+  readonly onAddonsUpdated?: (gameKey: string, addons: GameAddonConfig[]) => void;
 }
 
 function formatTemplate(template: string, vars: Record<string, string>): string {
@@ -84,11 +106,14 @@ function formatTemplate(template: string, vars: Record<string, string>): string 
 export function AddonDetailView({
   addonId,
   gameKey,
+  gameName,
   isGameRunning = false,
   initialSubTab,
+  showToast,
   catalogManifest,
   installedRecord,
   gameAddonConfig,
+  globalCleanOnExitMode,
   iconDataUrl,
   appVersion,
   pendingAction,
@@ -102,14 +127,52 @@ export function AddonDetailView({
   onPickExternalExecutable,
   onClearExternalExecutable,
   onSaveSettings,
+  onAddonsUpdated,
 }: AddonDetailViewProps): React.ReactElement {
   const api: Partial<ElectronAPI> | undefined =
     electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
 
-  const [activeSubTab, setActiveSubTab] = useState<AddonDetailSubTab>(initialSubTab ?? 'details');
+  const manifest = installedRecord?.manifest ?? catalogManifest;
+  const capabilities = manifest
+    ? resolveAddonCapabilities(manifest)
+    : {
+        hasLaunchBehavior: false,
+        hasCompanion: false,
+        hasActions: false,
+        hasItems: false,
+        hasFileDeployment: false,
+      };
+
+  const {
+    state: itemsState,
+    deleteItem,
+    cleanDeployed,
+    retry: retryItems,
+    dismissMutationError,
+  } = useGameAddonItems({
+    gameKey,
+    addonId,
+    enabled: Boolean(gameKey && installedRecord),
+    electronAPI: api,
+    onAddonsUpdated,
+  });
+
+  const showActionsTab = Boolean(gameKey && capabilities.hasActions);
+  const showItemsTab = Boolean(
+    installedRecord &&
+      (capabilities.hasItems ||
+        (itemsState.status === 'ready' && itemsState.snapshot.hasPersistedDeployment))
+  );
+
+  const [activeSubTab, setActiveSubTab] = useState<AddonDetailSubTab>(
+    initialSubTab ?? (showActionsTab ? 'actions' : 'details')
+  );
   const [docReloadCount, setDocReloadCount] = useState(0);
   const [docState, setDocState] = useState<DocFetchState>({ status: 'idle' });
   const browseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const detailsTabRef = useRef<HTMLButtonElement | null>(null);
+  const prevShowItemsTabRef = useRef<boolean>(showItemsTab);
+  const prevShowActionsTabRef = useRef<boolean>(showActionsTab);
 
   useEffect(() => {
     if (initialSubTab) {
@@ -117,7 +180,40 @@ export function AddonDetailView({
     }
   }, [initialSubTab]);
 
-  const manifest = installedRecord?.manifest ?? catalogManifest;
+  useEffect(() => {
+    const itemsLost = prevShowItemsTabRef.current && !showItemsTab;
+    const actionsLost = prevShowActionsTabRef.current && !showActionsTab;
+
+    const shouldResetItems =
+      activeSubTab === 'items' &&
+      !showItemsTab &&
+      (!installedRecord || itemsState.status === 'ready' || prevShowItemsTabRef.current);
+    const shouldResetActions = activeSubTab === 'actions' && !showActionsTab;
+
+    if (shouldResetItems || shouldResetActions) {
+      setActiveSubTab('details');
+    }
+
+    if (
+      ((activeSubTab === 'items' && itemsLost) ||
+        (activeSubTab === 'actions' && actionsLost)) &&
+      (document.activeElement === document.body ||
+        document.activeElement === null ||
+        !document.activeElement.isConnected)
+    ) {
+      detailsTabRef.current?.focus();
+    }
+
+    prevShowItemsTabRef.current = showItemsTab;
+    prevShowActionsTabRef.current = showActionsTab;
+  }, [activeSubTab, showItemsTab, showActionsTab, installedRecord, itemsState.status]);
+
+  const effectiveSubTab: AddonDetailSubTab =
+    (activeSubTab === 'actions' && !showActionsTab) ||
+    (activeSubTab === 'items' && !showItemsTab)
+      ? 'details'
+      : activeSubTab;
+
   const displayName = manifest?.name || addonId;
   const displayVersion = installedRecord?.version || catalogManifest?.version || '';
   const author = manifest?.author || '';
@@ -157,7 +253,7 @@ export function AddonDetailView({
       : null;
 
   useEffect(() => {
-    const docType = DOC_SUBTAB_MAP[activeSubTab];
+    const docType = DOC_SUBTAB_MAP[effectiveSubTab];
     if (!docType) {
       return;
     }
@@ -195,7 +291,7 @@ export function AddonDetailView({
     return () => {
       cancelled = true;
     };
-  }, [addonId, activeSubTab, docReloadCount, api]);
+  }, [addonId, effectiveSubTab, docReloadCount, api]);
 
   const handleOpenExternalUrl = (url: string) => {
     if (!isValidHttpOrHttpsUrl(url)) return;
@@ -466,11 +562,24 @@ export function AddonDetailView({
       )}
 
       <div className="addons-detail-subtabs" role="tablist">
+        {showActionsTab && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveSubTab === 'actions'}
+            className={`addons-detail-subtab ${effectiveSubTab === 'actions' ? 'is-active' : ''}`}
+            data-testid="addon-detail-tab-actions"
+            onClick={() => setActiveSubTab('actions')}
+          >
+            {strings.addons_detail_tab_actions}
+          </button>
+        )}
         <button
+          ref={detailsTabRef}
           type="button"
           role="tab"
-          aria-selected={activeSubTab === 'details'}
-          className={`addons-detail-subtab ${activeSubTab === 'details' ? 'is-active' : ''}`}
+          aria-selected={effectiveSubTab === 'details'}
+          className={`addons-detail-subtab ${effectiveSubTab === 'details' ? 'is-active' : ''}`}
           onClick={() => setActiveSubTab('details')}
         >
           {strings.addons_detail_tab_details}
@@ -478,17 +587,29 @@ export function AddonDetailView({
         <button
           type="button"
           role="tab"
-          aria-selected={activeSubTab === 'settings'}
-          className={`addons-detail-subtab ${activeSubTab === 'settings' ? 'is-active' : ''}`}
+          aria-selected={effectiveSubTab === 'settings'}
+          className={`addons-detail-subtab ${effectiveSubTab === 'settings' ? 'is-active' : ''}`}
           onClick={() => setActiveSubTab('settings')}
         >
           {strings.addons_detail_tab_settings}
         </button>
+        {showItemsTab && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveSubTab === 'items'}
+            className={`addons-detail-subtab ${effectiveSubTab === 'items' ? 'is-active' : ''}`}
+            data-testid="addon-detail-tab-items"
+            onClick={() => setActiveSubTab('items')}
+          >
+            {strings.addons_detail_tab_items}
+          </button>
+        )}
         <button
           type="button"
           role="tab"
-          aria-selected={activeSubTab === 'changelog'}
-          className={`addons-detail-subtab ${activeSubTab === 'changelog' ? 'is-active' : ''}`}
+          aria-selected={effectiveSubTab === 'changelog'}
+          className={`addons-detail-subtab ${effectiveSubTab === 'changelog' ? 'is-active' : ''}`}
           onClick={() => setActiveSubTab('changelog')}
         >
           {strings.addons_detail_tab_changelog}
@@ -496,16 +617,31 @@ export function AddonDetailView({
         <button
           type="button"
           role="tab"
-          aria-selected={activeSubTab === 'license'}
-          className={`addons-detail-subtab ${activeSubTab === 'license' ? 'is-active' : ''}`}
+          aria-selected={effectiveSubTab === 'license'}
+          className={`addons-detail-subtab ${effectiveSubTab === 'license' ? 'is-active' : ''}`}
           onClick={() => setActiveSubTab('license')}
         >
           {strings.addons_detail_tab_license}
         </button>
       </div>
 
-      {DOC_SUBTAB_MAP[activeSubTab] && (
-        <div data-testid={`addon-doc-${activeSubTab}`}>
+      {effectiveSubTab === 'actions' && showActionsTab && gameKey && manifest && (
+        <AddonActionsTab
+          gameKey={gameKey}
+          gameName={gameName}
+          addonId={addonId}
+          addonName={displayName}
+          manifest={manifest}
+          isGameRunning={isGameRunning}
+          electronAPI={api}
+          showToast={showToast}
+          strings={strings}
+          onOpenSettings={() => setActiveSubTab('settings')}
+        />
+      )}
+
+      {DOC_SUBTAB_MAP[effectiveSubTab] && (
+        <div data-testid={`addon-doc-${effectiveSubTab}`}>
           {docState.status === 'loading' && (
             <div className="addons-empty-state" role="status">
               {strings.addons_detail_doc_loading}
@@ -533,7 +669,7 @@ export function AddonDetailView({
                 className="addons-detail-markdown"
                 onOpenExternalUrl={handleOpenExternalUrl}
               />
-            ) : activeSubTab === 'details' && manifest?.description ? (
+            ) : effectiveSubTab === 'details' && manifest?.description ? (
               <MarkdownLite
                 markdown={manifest.description}
                 className="addons-detail-markdown"
@@ -541,9 +677,9 @@ export function AddonDetailView({
               />
             ) : (
               <div className="addons-empty-state">
-                {activeSubTab === 'details'
+                {effectiveSubTab === 'details'
                   ? strings.addons_detail_doc_empty
-                  : activeSubTab === 'changelog'
+                  : effectiveSubTab === 'changelog'
                     ? strings.addons_detail_changelog_empty
                     : strings.addons_detail_license_empty}
               </div>
@@ -552,7 +688,25 @@ export function AddonDetailView({
         </div>
       )}
 
-      {activeSubTab === 'settings' && (
+      {effectiveSubTab === 'items' && showItemsTab && (
+        !gameKey ? (
+          <div className="addons-empty-state" data-testid="addon-items-no-game-context">
+            {strings.addons_items_no_game_context}
+          </div>
+        ) : (
+          <AddonItemsTab
+            state={itemsState}
+            isGameRunning={isGameRunning}
+            strings={strings}
+            onDeleteItem={deleteItem}
+            onCleanDeployed={cleanDeployed}
+            onRetry={retryItems}
+            onDismissMutationError={dismissMutationError}
+          />
+        )
+      )}
+
+      {effectiveSubTab === 'settings' && (
         <div className="addons-settings-container" data-testid="addon-settings-tab-content">
           {manifest?.credentialsSchema && manifest.credentialsSchema.length > 0 && (
             <AddonCredentialsSection
@@ -568,11 +722,17 @@ export function AddonDetailView({
             gameKey={gameKey}
             isGameRunning={isGameRunning}
             configSchema={manifest?.configSchema}
+            itemsSchema={manifest?.itemsSchema}
+            itemsSnapshot={itemsState.status === 'ready' ? itemsState.snapshot : undefined}
             initialSettings={gameAddonConfig?.settings}
+            showCleanOnExitControl={capabilities.hasFileDeployment}
+            manifestCleanOnExitDefault={manifest?.cleanOnExitDefault}
+            globalCleanOnExitMode={globalCleanOnExitMode}
+            initialCleanOnExit={gameAddonConfig?.cleanOnExit}
             strings={strings}
-            onSaveSettings={async (nextSettings) => {
+            onSaveSettings={async (payload) => {
               if (!gameKey) return false;
-              return onSaveSettings(gameKey, addonId, nextSettings);
+              return onSaveSettings(gameKey, addonId, payload);
             }}
           />
         </div>
