@@ -33,6 +33,7 @@ export function normalizeGameAddons(raw: unknown): GameAddonConfig[] | undefined
         }
         seenAddonIds.add(entry.addonId);
 
+        const cleanOnExit = typeof entry.cleanOnExit === 'boolean' ? entry.cleanOnExit : undefined;
         if (isPlainObject(entry.settings)) {
             const cleanSettings: Record<string, string | number | boolean> = {};
             for (const [k, v] of Object.entries(entry.settings)) {
@@ -50,12 +51,14 @@ export function normalizeGameAddons(raw: unknown): GameAddonConfig[] | undefined
             normalized.push({
                 addonId: entry.addonId,
                 enabled: entry.enabled,
-                settings: cleanSettings
+                settings: cleanSettings,
+                ...(cleanOnExit !== undefined ? { cleanOnExit } : {})
             });
         } else {
             normalized.push({
                 addonId: entry.addonId,
-                enabled: entry.enabled
+                enabled: entry.enabled,
+                ...(cleanOnExit !== undefined ? { cleanOnExit } : {})
             });
         }
     }

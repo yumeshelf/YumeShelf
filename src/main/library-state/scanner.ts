@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import type { SaveEditorTranslationConfig, TranslationProviderId } from '@yumeshelf/translator/types';
+import type { AddonCleanOnExitGlobalMode } from '@yumeshelf/addons';
 import { TitleCleaningPipeline } from './title-pipeline';
 import {
     AppBundleInspector,
@@ -84,6 +85,7 @@ export interface LibraryConfig {
     preferredLocale?: string;
     folderAliases?: Record<string, string>;
     saveEditorTranslation?: SaveEditorTranslationConfig;
+    addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
 }
 
 export function clampLibraryMaxDepth(value: any): number {
@@ -240,7 +242,11 @@ export function normalizeLibraryConfigShape(config: any, targetPlatform?: Platfo
         displayProductCodes: typeof base.displayProductCodes === 'boolean' ? base.displayProductCodes : false,
         autoAllowLargeSaves: typeof base.autoAllowLargeSaves === 'boolean' ? base.autoAllowLargeSaves : false,
         preferredLocale: rawLocale ? rawLocale : undefined,
-        saveEditorTranslation: normalizeSaveEditorTranslationConfig(base.saveEditorTranslation)
+        saveEditorTranslation: normalizeSaveEditorTranslationConfig(base.saveEditorTranslation),
+        addonCleanOnExitMode:
+            base.addonCleanOnExitMode === 'always' || base.addonCleanOnExitMode === 'never'
+                ? base.addonCleanOnExitMode
+                : 'default'
     };
 }
 

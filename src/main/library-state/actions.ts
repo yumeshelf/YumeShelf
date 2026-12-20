@@ -226,10 +226,13 @@ function validateAndCloneAddonConfig(config: unknown): GameAddonConfig {
         throw new Error(`Invalid enabled flag for addonId "${config.addonId}": expected boolean`);
     }
 
+    const cleanOnExit = typeof config.cleanOnExit === 'boolean' ? config.cleanOnExit : undefined;
+
     if (config.settings === undefined) {
         return {
             addonId: config.addonId,
-            enabled: config.enabled
+            enabled: config.enabled,
+            ...(cleanOnExit !== undefined ? { cleanOnExit } : {})
         };
     }
 
@@ -255,14 +258,25 @@ function validateAndCloneAddonConfig(config: unknown): GameAddonConfig {
     return {
         addonId: config.addonId,
         enabled: config.enabled,
-        settings: cleanSettings
+        settings: cleanSettings,
+        ...(cleanOnExit !== undefined ? { cleanOnExit } : {})
     };
 }
 
 function cloneAddonEntry(entry: GameAddonConfig): GameAddonConfig {
+    const cleanOnExit = typeof entry.cleanOnExit === 'boolean' ? entry.cleanOnExit : undefined;
     return entry.settings !== undefined
-        ? { addonId: entry.addonId, enabled: entry.enabled, settings: { ...entry.settings } }
-        : { addonId: entry.addonId, enabled: entry.enabled };
+        ? {
+            addonId: entry.addonId,
+            enabled: entry.enabled,
+            settings: { ...entry.settings },
+            ...(cleanOnExit !== undefined ? { cleanOnExit } : {})
+        }
+        : {
+            addonId: entry.addonId,
+            enabled: entry.enabled,
+            ...(cleanOnExit !== undefined ? { cleanOnExit } : {})
+        };
 }
 
 function cloneRawAddonsForRollback(raw: unknown): unknown {
