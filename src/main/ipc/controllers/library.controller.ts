@@ -99,6 +99,9 @@ export class LibraryIpcController {
 
         ipcMain.handle('rename-game', async (_event, { gameKey, newName }) => libraryState?.renameGame(gameKey, newName));
         ipcMain.handle('toggle-favorite', async (_event, gameKey, targetFavorite) => libraryState?.toggleFavorite(gameKey, targetFavorite));
+        ipcMain.handle('hide-game', async (_event, gameKey) => libraryState?.hideGame(gameKey));
+        ipcMain.handle('unhide-game', async (_event, gameKey) => libraryState?.unhideGame(gameKey));
+        ipcMain.handle('list-hidden-games', async () => libraryState?.listHiddenGames());
 
         ipcMain.on('reveal-game', async (_event, targetPath) => {
             const safePath = await resolveValidatedLibraryPath(libraryState, targetPath);

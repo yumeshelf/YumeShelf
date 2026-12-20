@@ -6,6 +6,7 @@ import {
     dedupeCandidates,
     isPlainObject,
     isSafeRecordKey,
+    isAutoHiddenExecutable,
     adaptFileSystem,
     LibraryConfig
 } from './scanner';
@@ -23,7 +24,7 @@ import {
 } from '../../shared/path-sanitizer';
 import { resolveGameTitle } from './title-resolver';
 import { YumeEngine } from '@yumeshelf/engine';
-import type { ArchivedGameReason, ArchivedGameRecord } from './migrations';
+import type { ArchivedGameReason, ArchivedGameRecord, HiddenGameRecord } from './migrations';
 
 import {
     mapStoredGamesByFolderPath,
@@ -344,11 +345,22 @@ export async function loadGamesForConfig(
             ? latestDb.games
             : {};
         const latestArchivedGames = isPlainObject(latestDb.archivedGames) ? latestDb.archivedGames : {};
+        const latestHiddenGames = isPlainObject(latestDb.hiddenGames) ? latestDb.hiddenGames : {};
+        const unhiddenSet = new Set<string>(
+            Array.isArray(latestDb.unhiddenGameKeys)
+                ? latestDb.unhiddenGameKeys.filter((k: unknown): k is string => typeof k === 'string' && isSafeRecordKey(k))
+                : []
+        );
         const nextGames: Record<string, any> = {};
         const nextArchivedGames: Record<string, ArchivedGameRecord> = {};
         for (const [archiveKey, archiveRecord] of Object.entries(latestArchivedGames)) {
             if (!isSafeRecordKey(archiveKey) || !isPlainObject(archiveRecord)) continue;
             nextArchivedGames[archiveKey] = archiveRecord as unknown as ArchivedGameRecord;
+        }
+        const nextHiddenGames: Record<string, HiddenGameRecord> = {};
+        for (const [hiddenKey, hiddenRecord] of Object.entries(latestHiddenGames)) {
+            if (!isSafeRecordKey(hiddenKey) || !isPlainObject(hiddenRecord)) continue;
+            nextHiddenGames[hiddenKey] = hiddenRecord as unknown as HiddenGameRecord;
         }
 
         const consumedSourceKeys = new Set<string>();
@@ -400,6 +412,27 @@ export async function loadGamesForConfig(
 
             scannedRecord.gameKey = gameKey;
             scannedRecord.relativePath = gameKey;
+
+            if (Object.prototype.hasOwnProperty.call(nextHiddenGames, gameKey)) {
+                const existingHidden = nextHiddenGames[gameKey];
+                nextHiddenGames[gameKey] = {
+                    ...scannedRecord,
+                    hiddenAt: existingHidden.hiddenAt,
+                    hiddenReason: existingHidden.hiddenReason,
+                    hiddenFromKey: existingHidden.hiddenFromKey || gameKey
+                };
+                continue;
+            }
+
+            if (isAutoHiddenExecutable(scannedRecord.exePath) && !unhiddenSet.has(gameKey)) {
+                nextHiddenGames[gameKey] = {
+                    ...scannedRecord,
+                    hiddenAt: Date.now(),
+                    hiddenReason: 'auto',
+                    hiddenFromKey: gameKey
+                };
+                continue;
+            }
 
             const latest = (Object.prototype.hasOwnProperty.call(latestStoredGames, gameKey) ? latestStoredGames[gameKey] : undefined)
                 ?? (sourceGameKey && Object.prototype.hasOwnProperty.call(latestStoredGames, sourceGameKey) ? latestStoredGames[sourceGameKey] : undefined)
@@ -698,6 +731,7 @@ export async function loadGamesForConfig(
         const gamesSnapshot = latestDb.games;
         const configSnapshot = latestDb.config;
         const archivedGamesSnapshot = latestDb.archivedGames;
+        const hiddenGamesSnapshot = latestDb.hiddenGames;
 
         const mergedConfig = normalizeLibraryConfigShape(latestDb.config || normalizedConfig, resolvedPlatform);
         mergedConfig.libraryPaths = authoritativeRoots;
@@ -711,6 +745,7 @@ export async function loadGamesForConfig(
         };
         latestDb.games = nextGames;
         latestDb.archivedGames = nextArchivedGames;
+        latestDb.hiddenGames = nextHiddenGames;
 
         try {
             await (context.persistDbDirectly || saveDB)(latestDb);
@@ -718,6 +753,7 @@ export async function loadGamesForConfig(
             latestDb.games = gamesSnapshot;
             latestDb.config = configSnapshot;
             latestDb.archivedGames = archivedGamesSnapshot;
+            latestDb.hiddenGames = hiddenGamesSnapshot;
             console.error('[LOADER][PERSIST_FAIL] Failed to persist database in loader persistPhase:', {
                 dbFilePath: sanitizeUserPaths(context.dbFilePath),
                 errorChain: extractSanitizedCauseChain(err)

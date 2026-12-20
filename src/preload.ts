@@ -48,6 +48,9 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('save-editor:set-save-folder-override', params),
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) =>
         ipcRenderer.invoke('toggle-favorite', gameKey, targetFavorite),
+    hideGame: (gameKey: string) => ipcRenderer.invoke('hide-game', gameKey),
+    unhideGame: (gameKey: string) => ipcRenderer.invoke('unhide-game', gameKey),
+    listHiddenGames: () => ipcRenderer.invoke('list-hidden-games'),
     openFolder: () => ipcRenderer.send('open-folder'),
     getDefaultPath: () => ipcRenderer.invoke('get-default-path'),
     getIcon: (path: string) => ipcRenderer.invoke('get-icon', path),

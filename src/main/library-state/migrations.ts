@@ -64,6 +64,14 @@ export interface StoredGameRecord {
   [key: string]: any;
 }
 
+export type HiddenGameReason = 'manual' | 'auto';
+
+export interface HiddenGameRecord extends StoredGameRecord {
+  hiddenAt: number;
+  hiddenReason: HiddenGameReason;
+  hiddenFromKey: string;
+}
+
 export interface ArchivedGameRecord extends StoredGameRecord {
   archivedAt: number;
   archiveReason: ArchivedGameReason;
@@ -75,6 +83,8 @@ export interface LibraryDatabase {
   config: LibraryConfig;
   games: Record<string, StoredGameRecord>;
   archivedGames: Record<string, ArchivedGameRecord>;
+  hiddenGames?: Record<string, HiddenGameRecord>;
+  unhiddenGameKeys?: string[];
   committedSessionIds: string[];
   pendingMigratedAddons?: string[];
   titleResolutionConfig?: {

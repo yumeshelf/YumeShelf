@@ -802,6 +802,12 @@
     "settings_addons_clean_on_exit_always": "Always clean",
     "settings_addons_clean_on_exit_never": "Never clean",
     "settings_addons_clean_on_exit_updated": "Updated add-on clean-on-exit policy.",
-    "settings_addons_clean_on_exit_update_failed": "Failed to update add-on clean-on-exit policy."
+    "settings_addons_clean_on_exit_update_failed": "Failed to update add-on clean-on-exit policy.",
+    "hide_from_library": "Hide from Library",
+    "hidden_items_label": "Hidden Items",
+    "hidden_items_btn": "Hidden Items",
+    "hidden_items_empty": "No hidden items.",
+    "hidden_items_remove": "Show in Library",
+    "hidden_items_auto_badge": "Auto"
   }
 }

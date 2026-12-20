@@ -66,6 +66,23 @@ export function isBlacklistedExecutableName(name: string): boolean {
         stem.startsWith('vcredist') || stem.startsWith('prereq')
     );
 }
+
+/**
+ * Matches executables that should still appear in Hidden Items with reason 'auto'
+ * instead of being silently dropped from discovery.
+ */
+export function isAutoHiddenExecutable(exePath: string): boolean {
+    if (typeof exePath !== 'string' || !exePath.trim()) return false;
+    const normalized = exePath.replace(/\\/g, '/').toLowerCase();
+    const segments = normalized.split('/');
+    const fileName = segments[segments.length - 1] || '';
+    const ext = path.extname(fileName);
+    const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+    if (stem.startsWith('vc_redist')) {
+        return true;
+    }
+    return segments.slice(0, -1).some(segment => segment === 'bepinex');
+}
 export const WRAPPER_DIRECTORY_NAMES = new Set([
     'app', 'bin', 'binaries', 'data', 'game', 'release', 'runtime', 
     'win64', 'windows', 'x64', 'x86', 'linux', 'linux64', 'x86_64'

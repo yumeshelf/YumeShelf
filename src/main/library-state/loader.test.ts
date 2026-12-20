@@ -2,6 +2,8 @@
 // @ts-ignore
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { loadGamesForConfig } from './loader';
+import { isAutoHiddenExecutable } from './scanner';
+import { hideGame, unhideGame, listHiddenGames } from './actions';
 import { normalizeComparableText, buildContinuitySignature, buildArchiveRestoreMap } from './continuity';
 import * as titleResolver from './title-resolver';
 import { YumeEngine } from '@yumeshelf/engine';
@@ -1865,5 +1867,73 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
         // (b) Stage 5: MissingActiveGame soft-archived over prevArchive with stale addons must NOT resurrect prevArchive.addons
         expect(savedDb.archivedGames.MissingActiveGame).toBeDefined();
         expect('addons' in savedDb.archivedGames.MissingActiveGame).toBe(false);
+    });
+
+    it('auto-hides vc_redist and BepInEx executables into hiddenGames and respects unhiddenGameKeys', async () => {
+        expect(isAutoHiddenExecutable('D:/Games/UE/Engine/Extras/Redist/en-us/vc_redist.arm64.exe')).toBe(true);
+        expect(isAutoHiddenExecutable('D:/Games/SSTR/BepInEx/plugins/XUnity.AutoTranslator/Translators/FullNET/Common.ExtProtocol.Executor.exe')).toBe(true);
+        expect(isAutoHiddenExecutable('D:/Games/MyGame/Game.exe')).toBe(false);
+
+        const { fs, fsSync } = createVirtualFs({
+            'D:/Games': { isDir: true },
+            'D:/Games/NormalGame': { isDir: true },
+            'D:/Games/NormalGame/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/RedistDir': { isDir: true },
+            'D:/Games/RedistDir/vc_redist.arm64.exe': { isDir: false, content: 'exe' },
+            'D:/Games/ModdedGame': { isDir: true },
+            'D:/Games/ModdedGame/BepInEx': { isDir: true },
+            'D:/Games/ModdedGame/BepInEx/plugins': { isDir: true },
+            'D:/Games/ModdedGame/BepInEx/plugins/Common.ExtProtocol.Executor.exe': { isDir: false, content: 'exe' },
+        });
+
+        vi.spyOn(YumeEngine, 'inspectExecutable').mockResolvedValue({
+            tag: 'Others',
+            family: 'native',
+            variant: 'custom',
+            arch: 'x64',
+            runtime: 'native',
+            saveStrategy: 'custom',
+            detectedBy: 'mock',
+        });
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, fileCount: 1, mtimeMs: 1 });
+
+        const db: any = {
+            schemaVersion: 5,
+            config: { libraryPaths: ['D:/Games'] },
+            games: {},
+            archivedGames: {},
+            hiddenGames: {},
+        };
+
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => db),
+            saveDB: vi.fn(async () => {}),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) },
+        };
+
+        const games = await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+        expect(games.map((g) => g.gameKey)).toEqual(['NormalGame']);
+
+        const hidden = await listHiddenGames(context);
+        expect(hidden.map((h) => h.gameKey).sort()).toEqual(['ModdedGame/BepInEx/plugins', 'RedistDir']);
+        expect(hidden.every((h) => h.hiddenReason === 'auto')).toBe(true);
+
+        // Unhiding an auto-hidden item restores it and adds to unhiddenGameKeys
+        const unhideRes = await unhideGame(context, 'RedistDir');
+        expect(unhideRes.ok).toBe(true);
+        expect(db.unhiddenGameKeys).toContain('RedistDir');
+
+        // Rescan must keep RedistDir visible
+        const gamesAfterUnhide = await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+        expect(gamesAfterUnhide.map((g) => g.gameKey).sort()).toEqual(['NormalGame', 'RedistDir']);
+
+        // Manual hide overrides unhiddenGameKeys and records hiddenReason: 'manual'
+        const hideRes = await hideGame(context, 'RedistDir');
+        expect(hideRes.ok).toBe(true);
+        expect(db.hiddenGames.RedistDir.hiddenReason).toBe('manual');
+        expect(db.unhiddenGameKeys).not.toContain('RedistDir');
     });
 });

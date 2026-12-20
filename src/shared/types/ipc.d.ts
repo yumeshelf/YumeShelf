@@ -18,6 +18,15 @@ import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshe
 import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
 import type { GameEntry, LibraryConfig } from './game.js';
 
+export interface HiddenGameIpcItem {
+    gameKey: string;
+    name: string;
+    exePath: string;
+    folderPath: string;
+    hiddenAt: number;
+    hiddenReason: 'manual' | 'auto';
+}
+
 export interface SaveFolderInfo {
     path: string | null;
     engine: string | null;
@@ -238,6 +247,9 @@ export interface ElectronAPI {
     setSaveFolderOverride: (params: { gameKey: string; folderPath: string | null }) =>
         Promise<{ ok: boolean; saveFolderOverride?: string | null; error?: string }>;
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) => Promise<boolean>;
+    hideGame: (gameKey: string) => Promise<{ ok: boolean; hiddenCount?: number; error?: string }>;
+    unhideGame: (gameKey: string) => Promise<{ ok: boolean; gameKey?: string; error?: string }>;
+    listHiddenGames: () => Promise<HiddenGameIpcItem[]>;
     openFolder: () => void;
     getDefaultPath: () => Promise<string>;
     getIcon: (path: string) => Promise<IpcIconPayload | string | null>;

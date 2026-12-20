@@ -1489,3 +1489,145 @@ export async function addManualGame(
     return await addManualGameCore(context, selectedPath, { enclosingFolderPath: validatedEnclosing, targetPlatform });
 }
 
+export interface HiddenGameSummary {
+    gameKey: string;
+    name: string;
+    exePath: string;
+    folderPath: string;
+    hiddenAt: number;
+    hiddenReason: 'manual' | 'auto';
+}
+
+export async function hideGame(context: any, gameKey: string): Promise<{ ok: boolean; hiddenCount?: number; error?: string }> {
+    if (!isValidGameKey(gameKey)) {
+        return { ok: false, error: 'Invalid game key' };
+    }
+
+    assertNotDegraded(context, 'HIDE_GAME', gameKey);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
+    const db = await loadDB();
+    const games = readStoredGames(db);
+
+    let targetKey = gameKey;
+    if (!Object.prototype.hasOwnProperty.call(games, gameKey)) {
+        for (const [internalKey, record] of Object.entries(games)) {
+            if (DANGEROUS_KEYS.has(internalKey)) continue;
+            const logicalId = buildLogicalGameId({ ...record, gameKey: internalKey });
+            if (logicalId === gameKey) {
+                targetKey = internalKey;
+                break;
+            }
+        }
+    }
+
+    if (DANGEROUS_KEYS.has(targetKey) || !Object.prototype.hasOwnProperty.call(games, targetKey)) {
+        return { ok: false, error: 'Game not found' };
+    }
+
+    const prevHidden = isPlainObject(db.hiddenGames) ? { ...db.hiddenGames } : undefined;
+    const prevUnhidden = Array.isArray(db.unhiddenGameKeys) ? [...db.unhiddenGameKeys] : undefined;
+    const prevRecord = games[targetKey];
+
+    const nextHidden = isPlainObject(db.hiddenGames) ? { ...db.hiddenGames } : {};
+    nextHidden[targetKey] = {
+        ...prevRecord,
+        hiddenAt: Date.now(),
+        hiddenReason: 'manual',
+        hiddenFromKey: targetKey
+    };
+
+    db.hiddenGames = nextHidden;
+    delete games[targetKey];
+    if (Array.isArray(db.unhiddenGameKeys)) {
+        db.unhiddenGameKeys = db.unhiddenGameKeys.filter((k: unknown) => k !== targetKey && k !== gameKey);
+    }
+
+    try {
+        await (persistDbDirectly || saveDB)(db);
+    } catch (err) {
+        games[targetKey] = prevRecord;
+        if (prevHidden !== undefined) db.hiddenGames = prevHidden;
+        else delete db.hiddenGames;
+        if (prevUnhidden !== undefined) db.unhiddenGameKeys = prevUnhidden;
+        else delete db.unhiddenGameKeys;
+        throw err;
+    }
+
+    return { ok: true, hiddenCount: Object.keys(nextHidden).length };
+}
+
+export async function unhideGame(context: any, gameKey: string): Promise<{ ok: boolean; gameKey?: string; error?: string }> {
+    if (!isValidGameKey(gameKey)) {
+        return { ok: false, error: 'Invalid game key' };
+    }
+
+    assertNotDegraded(context, 'UNHIDE_GAME', gameKey);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
+    const db = await loadDB();
+    const hiddenGames = isPlainObject(db.hiddenGames) ? db.hiddenGames : {};
+
+    if (!Object.prototype.hasOwnProperty.call(hiddenGames, gameKey)) {
+        return { ok: false, error: 'Hidden item not found' };
+    }
+
+    const prevHiddenRecord = hiddenGames[gameKey];
+    const prevUnhidden = Array.isArray(db.unhiddenGameKeys) ? [...db.unhiddenGameKeys] : undefined;
+    const games = readStoredGames(db);
+    const hadPrevActive = Object.prototype.hasOwnProperty.call(games, gameKey);
+    const prevActive = games[gameKey];
+
+    const { hiddenAt: _hiddenAt, hiddenReason, hiddenFromKey: _hiddenFromKey, ...restoredRecord } = prevHiddenRecord;
+    if (!hadPrevActive) {
+        games[gameKey] = restoredRecord;
+    }
+    delete hiddenGames[gameKey];
+
+    if (hiddenReason === 'auto') {
+        const nextUnhidden = new Set<string>(
+            Array.isArray(db.unhiddenGameKeys)
+                ? db.unhiddenGameKeys.filter((k: unknown): k is string => typeof k === 'string' && isSafeRecordKey(k))
+                : []
+        );
+        nextUnhidden.add(gameKey);
+        db.unhiddenGameKeys = Array.from(nextUnhidden);
+    }
+
+    try {
+        await (persistDbDirectly || saveDB)(db);
+    } catch (err) {
+        hiddenGames[gameKey] = prevHiddenRecord;
+        if (hadPrevActive) games[gameKey] = prevActive;
+        else delete games[gameKey];
+        if (prevUnhidden !== undefined) db.unhiddenGameKeys = prevUnhidden;
+        else delete db.unhiddenGameKeys;
+        throw err;
+    }
+
+    return { ok: true, gameKey };
+}
+
+export async function listHiddenGames(context: any): Promise<HiddenGameSummary[]> {
+    const db = await context.loadDB();
+    const hiddenGames = isPlainObject(db.hiddenGames) ? db.hiddenGames : {};
+    const items: HiddenGameSummary[] = [];
+
+    for (const [gameKey, record] of Object.entries(hiddenGames)) {
+        if (!isSafeRecordKey(gameKey) || !isPlainObject(record)) continue;
+        items.push({
+            gameKey,
+            name: typeof record.name === 'string' && record.name.trim()
+                ? record.name
+                : (typeof record.folderName === 'string' && record.folderName ? record.folderName : gameKey),
+            exePath: typeof record.exePath === 'string' ? record.exePath : '',
+            folderPath: typeof record.folderPath === 'string' ? record.folderPath : '',
+            hiddenAt: typeof record.hiddenAt === 'number' ? record.hiddenAt : 0,
+            hiddenReason: record.hiddenReason === 'auto' ? 'auto' : 'manual'
+        });
+    }
+
+    items.sort((a, b) => b.hiddenAt - a.hiddenAt);
+    return items;
+}
+

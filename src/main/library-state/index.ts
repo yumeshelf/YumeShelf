@@ -11,6 +11,8 @@ import {
     resetMigrationsForTest,
     type ArchivedGameRecord,
     type ArchivedGameReason,
+    type HiddenGameRecord,
+    type HiddenGameReason,
     type LibraryDatabase,
     type StoredGameRecord
 } from './migrations';
@@ -55,6 +57,8 @@ export {
     resetMigrationsForTest,
     type ArchivedGameRecord,
     type ArchivedGameReason,
+    type HiddenGameRecord,
+    type HiddenGameReason,
     type LibraryDatabase,
     type StoredGameRecord
 };
@@ -87,10 +91,13 @@ export const {
     setGameEs3Password,
     setFolderAlias,
     addManualGameCore,
-    addManualGame
+    addManualGame,
+    hideGame,
+    unhideGame,
+    listHiddenGames
 } = actions;
 
-export type { AddManualGameOptions, FinalizeTrackedSessionResult } from './actions';
+export type { AddManualGameOptions, FinalizeTrackedSessionResult, HiddenGameSummary } from './actions';
 
 /**
  * Shared context interface for library state operations
@@ -363,6 +370,9 @@ export function createLibraryState(options: LibraryContext) {
         removeLibraryPath: (path: string, targetPlatform?: PlatformInput) => removeLibraryPath(context, path, targetPlatform),
         changeLibraryPath: (oldPath: string, targetPlatform?: PlatformInput) => changeLibraryPath(context, oldPath, targetPlatform),
         toggleFavorite: (gameKey: string, targetFavorite?: boolean) => serializedQueue(() => toggleFavorite(context, gameKey, targetFavorite)),
+        hideGame: (gameKey: string) => serializedQueue(() => hideGame(context, gameKey)),
+        unhideGame: (gameKey: string) => serializedQueue(() => unhideGame(context, gameKey)),
+        listHiddenGames: () => listHiddenGames(context),
         setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
             serializedQueue(() => setGameAddonConfig(context, gameKey, config)),
         removeGameAddonConfig: (gameKey: string, addonId: string) =>

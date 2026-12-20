@@ -4,6 +4,7 @@ import type { FlattenedCategoryItem } from '../../domain/category-tree';
 import type { LocaleStrings } from '../../i18n/locale-strings';
 import { PathReorderList } from './PathReorderList';
 import { SettingInfoTooltip } from './SettingInfoTooltip';
+import { HiddenItemsModal } from './HiddenItemsModal';
 
 export type LibraryAsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
 
@@ -352,6 +353,7 @@ export function SettingsLibraryTab({
   categoryItemRefs,
   deleteTriggerRefs,
 }: SettingsLibraryTabProps): React.JSX.Element {
+  const [isHiddenItemsOpen, setIsHiddenItemsOpen] = useState(false);
   const pathsListProps: SettingsLibraryPathsListProps = {
     libraryPaths,
     isMutating,
@@ -428,6 +430,29 @@ export function SettingsLibraryTab({
               />
             )}
       </div>
+
+      <div className="setting-item">
+        <span className="setting-label">
+          {strings.hidden_items_label || 'Hidden Items'}
+        </span>
+        <div className="setting-control-zone">
+          <button
+            id="btn-hidden-items"
+            type="button"
+            className="small-btn text-btn"
+            onClick={() => setIsHiddenItemsOpen(true)}
+          >
+            {strings.hidden_items_btn || 'Hidden Items'}
+          </button>
+        </div>
+      </div>
+
+      <HiddenItemsModal
+        isOpen={isHiddenItemsOpen}
+        onClose={() => setIsHiddenItemsOpen(false)}
+        strings={strings}
+        onShowToast={onShowToast}
+      />
 
       <div className="setting-item">
         <div className="setting-label-with-info">

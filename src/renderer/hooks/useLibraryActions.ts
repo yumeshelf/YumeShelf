@@ -556,6 +556,21 @@ export function useLibraryActions({
             }
             break;
           }
+          case 'hide': {
+            if (!api?.hideGame) break;
+            const res = await api.hideGame(key);
+            if (!res?.ok) {
+              showToast(res?.error || 'Failed to hide item from library');
+              break;
+            }
+            const snapshot = store.getSnapshot();
+            const nextGames = snapshot.allGames.filter(
+              (g) => g.gameKey !== key && g.gameId !== key && g.gameId !== game.gameId
+            );
+            store.setAllGames(nextGames);
+            showToast(`Hidden "${game.name || game.title || key}" from library`);
+            break;
+          }
           case 'delete': {
             openModal('delete-game', { game });
             break;

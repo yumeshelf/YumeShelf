@@ -803,6 +803,12 @@
     "settings_addons_clean_on_exit_always": "始终清理",
     "settings_addons_clean_on_exit_never": "从不清理",
     "settings_addons_clean_on_exit_updated": "已更新扩展退出清理策略。",
-    "settings_addons_clean_on_exit_update_failed": "更新扩展退出清理策略失败。"
+    "settings_addons_clean_on_exit_update_failed": "更新扩展退出清理策略失败。",
+    "hide_from_library": "从库中隐藏",
+    "hidden_items_label": "隐藏的项目",
+    "hidden_items_btn": "隐藏的项目",
+    "hidden_items_empty": "没有隐藏的项目。",
+    "hidden_items_remove": "在库中显示",
+    "hidden_items_auto_badge": "自动"
   }
 }

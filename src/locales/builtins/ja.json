@@ -802,6 +802,12 @@
     "settings_addons_clean_on_exit_always": "常に削除",
     "settings_addons_clean_on_exit_never": "削除しない",
     "settings_addons_clean_on_exit_updated": "終了時のアドオンファイル削除設定を更新しました。",
-    "settings_addons_clean_on_exit_update_failed": "終了時のアドオンファイル削除設定の更新に失敗しました。"
+    "settings_addons_clean_on_exit_update_failed": "終了時のアドオンファイル削除設定の更新に失敗しました。",
+    "hide_from_library": "ライブラリから非表示",
+    "hidden_items_label": "非表示の項目",
+    "hidden_items_btn": "非表示の項目",
+    "hidden_items_empty": "非表示の項目はありません。",
+    "hidden_items_remove": "ライブラリに表示",
+    "hidden_items_auto_badge": "自動"
   }
 }
