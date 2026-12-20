@@ -6,17 +6,30 @@ import {
   InMemoryAddonFileSystem,
   ShimFileCollisionError,
   compareSemver,
+  computeGameDirHash,
   isAddonError,
   isBlockedCredentialEnvVar,
+  isCompanionVariantEligible,
+  isReservedHostArtifact,
   isValidSemver,
   parseAddonManifest,
+  resolveAddonCapabilities,
+  resolveEffectiveCleanOnExit,
+  resolvePinnedMenuEntries,
   validateExternalExecutablePath,
+  type AddonCleanOnExitGlobalMode,
   type AddonManifest,
   type AddonTaskRuntime,
   type AddonVariantAsset,
+  type CapabilityAddonManifest,
   type CompanionVariantAsset,
   type CompositeVariantAsset,
+  type DeployedShimsItemCategorySpec,
+  type DirectoryPatternItemCategorySpec,
+  type GameAddonCleanOnExitOverride,
+  type PathItemCategorySpec,
   type ShimVariantAsset,
+  type TaskAddonManifest,
   type TaskVariantAsset,
 } from '../dist/index.js';
 
@@ -250,6 +263,122 @@ describe('parseAddonManifest', () => {
       ],
     };
     assert.equal(invalidShim.strategy, 'shim');
+
+    // Epic 37 discriminated union & immutability contracts
+    const invalidDirPattern: DirectoryPatternItemCategorySpec = {
+      id: 'packs',
+      label: 'Packs',
+      kind: 'directory-pattern',
+      root: 'gameDir',
+      patterns: ['data.item-*'],
+      // @ts-expect-error DirectoryPatternItemCategorySpec forbids paths
+      paths: ['foo'],
+    };
+    const invalidPathPatterns: PathItemCategorySpec = {
+      id: 'cache',
+      label: 'Cache',
+      kind: 'path',
+      root: 'addonDataDir',
+      paths: ['cache/{{gameHash}}'],
+      // @ts-expect-error PathItemCategorySpec forbids patterns
+      patterns: ['cache-*'],
+    };
+    const invalidPathDescriptor: PathItemCategorySpec = {
+      id: 'cache',
+      label: 'Cache',
+      kind: 'path',
+      root: 'addonDataDir',
+      paths: ['cache/{{gameHash}}'],
+      // @ts-expect-error PathItemCategorySpec forbids descriptorFile
+      descriptorFile: '.yumeshelf-item.json',
+    };
+    const invalidPathSelectable: PathItemCategorySpec = {
+      id: 'cache',
+      label: 'Cache',
+      kind: 'path',
+      root: 'addonDataDir',
+      paths: ['cache/{{gameHash}}'],
+      // @ts-expect-error PathItemCategorySpec forbids selectableAs
+      selectableAs: 'activePack',
+    };
+    const invalidDeployedShimsRoot: DeployedShimsItemCategorySpec = {
+      id: 'shims',
+      label: 'Shims',
+      kind: 'deployed-shims',
+      // @ts-expect-error DeployedShimsItemCategorySpec only allows root: 'gameDir'
+      root: 'addonDataDir',
+    };
+    const invalidDeployedShimsPatterns: DeployedShimsItemCategorySpec = {
+      id: 'shims',
+      label: 'Shims',
+      kind: 'deployed-shims',
+      root: 'gameDir',
+      // @ts-expect-error DeployedShimsItemCategorySpec forbids patterns
+      patterns: ['winhttp*'],
+    };
+    const invalidDeployedShimsPaths: DeployedShimsItemCategorySpec = {
+      id: 'shims',
+      label: 'Shims',
+      kind: 'deployed-shims',
+      root: 'gameDir',
+      // @ts-expect-error DeployedShimsItemCategorySpec forbids paths
+      paths: ['winhttp.dll'],
+    };
+    const invalidDeployedShimsDescriptor: DeployedShimsItemCategorySpec = {
+      id: 'shims',
+      label: 'Shims',
+      kind: 'deployed-shims',
+      root: 'gameDir',
+      // @ts-expect-error DeployedShimsItemCategorySpec forbids descriptorFile
+      descriptorFile: '.yumeshelf-item.json',
+    };
+    const invalidDeployedShimsSelectable: DeployedShimsItemCategorySpec = {
+      id: 'shims',
+      label: 'Shims',
+      kind: 'deployed-shims',
+      root: 'gameDir',
+      // @ts-expect-error DeployedShimsItemCategorySpec forbids selectableAs
+      selectableAs: 'activeShim',
+    };
+    const capabilityManifest: CapabilityAddonManifest = {
+      manifestVersion: 1,
+      id: 'cap-addon',
+      name: 'Cap Addon',
+      version: '1.0.0',
+      author: 'Test',
+      description: 'Test',
+      engineCompatibility: '*',
+      category: 'utility',
+      launchArgs: ['--flag'],
+    };
+    // @ts-expect-error CapabilityAddonManifest properties are readonly
+    capabilityManifest.id = 'mutated';
+
+    // @ts-expect-error TaskAddonManifest keeps actions non-optional
+    const invalidTaskManifest: TaskAddonManifest = {
+      manifestVersion: 1,
+      id: 'bad-task',
+      name: 'Bad Task',
+      version: '1.0.0',
+      author: 'Test',
+      description: 'Test',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'task',
+    };
+    void [
+      invalidDirPattern,
+      invalidPathPatterns,
+      invalidPathDescriptor,
+      invalidPathSelectable,
+      invalidDeployedShimsRoot,
+      invalidDeployedShimsPatterns,
+      invalidDeployedShimsPaths,
+      invalidDeployedShimsDescriptor,
+      invalidDeployedShimsSelectable,
+      capabilityManifest,
+      invalidTaskManifest,
+    ];
   });
 
   it('parses valid strategy: "task" manifest with actions, inputSchema, and progress formats', () => {
@@ -1125,7 +1254,7 @@ describe('parseAddonManifest', () => {
       );
     }
 
-    // Reject both runtime: 'node' and runtime: 'native' on shim/companion/launch-args/composite
+    // Epic 37: reject runtime: 'node' | 'native' when no actions capability exists
     const nonTaskCases: readonly Record<string, unknown>[] = [
       makeBaseManifest({ strategy: 'shim', shimFiles: ['a.dll'] }),
       makeBaseManifest({ strategy: 'companion', shimFiles: undefined, entryPoint: 'dist/cli.mjs' }),
@@ -1137,7 +1266,7 @@ describe('parseAddonManifest', () => {
         assert.throws(
           () => parseAddonManifest({ ...nonTask, runtime }),
           (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
-          `Expected strategy=${String(nonTask.strategy)} with top-level runtime=${runtime} to be rejected`
+          `Expected strategy=${String(nonTask.strategy)} without actions and top-level runtime=${runtime} to be rejected`
         );
         assert.throws(
           () =>
@@ -1158,9 +1287,23 @@ describe('parseAddonManifest', () => {
               ],
             }),
           (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
-          `Expected strategy=${String(nonTask.strategy)} with variant runtime=${runtime} to be rejected`
+          `Expected strategy=${String(nonTask.strategy)} without actions and variant runtime=${runtime} to be rejected`
         );
       }
+
+      // When actions ARE declared on a non-task legacy manifest, runtime is accepted and preserved.
+      const withActions = parseAddonManifest({
+        ...makeBaseManifest({
+          strategy: 'shim',
+          shimFiles: ['a.dll'],
+          entryPoint: runtime === 'node' ? 'dist/cli.mjs' : 'bin/tool.exe',
+          actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+        }),
+        runtime,
+      });
+      assert.equal(withActions.strategy, 'shim');
+      assert.equal(withActions.variants?.[0].runtime, runtime);
+      assert.equal(withActions.actions?.length, 1);
     }
 
     // Reject runtime: 'node' without entryPoint
@@ -1417,34 +1560,28 @@ function _typeContractChecks(): void {
     runtime: 'python',
   };
 
-  const invalidBaseVariant: AddonVariantAsset = {
+  // Epic 37: runtime is an optional capability field on AddonVariantAsset
+  const validBaseVariantWithRuntime: AddonVariantAsset = {
     downloadUrl: 'https://example.com/d.zip',
     sha256: VALID_SHA,
-    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
     runtime: 'node',
   };
-
-  const invalidShimVariant: ShimVariantAsset = {
+  const validShimVariantWithRuntime: ShimVariantAsset = {
     downloadUrl: 'https://example.com/e.zip',
     sha256: VALID_SHA,
     shimFiles: ['a.dll'],
-    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
-    runtime: 'node',
+    runtime: 'native',
   };
-
-  const invalidCompanionVariant: CompanionVariantAsset = {
+  const validCompanionVariantWithRuntime: CompanionVariantAsset = {
     downloadUrl: 'https://example.com/f.zip',
     sha256: VALID_SHA,
     entryPoint: 'helper.exe',
-    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
-    runtime: 'node',
+    runtime: 'native',
   };
-
-  const invalidCompositeVariant: CompositeVariantAsset = {
+  const validCompositeVariantWithRuntime: CompositeVariantAsset = {
     downloadUrl: 'https://example.com/g.zip',
     sha256: VALID_SHA,
     shimFiles: ['a.dll'],
-    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
     runtime: 'node',
   };
 
@@ -1452,10 +1589,520 @@ function _typeContractChecks(): void {
     validNativeTaskVariant,
     validNodeTaskVariant,
     invalidRuntimeTaskVariant,
-    invalidBaseVariant,
-    invalidShimVariant,
-    invalidCompanionVariant,
-    invalidCompositeVariant,
+    validBaseVariantWithRuntime,
+    validShimVariantWithRuntime,
+    validCompanionVariantWithRuntime,
+    validCompositeVariantWithRuntime,
   ];
 }
 void _typeContractChecks;
+
+function makeCapabilityManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const base = makeBaseManifest({
+    strategy: undefined,
+    shimFiles: undefined,
+    ...overrides,
+  });
+  if (!('strategy' in overrides)) {
+    delete base.strategy;
+  }
+  if (!('shimFiles' in overrides)) {
+    delete base.shimFiles;
+  }
+  return base;
+}
+
+describe('Epic 37 capability-based manifests, itemsSchema, directorySwap, pinnedActions, and policies', () => {
+  it('parses strategy-free capability manifests combining actions, runtime: node, itemsSchema, directorySwap, pinnedActions, and cleanOnExitDefault', () => {
+    const manifest = parseAddonManifest(
+      makeCapabilityManifest({
+        id: 'rpgm-pretranslator-v2',
+        entryPoint: 'dist/cli.mjs',
+        runtime: 'node',
+        cleanOnExitDefault: false,
+        launchArgs: ['--enable-hooks'],
+        launchEnv: { TEST_ENV: '1' },
+        configSchema: [
+          {
+            key: 'activePack',
+            type: 'select',
+            label: 'Active Translation Pack',
+          },
+          {
+            key: 'mode',
+            type: 'select',
+            label: 'Mode',
+            options: ['fast', 'accurate'],
+          },
+        ],
+        itemsSchema: [
+          {
+            id: 'translations',
+            label: 'Translations',
+            kind: 'directory-pattern',
+            root: 'gameDir',
+            patterns: ['data.item-*'],
+            descriptorFile: '.yumeshelf-item.json',
+            selectableAs: 'activePack',
+          },
+          {
+            id: 'cache',
+            label: 'Translation Cache',
+            kind: 'path',
+            root: 'addonDataDir',
+            paths: ['cache/{{gameHash}}'],
+          },
+          {
+            id: 'shims',
+            label: 'Deployed Shims',
+            kind: 'deployed-shims',
+            root: 'gameDir',
+          },
+        ],
+        directorySwap: {
+          itemCategoryId: 'translations',
+          selectionSettingKey: 'activePack',
+          targetCandidates: ['www/data', 'data'],
+          backupSuffix: '.yumeshelf-orig',
+        },
+        actions: [
+          { id: 'translate', label: 'Translate', argsTemplate: ['translate', '{{gameDir}}'] },
+          { id: 'clear-cache', label: 'Clear Cache', argsTemplate: ['clear'] },
+        ],
+        pinnedActions: ['translate', 'actions_tab'],
+      })
+    );
+
+    assert.equal(manifest.strategy, undefined);
+    assert.equal(manifest.cleanOnExitDefault, false);
+    assert.equal(manifest.itemsSchema?.length, 3);
+    assert.equal(manifest.directorySwap?.itemCategoryId, 'translations');
+    assert.deepEqual(manifest.pinnedActions, ['translate', 'actions_tab']);
+    assert.equal(manifest.variants?.[0].runtime, 'node');
+    assert.equal(manifest.actions?.length, 2);
+    assert.deepEqual(manifest.launchArgs, ['--enable-hooks']);
+    assert.deepEqual(manifest.launchEnv, { TEST_ENV: '1' });
+  });
+
+  it('rejects manifests with zero execution capabilities', () => {
+    assert.throws(
+      () => parseAddonManifest(makeCapabilityManifest({ downloadUrl: undefined, sha256: undefined })),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeCapabilityManifest({
+            launchEnv: {},
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
+
+  it('preserves cross-strategy capability fields on legacy strategy-bearing manifests', () => {
+    const legacy = parseAddonManifest(
+      makeBaseManifest({
+        strategy: 'shim',
+        shimFiles: ['winhttp.dll'],
+        launchArgs: ['--compat'],
+        launchEnv: { FOO: 'bar' },
+        cleanOnExitDefault: true,
+        actions: [{ id: 'verify', label: 'Verify', argsTemplate: ['--verify'] }],
+        pinnedActions: ['verify'],
+      })
+    );
+    assert.equal(legacy.strategy, 'shim');
+    assert.deepEqual(legacy.launchArgs, ['--compat']);
+    assert.deepEqual(legacy.launchEnv, { FOO: 'bar' });
+    assert.equal(legacy.cleanOnExitDefault, true);
+    assert.equal(legacy.actions?.length, 1);
+    assert.deepEqual(legacy.pinnedActions, ['verify']);
+  });
+
+  it('enforces hardened assertPlainObject and assertNoPrototypePollution guards', () => {
+    class CustomManifest {}
+    assert.throws(
+      () => parseAddonManifest(Object.assign(new CustomManifest(), makeCapabilityManifest({ launchArgs: ['--x'] }))),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () => parseAddonManifest(Object.assign(Object.create({ inherited: true }), makeCapabilityManifest({ launchArgs: ['--x'] }))),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    const withObjSym = makeCapabilityManifest({ launchArgs: ['--x'] });
+    (withObjSym as Record<symbol, unknown>)[Symbol('bad')] = 1;
+    assert.throws(
+      () => parseAddonManifest(withObjSym),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    const arrWithSym = ['--x'] as string[] & Record<symbol, unknown>;
+    arrWithSym[Symbol('arrBad')] = 1;
+    assert.throws(
+      () => parseAddonManifest(makeCapabilityManifest({ launchArgs: arrWithSym })),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    for (const badKey of ['__proto__', 'constructor', 'prototype']) {
+      const obj = makeCapabilityManifest({ launchArgs: ['--x'] });
+      Object.defineProperty(obj, badKey, { value: { polluted: true }, enumerable: false });
+      assert.throws(
+        () => parseAddonManifest(obj),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected non-enumerable key "${badKey}" to be rejected`
+      );
+    }
+
+    // Malformed non-object directorySwap values
+    for (const badSwap of [null, [], 'swap', 42, true]) {
+      assert.throws(
+        () => parseAddonManifest(makeCapabilityManifest({ launchArgs: ['--x'], directorySwap: badSwap })),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+    }
+  });
+
+  it('validates isReservedHostArtifact across host filenames, suffixes, and options', () => {
+    assert.equal(isReservedHostArtifact('.yumeshelf-session.json'), true);
+    assert.equal(isReservedHostArtifact('.YUMESHELF-SESSION.JSON'), true);
+    assert.equal(isReservedHostArtifact('.yumeshelf-session.json.corrupt.12345'), true);
+    assert.equal(isReservedHostArtifact('.yumeshelf-item.json'), true);
+    assert.equal(isReservedHostArtifact('.yumeshelf-item.json', { allowDefaultDescriptorFile: true }), false);
+    assert.equal(isReservedHostArtifact('winhttp.dll.yumeshelf-bak'), true);
+    assert.equal(isReservedHostArtifact('www/data.yumeshelf-orig'), true);
+    assert.equal(isReservedHostArtifact('www/data.custom-orig', { backupSuffix: '.custom-orig' }), true);
+    assert.equal(isReservedHostArtifact('sub/meta.json', { descriptorFile: 'meta.json' }), true);
+    assert.equal(isReservedHostArtifact('data.item-en'), false);
+  });
+
+  it('validates itemsSchema kinds, patterns, descriptorFile, reserved collisions, and cross-field overlaps', () => {
+    const baseValid = (overrides: Record<string, unknown>) =>
+      makeCapabilityManifest({
+        launchArgs: ['--flag'],
+        ...overrides,
+      });
+
+    // Reject bare *, **, traversal, backslash, colon, trailing space, reserved Windows device
+    const badPatterns = ['*', '**', 'foo/*/bar', 'foo\\bar-*', 'C:foo-*', '../foo-*', 'CON-*', 'data.yumeshelf-*', '.yumeshelf-session.*', '.yumeshelf-session.json'];
+    for (const bad of badPatterns) {
+      if (bad === 'CON-*') continue; // only exact segment stem CON is reserved
+      if (bad === 'data.yumeshelf-*') {
+        assert.throws(
+          () =>
+            parseAddonManifest(
+              baseValid({
+                configSchema: [{ key: 'active', type: 'select', label: 'Active' }],
+                itemsSchema: [
+                  { id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: [bad], selectableAs: 'active' },
+                ],
+                directorySwap: { itemCategoryId: 'packs', selectionSettingKey: 'active', targetCandidates: ['data'] },
+              })
+            ),
+          (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+          `Expected pattern "${bad}" to be rejected against data.yumeshelf-orig`
+        );
+        continue;
+      }
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            baseValid({
+              itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: [bad] }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected pattern "${bad}" to be rejected`
+      );
+    }
+
+    // Reject winhttp.dll.yumeshelf-* against winhttp.dll.yumeshelf-bak and cross-directory mods-* vs mods-core/winhttp.dll
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            shimFiles: ['winhttp.dll'],
+            itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['winhttp.dll.yumeshelf-*'] }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            shimFiles: ['mods-core/winhttp.dll'],
+            itemsSchema: [{ id: 'mods', label: 'Mods', kind: 'directory-pattern', root: 'gameDir', patterns: ['mods-*'] }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject path category overlapping shimFiles/shimTemplates/directorySwap bidirectionally
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            shimFiles: ['BepInEx/plugins/tool.dll'],
+            itemsSchema: [{ id: 'cache', label: 'Cache', kind: 'path', root: 'gameDir', paths: ['BepInEx/plugins'] }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            shimFiles: ['BepInEx'],
+            itemsSchema: [{ id: 'cache', label: 'Cache', kind: 'path', root: 'gameDir', paths: ['BepInEx/Translation'] }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject bad descriptorFile values
+    for (const badDesc of ['a/b.json', 'a\\b.json', 'CON', '.yumeshelf-session.json', '.yumeshelf-session.json.corrupt.1', 'foo.yumeshelf-bak', 'foo.yumeshelf-orig', 'meta.']) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            baseValid({
+              itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['data.item-*'], descriptorFile: badDesc }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected descriptorFile "${badDesc}" to be rejected`
+      );
+    }
+
+    // Reject deployed-shims with root: 'addonDataDir'
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            itemsSchema: [{ id: 'shims', label: 'Shims', kind: 'deployed-shims', root: 'addonDataDir' }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject unbound select configSchema field without options
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            configSchema: [{ key: 'mode', type: 'select', label: 'Mode' }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject dangling selectableAs when configSchema or directorySwap is omitted
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['data.item-*'], selectableAs: 'missing' }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject non-select configSchema field referenced by selectableAs
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            configSchema: [{ key: 'active', type: 'string', label: 'Active' }],
+            itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['data.item-*'], selectableAs: 'active' }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject duplicate/overlapping targetCandidates and candidate overlapping shimFiles
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            configSchema: [{ key: 'active', type: 'select', label: 'Active' }],
+            itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['data.item-*'], selectableAs: 'active' }],
+            directorySwap: { itemCategoryId: 'packs', selectionSettingKey: 'active', targetCandidates: ['www/data', 'www/data/sub'] },
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            shimFiles: ['data/winhttp.dll'],
+            configSchema: [{ key: 'active', type: 'select', label: 'Active' }],
+            itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['data.item-*'], selectableAs: 'active' }],
+            directorySwap: { itemCategoryId: 'packs', selectionSettingKey: 'active', targetCandidates: ['data'] },
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject invalid backupSuffix
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          baseValid({
+            configSchema: [{ key: 'active', type: 'select', label: 'Active' }],
+            itemsSchema: [{ id: 'packs', label: 'Packs', kind: 'directory-pattern', root: 'gameDir', patterns: ['data.item-*'], selectableAs: 'active' }],
+            directorySwap: { itemCategoryId: 'packs', selectionSettingKey: 'active', targetCandidates: ['data'], backupSuffix: 'no-dot' },
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
+
+  it('validates pinnedActions and reserves action.id === "actions_tab"', () => {
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeCapabilityManifest({
+            actions: [{ id: 'actions_tab', label: 'Bad', argsTemplate: [] }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeCapabilityManifest({
+            launchArgs: ['--flag'],
+            pinnedActions: ['actions_tab'],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeCapabilityManifest({
+            actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+            pinnedActions: ['run', 'run'],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeCapabilityManifest({
+            actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+            pinnedActions: ['unknown'],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
+
+  it('derives capabilities and pinned menu entries purely from capabilities with anti-ghost-pin invariant', () => {
+    // Actions-only CLI with entryPoint and no companionArgs -> hasCompanion === false, anti-ghost-pin
+    const actionOnly = parseAddonManifest(
+      makeCapabilityManifest({
+        entryPoint: 'dist/cli.mjs',
+        runtime: 'node',
+        actions: [{ id: 'scan', label: 'Scan', argsTemplate: ['scan'] }],
+      })
+    );
+    assert.equal(isCompanionVariantEligible(actionOnly, actionOnly.variants?.[0]), false);
+    assert.deepEqual(resolveAddonCapabilities(actionOnly), {
+      hasLaunchBehavior: false,
+      hasCompanion: false,
+      hasActions: true,
+      hasItems: false,
+      hasFileDeployment: false,
+    });
+    assert.deepEqual(resolvePinnedMenuEntries(actionOnly), [{ kind: 'open-actions-tab' }]);
+
+    // Hybrid actions + companionArgs -> hasCompanion === true, hasLaunchBehavior === true
+    const hybrid = parseAddonManifest(
+      makeCapabilityManifest({
+        entryPoint: 'dist/cli.mjs',
+        runtime: 'node',
+        companionArgs: ['--watch'],
+        actions: [{ id: 'scan', label: 'Scan', argsTemplate: ['scan'] }],
+        pinnedActions: ['scan', 'actions_tab'],
+      })
+    );
+    assert.equal(isCompanionVariantEligible(hybrid, hybrid.variants?.[0]), true);
+    assert.equal(resolveAddonCapabilities(hybrid).hasCompanion, true);
+    assert.equal(resolveAddonCapabilities(hybrid).hasLaunchBehavior, true);
+    assert.deepEqual(
+      resolvePinnedMenuEntries(hybrid).map((e) => e.kind),
+      ['toggle', 'action', 'open-actions-tab']
+    );
+
+    // Empty launchEnv: {} without launchArgs -> hasLaunchBehavior === false
+    const emptyEnvManifest = parseAddonManifest(
+      makeCapabilityManifest({
+        launchEnv: {},
+        actions: [{ id: 'scan', label: 'Scan', argsTemplate: ['scan'] }],
+      })
+    );
+    assert.equal(resolveAddonCapabilities(emptyEnvManifest).hasLaunchBehavior, false);
+
+    // launchArgs + empty launchEnv -> hasLaunchBehavior === true
+    const launchArgsAndEmptyEnv = parseAddonManifest(
+      makeCapabilityManifest({
+        launchArgs: ['--flag'],
+        launchEnv: {},
+      })
+    );
+    assert.equal(resolveAddonCapabilities(launchArgsAndEmptyEnv).hasLaunchBehavior, true);
+    assert.deepEqual(resolvePinnedMenuEntries(launchArgsAndEmptyEnv), [{ kind: 'toggle' }]);
+  });
+
+  it('evaluates all truth-table combinations of resolveEffectiveCleanOnExit', () => {
+    const overrides: readonly (GameAddonCleanOnExitOverride | undefined)[] = [undefined, 'inherit', true, false];
+    const globals: readonly (AddonCleanOnExitGlobalMode | undefined)[] = [undefined, 'default', 'always', 'never'];
+    const defaults: readonly (boolean | undefined)[] = [undefined, false, true];
+
+    for (const perGame of overrides) {
+      for (const globalMode of globals) {
+        for (const manifestDefault of defaults) {
+          const expected =
+            perGame === true
+              ? true
+              : perGame === false
+                ? false
+                : globalMode === 'always'
+                  ? true
+                  : globalMode === 'never'
+                    ? false
+                    : manifestDefault === true;
+          assert.equal(
+            resolveEffectiveCleanOnExit(perGame, globalMode, manifestDefault),
+            expected,
+            `Mismatch for perGame=${String(perGame)}, global=${String(globalMode)}, default=${String(manifestDefault)}`
+          );
+        }
+      }
+    }
+  });
+
+  it('computes deterministic computeGameDirHash across win32, darwin, and linux', () => {
+    // win32: case-insensitive, slash-normalized, trailing-separator stripped
+    const w1 = computeGameDirHash('C:\\Games\\MyGame\\', 'win32');
+    const w2 = computeGameDirHash('c:/games/mygame', 'win32');
+    assert.equal(w1, w2);
+    assert.match(w1, /^[a-f0-9]{64}$/);
+
+    // darwin: case-insensitive, NFC-normalized
+    const d1 = computeGameDirHash('/Users/Test/Café/', 'darwin');
+    const d2 = computeGameDirHash('/users/test/Cafe\u0301', 'darwin');
+    assert.equal(d1, d2);
+
+    // linux: case-sensitive, trailing-separator stripped, NFC-normalized
+    const l1 = computeGameDirHash('/home/user/Game/', 'linux');
+    const l2 = computeGameDirHash('/home/user/Game', 'linux');
+    const l3 = computeGameDirHash('/home/user/game', 'linux');
+    assert.equal(l1, l2);
+    assert.notEqual(l1, l3);
+  });
+});

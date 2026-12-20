@@ -42,6 +42,12 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'buildGitHubDraftIssueUrl',
       'AddonDocFetcher',
       'normalizeGameDirPath',
+      'computeGameDirHash',
+      'isReservedHostArtifact',
+      'resolveEffectiveCleanOnExit',
+      'isCompanionVariantEligible',
+      'resolveAddonCapabilities',
+      'resolvePinnedMenuEntries',
       'resolveDefaultAddonDataDir',
       'AddonCatalogCoordinator',
       'AddonSessionCoordinator',
@@ -80,5 +86,19 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
     assert.equal(cjs.isAddonError(esmCollision), true);
     assert.equal(esm.isAddonError(new Error('plain')), false);
     assert.equal(cjs.isAddonError(null), false);
+
+    // Subpath export: @yumeshelf/addons/capabilities
+    const capEsm = await import('../dist/capabilities.js');
+    const capCjs = require('../dist/capabilities.cjs') as typeof capEsm;
+    const capExports = [
+      'resolveEffectiveCleanOnExit',
+      'isCompanionVariantEligible',
+      'resolveAddonCapabilities',
+      'resolvePinnedMenuEntries',
+    ] as const;
+    for (const key of capExports) {
+      assert.equal(typeof capEsm[key], 'function', `capabilities ESM missing export ${key}`);
+      assert.equal(typeof capCjs[key], 'function', `capabilities CJS missing export ${key}`);
+    }
   });
 });
