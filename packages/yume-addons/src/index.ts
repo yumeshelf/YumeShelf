@@ -24,9 +24,19 @@ export {
 } from './external-executable.js';
 
 export {
+  computeGameDirHash,
+  isReservedHostArtifact,
   normalizeGameDirPath,
   resolveDefaultAddonDataDir,
+  type ReservedHostArtifactOptions,
 } from './path-utils.js';
+
+export {
+  isCompanionVariantEligible,
+  resolveAddonCapabilities,
+  resolveEffectiveCleanOnExit,
+  resolvePinnedMenuEntries,
+} from './capabilities.js';
 
 export {
   compareSemver,
@@ -212,10 +222,16 @@ export {
   type AddonActionInputField,
   type AddonActionProgressFormat,
   type AddonActionSpec,
+  type AddonCapabilities,
   type AddonCatalogUpdateSummary,
   type AddonCategory,
+  type AddonCleanOnExitGlobalMode,
   type AddonConfigField,
   type AddonCredentialField,
+  type AddonItemCategoryBase,
+  type AddonItemCategorySpec,
+  type AddonItemKind,
+  type AddonItemRoot,
   type AddonLogger,
   type AddonManifest,
   type AddonManifestBase,
@@ -226,14 +242,22 @@ export {
   type AddonTaskRecord,
   type AddonTaskRuntime,
   type AddonVariantAsset,
+  type CapabilityAddonManifest,
   type CompanionVariantAsset,
   type CompositeVariantAsset,
+  type DeployedShimsItemCategorySpec,
+  type DirectoryPatternItemCategorySpec,
+  type DirectorySwapSpec,
   type EngineCompatibilityRule,
   type EngineCompatibilityRules,
   type ExternalExecutableSpec,
   type F95EngineTag,
+  type GameAddonCleanOnExitOverride,
   type GameAddonConfig,
   type InstalledAddonRecord,
+  type PathItemCategorySpec,
+  type PinnedActionToken,
+  type PinnedMenuEntry,
   type ShimTemplateSpec,
   type ShimVariantAsset,
   type TaskAddonManifest,
