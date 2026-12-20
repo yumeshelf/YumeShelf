@@ -697,5 +697,22 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
     assert.equal(taskRecord.id, 'ext-task');
     assert.equal(await fs.exists('/addons/ext-task/manifest.json'), true);
     assert.equal(fetchCalls, 0);
+
+    // Strategy-free manifest-only install (launchArgs without variants)
+    const capLaunchArgs = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'cap-launch-only',
+      name: 'Capability Launch Args',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Strategy-free manifest-only launch-args',
+      engineCompatibility: '*',
+      category: 'utility',
+      launchArgs: ['--enable-test'],
+    });
+    const capRecord = await installer.install(capLaunchArgs, { currentAppVersion: '2.11.0' });
+    assert.equal(capRecord.id, 'cap-launch-only');
+    assert.equal(await fs.exists('/addons/cap-launch-only/manifest.json'), true);
+    assert.equal(fetchCalls, 0);
   });
 });
