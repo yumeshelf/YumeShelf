@@ -6,6 +6,20 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.4.0] - 2026-12-20 — released
+
+### What Changed
+- Added **Hide from Library** to each game card menu so unwanted entries can be hidden without deleting files.
+- Added a **Hidden Items** popup in Settings > Library with a **Show in Library** button to restore hidden entries.
+- Redistributables (`vc_redist*`) and `BepInEx` helper executables are now auto-hidden with an `Auto` badge instead of cluttering the library.
+
+### For the Nerds
+- [library-state] Added optional `hiddenGames` (`hiddenReason: 'manual' | 'auto'`, `hiddenAt`, `hiddenFromKey`) and `unhiddenGameKeys` fields on `LibraryDatabase` in `src/main/library-state/migrations.ts`.
+- [library-state] Added `isAutoHiddenExecutable` in `scanner.ts` (matching `vc_redist*` stems and `bepinex` path segments), routed matches into `hiddenGames` during `loadGamesForConfig` unless present in `unhiddenGameKeys`, and added `hideGame`, `unhideGame`, and `listHiddenGames` actions with rollback guards.
+- [ipc/ui] Wired `hide-game`, `unhide-game`, and `list-hidden-games` through `LibraryIpcController`, `preload.ts`, and `ipc.d.ts`. Added the `GameCard` menu action, `HiddenItemsModal`, `SettingsLibraryTab` trigger, and `en`/`ja`/`zh` locale strings.
+
+---
+
 ## [3.3.1] - 2026-12-20 — released
 
 ### What Changed
