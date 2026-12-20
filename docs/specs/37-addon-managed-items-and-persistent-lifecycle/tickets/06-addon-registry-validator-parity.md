@@ -4,7 +4,7 @@
 PRD: Add-on Managed Items, Capability-Based Manifests, Actions Tab & Persistent Lifecycle
 
 ## Status
-planned
+completed
 
 ## Blocked by
 - `01` — Capability-Based Manifest Schema (`strategy` Optional/Deprecated, `itemsSchema`, `directorySwap`, `pinnedActions`, `cleanOnExitDefault`) & Capability/Policy Helpers
@@ -14,14 +14,14 @@ planned
 
 Eliminate long-term schema drift between `packages/yume-addons/src/manifest-parser.ts` and `yumeshelf/addon-registry/scripts/build-registry.mjs` by emitting a zero-dependency pure-Node ESM bundle (`dist/manifest-validator.mjs`) from `@yumeshelf/addons` and delegating `build-registry.mjs` directly to `parseAddonManifest(parsed, { source: 'registry' })`.
 
-- [ ] 1. **Zero-Dependency Standalone Validator Bundle in `@yumeshelf/addons`**:
+- [x] 1. **Zero-Dependency Standalone Validator Bundle in `@yumeshelf/addons`**:
   - **Files:** **[NEW]** [manifest-validator-entry.ts](file:///d:/Projects/YumeShelf/packages/yume-addons/src/manifest-validator-entry.ts), **[MODIFY]** [tsup.config.ts](file:///d:/Projects/YumeShelf/packages/yume-addons/tsup.config.ts), **[MODIFY]** [package.json](file:///d:/Projects/YumeShelf/packages/yume-addons/package.json), **[MODIFY]** [AGENTS.md](file:///d:/Projects/YumeShelf/packages/yume-addons/AGENTS.md), **[MODIFY]** [exports-smoke.test.ts](file:///d:/Projects/YumeShelf/packages/yume-addons/tests/exports-smoke.test.ts)
   - Create `src/manifest-validator-entry.ts` exporting ONLY `{ parseAddonManifest, AddonError }` (zero third-party runtime dependencies; `manifest-parser.ts` and `items-manifest-parser.ts` use `import type` for `@yumeshelf/engine` and Node built-ins only).
   - Update `tsup.config.ts` to export an array of two `defineConfig` objects and clean `dist/` once before invoking `tsup` in `packages/yume-addons/package.json` (`"build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsup && tsc --emitDeclarationOnly"`), setting `clean: false` on **both** entries to avoid concurrent `clean` races: entry 1 (`entry: { index: 'src/index.ts', capabilities: 'src/capabilities.ts' }`, preserving `capabilities` introduced in prerequisite Ticket 01, `format: ['esm', 'cjs']`, `clean: false`), entry 2 (`entry: { 'manifest-validator': 'src/manifest-validator-entry.ts' }`, `format: ['esm']`, `outExtension: () => ({ js: '.mjs' })`, `dts: false`, `sourcemap: false`, `treeshake: true`, `splitting: false`, `clean: false`, `banner: { js: '// AUTO-GENERATED from @yumeshelf/addons. DO NOT EDIT BY HAND.' }`). Also smoke-import `../dist/manifest-validator.mjs` in `packages/yume-addons/tests/exports-smoke.test.ts`.
   - Expose `"./manifest-validator": "./dist/manifest-validator.mjs"` in `packages/yume-addons/package.json` `exports`. **Mandatory build gate before Step 2:** run `pnpm --filter @yumeshelf/addons build`, confirm `packages/yume-addons/dist/manifest-validator.mjs` exists and contains zero non-`node:` runtime imports (and confirm `dist/capabilities.{js,cjs}` still exists alongside it, proving zero `clean: true` race across the two `tsup.config.ts` entries).
   - Ensure `packages/yume-addons/AGENTS.md` documents the single-source build & sync workflow cleanly.
 
-- [ ] 2. **Replace Duplicate Hand-Written Validator in `yumeshelf/addon-registry`**:
+- [x] 2. **Replace Duplicate Hand-Written Validator in `yumeshelf/addon-registry`**:
   - **Files:** **[NEW]** [manifest-validator.mjs](file:///d:/Projects/addon-registry/scripts/vendor/manifest-validator.mjs), **[MODIFY]** [build-registry.mjs](file:///d:/Projects/addon-registry/scripts/build-registry.mjs), **[MODIFY]** [registry.yml](file:///d:/Projects/addon-registry/.github/workflows/registry.yml), **[NEW]** [AGENTS.md](file:///d:/Projects/addon-registry/AGENTS.md)
   - Copy the built `packages/yume-addons/dist/manifest-validator.mjs` verbatim into `D:\Projects\addon-registry\scripts\vendor\manifest-validator.mjs` (preserving zero `package.json` / zero `node_modules` CI speed in `addon-registry`).
   - In `scripts/build-registry.mjs`: delete the hand-written ~280-line duplicate schema regex/field validator (`validateVariant`, `validateExternalExecutable`, `VALID_CATEGORIES`, `VALID_STRATEGIES`, etc.) while preserving the exported `validateManifest(manifest, fileName, errors)` signature:
@@ -30,7 +30,7 @@ Eliminate long-term schema drift between `packages/yume-addons/src/manifest-pars
   - Update `D:\Projects\addon-registry\.github\workflows\registry.yml`: add `'scripts/vendor/**'` to `on.push.paths` (lines 9-11) so vendor validator updates trigger CI, and add a `node --test scripts/verify-hashes.test.mjs` step to the `validate` job (lines 18-48).
   - Add concise `D:\Projects\addon-registry\AGENTS.md` stating that `scripts/vendor/manifest-validator.mjs` is generated from `yumeshelf/YumeShelf` (`packages/yume-addons`) and MUST NOT be edited by hand.
 
-- [ ] 3. **Cross-Repo Bundle & Registry Validator Parity Tests**:
+- [x] 3. **Cross-Repo Bundle & Registry Validator Parity Tests**:
   - **Files:** **[NEW]** [manifest-validator-bundle.test.ts](file:///d:/Projects/YumeShelf/packages/yume-addons/tests/manifest-validator-bundle.test.ts), **[MODIFY]** [verify-hashes.test.mjs](file:///d:/Projects/addon-registry/scripts/verify-hashes.test.mjs)
   - In `manifest-validator-bundle.test.ts`: assert `dist/manifest-validator.mjs` exists after build, contains zero non-`node:` import specifiers, and dynamically imports cleanly to validate valid/invalid manifests (including strategy-free capability manifests with `actions` + `directorySwap` + `itemsSchema` + `pinnedActions` + `cleanOnExitDefault`, plus legacy v1 `strategy` manifests).
   - In `D:\Projects\addon-registry\scripts\verify-hashes.test.mjs`:
@@ -42,11 +42,11 @@ Eliminate long-term schema drift between `packages/yume-addons/src/manifest-pars
       - All existing manifests in `addons/` continue to pass `node scripts/build-registry.mjs --check`.
 
 ## Acceptance Criteria
-- [ ] `packages/yume-addons` builds `dist/manifest-validator.mjs` with zero non-`node:` runtime imports, exporting `parseAddonManifest` and `AddonError`.
-- [ ] `D:\Projects\addon-registry\scripts\build-registry.mjs` delegates all manifest schema validation to `scripts/vendor/manifest-validator.mjs` (`parseAddonManifest(..., { source: 'registry' })`), retaining only registry-level filename/uniqueness/sorting checks while removing duplicate hand-written schema validators.
-- [ ] Both `packages/yume-addons/AGENTS.md` and `D:\Projects\addon-registry\AGENTS.md` document the single-source validator sync invariant.
-- [ ] All existing manifests in `D:\Projects\addon-registry\addons\` pass `node scripts/build-registry.mjs --check` with zero regressions, and both standalone and registry test suites pass.
-- [ ] Execute automated verification commands below.
+- [x] `packages/yume-addons` builds `dist/manifest-validator.mjs` with zero non-`node:` runtime imports, exporting `parseAddonManifest` and `AddonError`.
+- [x] `D:\Projects\addon-registry\scripts\build-registry.mjs` delegates all manifest schema validation to `scripts/vendor/manifest-validator.mjs` (`parseAddonManifest(..., { source: 'registry' })`), retaining only registry-level filename/uniqueness/sorting checks while removing duplicate hand-written schema validators.
+- [x] Both `packages/yume-addons/AGENTS.md` and `D:\Projects\addon-registry\AGENTS.md` document the single-source validator sync invariant.
+- [x] All existing manifests in `D:\Projects\addon-registry\addons\` pass `node scripts/build-registry.mjs --check` with zero regressions, and both standalone and registry test suites pass.
+- [x] Execute automated verification commands below.
 
 ## Verification Command
 ```bash
