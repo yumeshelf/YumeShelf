@@ -42,6 +42,7 @@ export default defineConfig({
       '@yumeshelf/translator/bergamot': path.resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
       '@yumeshelf/translator/types': path.resolve(__dirname, 'packages/yume-translator/src/types.ts'),
       '@yumeshelf/translator': path.resolve(__dirname, 'packages/yume-translator/src/index.ts'),
+      '@yumeshelf/addons/capabilities': path.resolve(__dirname, 'packages/yume-addons/src/capabilities.ts'),
       '@yumeshelf/addons': path.resolve(__dirname, 'packages/yume-addons/src/index.ts'),
       '@yumeshelf/playtime': path.resolve(__dirname, 'packages/yume-playtime/src/index.ts'),
     },

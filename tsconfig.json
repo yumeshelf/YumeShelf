@@ -22,6 +22,7 @@
       "@yumeshelf/translator/bergamot": ["./packages/yume-translator/src/bergamot/index.ts"],
       "@yumeshelf/translator/types": ["./packages/yume-translator/src/types.ts"],
       "@yumeshelf/translator": ["./packages/yume-translator/src/index.ts"],
+      "@yumeshelf/addons/capabilities": ["./packages/yume-addons/src/capabilities.ts"],
       "@yumeshelf/addons": ["./packages/yume-addons/src/index.ts"],
       "@yumeshelf/playtime": ["./packages/yume-playtime/src/index.ts"]
     }
