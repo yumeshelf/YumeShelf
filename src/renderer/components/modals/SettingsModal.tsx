@@ -1303,7 +1303,8 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {strings.settings_tab_general || 'General'}
+                <SettingsSidebarIcon tabId="general" />
+                <span>{strings.settings_tab_general || 'General'}</span>
               </h3>
               <SettingsGeneralTab
                 language={language}
@@ -1327,7 +1328,8 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {strings.settings_tab_system_only || 'System'}
+                <SettingsSidebarIcon tabId="system" />
+                <span>{strings.settings_tab_system_only || 'System'}</span>
               </h3>
               <SettingsSystemTab
                 language={language}
@@ -1352,9 +1354,12 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {exposeBetaOptions
-                  ? strings.settings_tab_library || 'Library & Categories'
-                  : strings.settings_tab_library_only || 'Library'}
+                <SettingsSidebarIcon tabId="library" />
+                <span>
+                  {exposeBetaOptions
+                    ? strings.settings_tab_library || 'Library & Categories'
+                    : strings.settings_tab_library_only || 'Library'}
+                </span>
               </h3>
               <SettingsLibraryTab
                 language={language}
@@ -1449,7 +1454,8 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {strings.settings_tab_save_editor || 'Save Editor'}
+                <SettingsSidebarIcon tabId="save-editor" />
+                <span>{strings.settings_tab_save_editor || 'Save Editor'}</span>
               </h3>
               <SettingsSaveEditorTab
                 strings={strings}
@@ -1479,7 +1485,8 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {strings.settings_tab_addons || 'Add-ons'}
+                <SettingsSidebarIcon tabId="addons" />
+                <span>{strings.settings_tab_addons || 'Add-ons'}</span>
               </h3>
               <SettingsAddonsTab
                 strings={strings}
@@ -1511,7 +1518,8 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {strings.settings_tab_mascot || 'Yume-chan'}
+                <SettingsSidebarIcon tabId="mascot" />
+                <span>{strings.settings_tab_mascot || 'Yume-chan'}</span>
               </h3>
               <SettingsMascotTab
                 language={language}
@@ -1536,7 +1544,8 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {strings.settings_tab_updates || 'Updates'}
+                <SettingsSidebarIcon tabId="updates" />
+                <span>{strings.settings_tab_updates || 'Updates'}</span>
               </h3>
               <SettingsUpdatesTab
                 language={language}
@@ -1565,7 +1574,8 @@ export function SettingsModal({
               className="settings-section-block"
             >
               <h3 className="settings-section-heading">
-                {strings.about_modal_title || 'About & Credits'}
+                <SettingsSidebarIcon tabId="about" />
+                <span>{strings.about_modal_title || 'About & Credits'}</span>
               </h3>
               <AboutContent electronAPI={api} version={appVersion} />
             </section>

@@ -155,10 +155,18 @@
 }
 
 .settings-section-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin: 0 0 12px;
     font-size: 15px;
     font-weight: 600;
     color: var(--text-main);
+}
+
+.settings-section-heading .settings-nav-icon {
+    width: 17px;
+    height: 17px;
 }
 
 .settings-section-separator {
