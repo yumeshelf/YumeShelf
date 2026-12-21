@@ -114,6 +114,20 @@ export class AddonDocFetcher {
     });
   }
 
+  private async findCatalogManifest(addonId: string): Promise<AddonManifest | undefined> {
+    const lastKnown = this.getLastKnownCatalog?.();
+    if (lastKnown) {
+      const hit = lastKnown.find((entry) => entry.id === addonId);
+      if (hit) return hit;
+    }
+    const cached = await this.registryClient.loadCache(this.registryCachePath);
+    if (cached) {
+      this.setLastKnownCatalog?.(cached.addons);
+      return cached.addons.find((entry) => entry.id === addonId);
+    }
+    return undefined;
+  }
+
   public async getDoc(addonId: string, docType: AddonDocType): Promise<string | null> {
     assertValidAddonId(addonId);
     if (!Object.hasOwn(DOC_TYPE_CONFIG, docType)) {
@@ -126,17 +140,7 @@ export class AddonDocFetcher {
 
     let manifest: AddonManifest | undefined = installedRecord?.manifest;
     if (!manifest) {
-      const lastKnown = this.getLastKnownCatalog?.();
-      if (lastKnown) {
-        manifest = lastKnown.find((entry) => entry.id === addonId);
-      }
-      if (!manifest) {
-        const cached = await this.registryClient.loadCache(this.registryCachePath);
-        if (cached) {
-          this.setLastKnownCatalog?.(cached.addons);
-          manifest = cached.addons.find((entry) => entry.id === addonId);
-        }
-      }
+      manifest = await this.findCatalogManifest(addonId);
     }
 
     if (!installedRecord && !manifest) {
@@ -211,7 +215,11 @@ export class AddonDocFetcher {
       }
     }
 
-    const remoteUrl = manifest?.[remoteKey];
+    let remoteUrl = manifest?.[remoteKey];
+    if (!remoteUrl && installedRecord?.manifest) {
+      const catalogManifest = await this.findCatalogManifest(addonId);
+      remoteUrl = catalogManifest?.[remoteKey];
+    }
     if (!remoteUrl) {
       return null;
     }

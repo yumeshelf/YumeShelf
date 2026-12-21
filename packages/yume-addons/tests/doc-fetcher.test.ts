@@ -551,4 +551,48 @@ describe('AddonDocFetcher (in-memory headless)', () => {
       'Expected reader.releaseLock() on mid-stream abort'
     );
   });
+
+  it('falls back to catalog doc URL when installed manifest lacks remoteUrl and local doc is absent', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const addonsDir = '/addons';
+    const installedStore = new InstalledAddonStore(`${addonsDir}/installed.json`, fs);
+    const registryClient = new AddonRegistryClient(fs);
+
+    const installedManifest = makeManifest({
+      readmeUrl: undefined,
+      licenseUrl: undefined,
+    });
+    const catalogManifest = makeManifest({
+      readmeUrl: 'https://raw.githubusercontent.com/yumeshelf/sample-addon/main/README.md',
+      licenseUrl: 'https://raw.githubusercontent.com/yumeshelf/sample-addon/main/LICENSE',
+    });
+
+    const record = makeInstalledRecord(addonsDir, installedManifest);
+    await fs.mkdir(record.installDir, { recursive: true });
+    await installedStore.upsert(record);
+
+    const requestedUrls: string[] = [];
+    const fetcher = new AddonDocFetcher({
+      addonsDir,
+      fs,
+      installedStore,
+      registryClient,
+      ssrfValidator: makePublicSsrfValidator(),
+      getLastKnownCatalog: () => [catalogManifest],
+      fetchFn: (async (url: string | URL | Request) => {
+        const u = String(url);
+        requestedUrls.push(u);
+        return new Response(u.endsWith('LICENSE') ? 'MIT from catalog' : '# README from catalog', {
+          status: 200,
+        });
+      }) as typeof fetch,
+    });
+
+    assert.equal(await fetcher.getDoc('sample-addon', 'readme'), '# README from catalog');
+    assert.equal(await fetcher.getDoc('sample-addon', 'license'), 'MIT from catalog');
+    assert.deepEqual(requestedUrls, [
+      'https://raw.githubusercontent.com/yumeshelf/sample-addon/main/README.md',
+      'https://raw.githubusercontent.com/yumeshelf/sample-addon/main/LICENSE',
+    ]);
+  });
 });

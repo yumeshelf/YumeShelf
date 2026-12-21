@@ -159,6 +159,76 @@ describe('AddonRegistryClient', () => {
     );
     assert.equal(await fs.exists(cachePath), true);
   });
+
+  it('sends If-None-Match, reuses cache on 304, and skips disk write when contentSha256 and etag are unchanged', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/cache', { recursive: true });
+    const cachePath = '/cache/addons.json';
+    const payload = JSON.stringify({ addons: [SAMPLE_MANIFEST] });
+
+    let writeCount = 0;
+    const origWriteAtomic = fs.writeFileAtomic.bind(fs);
+    fs.writeFileAtomic = async (p, d) => {
+      writeCount += 1;
+      return origWriteAtomic(p, d);
+    };
+
+    const seenIfNoneMatch: Array<string | null> = [];
+    let mode: 'initial' | 'not-modified' | 'same-body' | 'updated' = 'initial';
+
+    const client = new AddonRegistryClient(fs, {
+      ssrfValidator: makePublicValidator(),
+      nowFn: () => 1_700_000_000_000,
+      fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+        const hdrs = new Headers(init?.headers);
+        seenIfNoneMatch.push(hdrs.get('if-none-match'));
+        if (mode === 'initial' || mode === 'same-body') {
+          return new Response(payload, {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag: '"v1"' },
+          });
+        }
+        if (mode === 'not-modified') {
+          return new Response(null, { status: 304 });
+        }
+        return new Response(
+          JSON.stringify({ addons: [{ ...SAMPLE_MANIFEST, description: 'Updated' }] }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag: '"v2"' },
+          }
+        );
+      }) as typeof fetch,
+    });
+
+    const first = await client.fetchRegistry(cachePath);
+    assert.equal(first.etag, '"v1"');
+    assert.match(first.contentSha256 ?? '', /^[a-f0-9]{64}$/);
+    assert.equal(writeCount, 1);
+    assert.equal(seenIfNoneMatch[0], null);
+
+    // 304 Not Modified -> sends If-None-Match, returns cache, skips write
+    mode = 'not-modified';
+    const second = await client.fetchRegistry(cachePath);
+    assert.equal(seenIfNoneMatch[1], '"v1"');
+    assert.equal(second.etag, '"v1"');
+    assert.equal(writeCount, 1);
+
+    // 200 with identical body & etag -> skips write
+    mode = 'same-body';
+    const third = await client.fetchRegistry(cachePath);
+    assert.equal(seenIfNoneMatch[2], '"v1"');
+    assert.equal(third.contentSha256, first.contentSha256);
+    assert.equal(writeCount, 1);
+
+    // 200 with updated body -> writes updated cache
+    mode = 'updated';
+    const fourth = await client.fetchRegistry(cachePath);
+    assert.equal(fourth.etag, '"v2"');
+    assert.equal(fourth.addons[0].description, 'Updated');
+    assert.notEqual(fourth.contentSha256, first.contentSha256);
+    assert.equal(writeCount, 2);
+  });
 });
 
 describe('InstalledAddonStore', () => {
