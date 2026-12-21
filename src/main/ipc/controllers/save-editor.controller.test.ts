@@ -2673,4 +2673,63 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             }
         });
     });
+
+    describe('wrapped game engineExePath resolution in IPC handlers', () => {
+        it('passes record.engineExePath when present and falls back to record.exePath otherwise', async () => {
+            const mockLibraryState: any = {
+                getGameRecord: vi.fn(async (key: string) => {
+                    if (key === 'wrapped') {
+                        return {
+                            name: 'Wrapped',
+                            exePath: 'C:\\Games\\Wrapped\\start.exe',
+                            engineExePath: 'C:\\Games\\Wrapped\\sub\\RPG_RT.EXE',
+                            saveFolderOverride: undefined,
+                        };
+                    }
+                    return {
+                        name: 'Plain',
+                        exePath: 'C:\\Games\\Plain\\Game.exe',
+                        saveFolderOverride: undefined,
+                    };
+                }),
+            };
+            const mockSaveFolderResolver: any = {
+                resolveSaveFolder: vi.fn(async (exePath: string) => ({
+                    path: path.join(path.dirname(exePath), 'save'),
+                    engine: 'rpg-2000',
+                    confidence: 'high',
+                    source: 'deterministic',
+                })),
+            };
+            const mockDialog: any = {
+                showSaveDialog: vi.fn(async () => ({ canceled: true, filePath: '' })),
+            };
+            const mockShell: any = {
+                openPath: vi.fn(async () => ''),
+            };
+
+            const { handlers } = createIpcHarness({
+                libraryState: mockLibraryState,
+                saveFolderResolver: mockSaveFolderResolver,
+                dialog: mockDialog,
+                shell: mockShell,
+            });
+
+            await handlers.get('get-save-folder')!({}, 'wrapped');
+            await handlers.get('get-save-folder')!({}, 'plain');
+            await handlers.get('save-editor:export-json')!({}, { gameKey: 'wrapped', defaultFileName: 'out.json', content: '{}' });
+            await handlers.get('save-editor:export-json')!({}, { gameKey: 'plain', defaultFileName: 'out.json', content: '{}' });
+            await handlers.get('save-folder:open')!({}, 'wrapped');
+            await handlers.get('save-folder:open')!({}, 'plain');
+
+            expect(mockSaveFolderResolver.resolveSaveFolder.mock.calls.map((c: any[]) => c[0])).toEqual([
+                'C:\\Games\\Wrapped\\sub\\RPG_RT.EXE',
+                'C:\\Games\\Plain\\Game.exe',
+                'C:\\Games\\Wrapped\\sub\\RPG_RT.EXE',
+                'C:\\Games\\Plain\\Game.exe',
+                'C:\\Games\\Wrapped\\sub\\RPG_RT.EXE',
+                'C:\\Games\\Plain\\Game.exe',
+            ]);
+        });
+    });
 });

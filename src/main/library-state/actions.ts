@@ -4,6 +4,7 @@ import {
     isSafeRecordKey,
     DANGEROUS_KEYS,
     normalizeLibraryConfigShape,
+    normalizePathForComparison,
     WRAPPER_DIRECTORY_NAMES,
     adaptFileSystem,
     type LibraryConfig
@@ -1320,6 +1321,11 @@ export async function addManualGameCore(
                 : (platform === 'darwin' ? 'macos' : (platform === 'win32' ? 'windows' : 'linux')));
 
         const normalizedExistingAddons = normalizeGameAddons(existing?.addons);
+        const hadExistingEngineExe = typeof existing?.engineExePath === 'string' && existing.engineExePath.trim().length > 0;
+        const exePathChanged = normalizePathForComparison(exePath, platform) !== normalizePathForComparison(existing?.exePath || '', platform);
+        const resolvedEngine = inspectedProfile
+            ? (YumeEngine.formatEngineName(inspectedProfile) ?? null)
+            : ((hadExistingEngineExe || exePathChanged) ? null : (existing?.engine ?? null));
         const updatedRecord: Record<string, any> = {
             ...(existing || {}),
             folderPath,
@@ -1331,7 +1337,7 @@ export async function addManualGameCore(
             playtime: existing ? existing.playtime ?? 0 : 0,
             lastPlayed: existing ? existing.lastPlayed ?? 0 : 0,
             dateAdded: existing ? existing.dateAdded || Date.now() : Date.now(),
-            engine: inspectedProfile ? (YumeEngine.formatEngineName(inspectedProfile) ?? null) : (existing?.engine ?? null),
+            engine: resolvedEngine,
             saveFolderOverride: existing ? existing.saveFolderOverride : undefined,
             sizeBytes: typeof existing?.sizeBytes === 'number' ? existing.sizeBytes : undefined,
             sizeMtime: typeof existing?.sizeMtime === 'number' ? existing.sizeMtime : undefined,
@@ -1340,6 +1346,12 @@ export async function addManualGameCore(
             manual: true,
             platform: targetPlatformCategory
         };
+        delete updatedRecord.engineExePath;
+        if (inspectedProfile) {
+            updatedRecord.engineRulesVersion = YumeEngine.ENGINE_RULES_VERSION;
+        } else {
+            delete updatedRecord.engineRulesVersion;
+        }
         if (normalizedExistingAddons) {
             updatedRecord.addons = normalizedExistingAddons;
         } else {

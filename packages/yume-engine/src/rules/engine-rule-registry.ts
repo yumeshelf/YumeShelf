@@ -18,7 +18,7 @@ import { ClassicVisualNovelRules } from './rules-classic-vn.js';
  * Monotonic version stamp for engine classification rules.
  * Bump when detection rules expand so hosts re-inspect cached `engine: null` records once.
  */
-export const ENGINE_RULES_VERSION = 2;
+export const ENGINE_RULES_VERSION = 3;
 
 export class EngineRuleRegistry {
   private rules: EngineClassificationRule[] = [];

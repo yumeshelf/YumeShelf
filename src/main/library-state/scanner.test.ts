@@ -16,6 +16,7 @@ import {
   clampLibraryMaxDepth,
   collectGameCandidates,
   collectGameCandidatesDetailed,
+  resolveEffectiveEngineExePath,
   type LibraryConfig,
 } from './scanner';
 
@@ -391,5 +392,105 @@ describe('shared object-guards', () => {
     expect(sharedIsPlainObject({ a: 1 })).toBe(true);
     expect(sharedIsPlainObject(Object.create(null))).toBe(true);
     expect(isPlainObject).toBe(sharedIsPlainObject);
+  });
+});
+
+describe('wrapped game engineExePath resolution', () => {
+  function makeVirtualFs(tree: Record<string, string[]>) {
+    const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+    const map = new Map<string, string[]>();
+    for (const [k, v] of Object.entries(tree)) {
+      map.set(normalize(k), v);
+    }
+    return {
+      readdir: vi.fn(async (dir: string) => {
+        const key = normalize(dir);
+        const entries = map.get(key) || [];
+        return entries.map((name) => {
+          const childPath = `${key}/${name}`;
+          const isDir = map.has(childPath);
+          return {
+            name,
+            isFile: () => !isDir,
+            isDirectory: () => isDir,
+          };
+        });
+      }),
+      stat: vi.fn(async (p: string) => {
+        const key = normalize(p);
+        const isDir = map.has(key);
+        return {
+          isFile: () => !isDir,
+          isDirectory: () => isDir,
+          size: 1024,
+          mtimeMs: 1000,
+        };
+      }),
+    };
+  }
+
+  it('Case B attaches nested candidate exePath as engineExePath while keeping direct wrapper exePath', async () => {
+    const vfs = makeVirtualFs({
+      '/lib': ['ochiba-daichi'],
+      '/lib/ochiba-daichi': ['start.exe', 'ochiba'],
+      '/lib/ochiba-daichi/ochiba': ['RPG_RT.EXE'],
+    });
+    const res = await collectGameCandidatesDetailed(vfs, '/lib', '/lib', 0, 5, 'win32');
+    expect(res.candidates).toHaveLength(1);
+    const c = res.candidates[0];
+    expect(c.folderPath.replace(/\\/g, '/')).toBe('/lib/ochiba-daichi');
+    expect(c.exePath.replace(/\\/g, '/')).toBe('/lib/ochiba-daichi/start.exe');
+    expect(c.engineExePath?.replace(/\\/g, '/')).toBe('/lib/ochiba-daichi/ochiba/RPG_RT.EXE');
+  });
+
+  it('Case B forwards deepest engineExePath through multi-level wrappers and wrapper directory promotion', async () => {
+    const multiLevelFs = makeVirtualFs({
+      '/lib': ['OuterGame'],
+      '/lib/OuterGame': ['launcher.exe', 'mid'],
+      '/lib/OuterGame/mid': ['mid.exe', 'deep'],
+      '/lib/OuterGame/mid/deep': ['RPG_RT.EXE'],
+    });
+    const multiRes = await collectGameCandidatesDetailed(multiLevelFs, '/lib', '/lib', 0, 5, 'win32');
+    expect(multiRes.candidates).toHaveLength(1);
+    expect(multiRes.candidates[0].exePath.replace(/\\/g, '/')).toBe('/lib/OuterGame/launcher.exe');
+    expect(multiRes.candidates[0].engineExePath?.replace(/\\/g, '/')).toBe('/lib/OuterGame/mid/deep/RPG_RT.EXE');
+
+    const promotedFs = makeVirtualFs({
+      '/lib': ['PromotedGame'],
+      '/lib/PromotedGame': ['bin'],
+      '/lib/PromotedGame/bin': ['start.exe', 'inner'],
+      '/lib/PromotedGame/bin/inner': ['RPG_RT.EXE'],
+    });
+    const promotedRes = await collectGameCandidatesDetailed(promotedFs, '/lib', '/lib', 0, 5, 'win32');
+    expect(promotedRes.candidates).toHaveLength(1);
+    expect(promotedRes.candidates[0].folderPath.replace(/\\/g, '/')).toBe('/lib/PromotedGame');
+    expect(promotedRes.candidates[0].exePath.replace(/\\/g, '/')).toBe('/lib/PromotedGame/bin/start.exe');
+    expect(promotedRes.candidates[0].engineExePath?.replace(/\\/g, '/')).toBe('/lib/PromotedGame/bin/inner/RPG_RT.EXE');
+  });
+
+  it('Case B preserves macOS native .app precedence over non-native root exe', async () => {
+    const macFs = makeVirtualFs({
+      '/lib': ['MacGame'],
+      '/lib/MacGame': ['helper.exe', 'Game.app'],
+      '/lib/MacGame/Game.app': [],
+    });
+    const res = await collectGameCandidatesDetailed(macFs, '/lib', '/lib', 0, 5, 'darwin');
+    expect(res.candidates).toHaveLength(1);
+    expect(res.candidates[0].platform).toBe('macos');
+    expect(res.candidates[0].exePath.replace(/\\/g, '/')).toBe('/lib/MacGame/Game.app/Contents/MacOS/Game');
+    expect(res.candidates[0].engineExePath).toBeUndefined();
+  });
+
+  it('resolveEffectiveEngineExePath trims valid values and falls back to exePath for empty/whitespace/non-string', () => {
+    expect(resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe', engineExePath: '  C:/g/sub/RPG_RT.EXE  ' }))
+      .toBe('C:/g/sub/RPG_RT.EXE');
+    expect(resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe', engineExePath: '   ' }))
+      .toBe('C:/g/start.exe');
+    expect(resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe', engineExePath: '' }))
+      .toBe('C:/g/start.exe');
+    expect(resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe', engineExePath: null as any }))
+      .toBe('C:/g/start.exe');
+    expect(resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe' }))
+      .toBe('C:/g/start.exe');
   });
 });
