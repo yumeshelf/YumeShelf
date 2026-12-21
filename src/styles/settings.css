@@ -65,6 +65,9 @@
 }
 
 .settings-nav-btn {
+    display: flex;
+    align-items: center;
+    gap: 9px;
     text-align: left;
     background: transparent;
     border: none;
@@ -75,6 +78,12 @@
     font-weight: 500;
     cursor: pointer;
     transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.settings-nav-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
 }
 
 .settings-nav-btn:hover {
@@ -146,10 +155,18 @@
 }
 
 .settings-section-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin: 0 0 12px;
     font-size: 15px;
     font-weight: 600;
     color: var(--text-main);
+}
+
+.settings-section-heading .settings-nav-icon {
+    width: 17px;
+    height: 17px;
 }
 
 .settings-section-separator {
@@ -635,9 +652,9 @@
 }
 
 .library-path-action-btn.remove-btn:hover {
-    color: #f66;
-    border-color: rgba(255, 100, 100, 0.3);
-    background: rgba(255, 100, 100, 0.08);
+    color: #ffffff;
+    border-color: var(--danger-btn-bg);
+    background: var(--danger-btn-bg);
 }
 
 .library-path-action-btn:disabled {
@@ -932,15 +949,15 @@
 }
 
 .category-delete-confirm-popover .danger-btn {
-    background: rgba(255, 74, 74, 0.18);
-    color: #ff5c5c;
-    border: 1px solid rgba(255, 74, 74, 0.35);
+    background: var(--danger-btn-bg, #e03131);
+    color: #ffffff;
+    border: 1px solid var(--danger-btn-bg, #e03131);
 }
 
 .category-delete-confirm-popover .danger-btn:hover {
-    background: var(--danger-btn-bg, #e03131);
+    background: var(--danger-btn-hover-bg, #c92a2a);
     color: #ffffff;
-    border-color: var(--danger-btn-bg, #e03131);
+    border-color: var(--danger-btn-hover-bg, #c92a2a);
 }
 
 .category-delete-confirm-popover .danger-btn[aria-disabled="true"],
@@ -1080,6 +1097,11 @@
     align-items: center;
     gap: 0.5rem;
     flex-wrap: wrap;
+}
+
+.settings-action-btn-match {
+    min-width: 9.5rem;
+    text-align: center;
 }
 
 .settings-save-editor-actions [aria-disabled="true"],
@@ -1244,8 +1266,8 @@
 
 .bergamot-lang-pill:hover,
 .bergamot-lang-pill.is-active {
-    background: var(--hover-bg);
-    border-color: var(--accent);
+    background: var(--menu-active-bg);
+    border-color: var(--border-color);
 }
 
 .bergamot-lang-pill.is-selected {

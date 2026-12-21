@@ -757,7 +757,7 @@ export function BergamotModelPanel({
         <div className="setting-control-zone settings-save-editor-actions bergamot-model-actions">
           <button
             type="button"
-            className="secondary-btn"
+            className="secondary-btn settings-action-btn-match"
             aria-disabled={!isLoaded || isUnloading}
             onClick={() => {
               if (!isLoaded || isUnloading) return;

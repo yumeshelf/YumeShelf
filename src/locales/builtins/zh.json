@@ -662,6 +662,8 @@
     "addons_toast_import_success": "已导入 {name}。",
     "addons_toast_import_failed": "导入压缩包失败：{error}",
     "addons_toast_pin_failed": "更新固定状态失败：{error}",
+    "addons_toast_pinned": "已固定 {name}。",
+    "addons_toast_unpinned": "已取消固定 {name}。",
     "addons_toast_auto_update_failed": "更新自动更新设置失败：{error}",
     "addons_toast_updates_applied": "已更新 {count} 个扩展。",
     "addons_toast_updates_available": "有 {count} 个可用更新。",

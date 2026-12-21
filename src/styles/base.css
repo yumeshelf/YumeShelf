@@ -62,6 +62,11 @@ body {
     margin-top: 8px;
 }
 
+/* Shared filled button primitives (see theme.css for the filled-only palette rules).
+ * Primary: solid var(--accent) + #ffffff.
+ * Secondary: solid var(--hover-bg) + var(--text-main).
+ * Danger (.danger-btn in modals.css): solid var(--danger-btn-bg) + #ffffff.
+ */
 .primary-btn {
     background: var(--accent);
     color: #ffffff;
@@ -86,7 +91,7 @@ body {
 }
 
 .secondary-btn {
-    background: transparent;
+    background: var(--hover-bg);
     border: 1px solid var(--border-color);
     color: var(--text-main);
     padding: 8px 18px;
@@ -99,7 +104,7 @@ body {
 
 .secondary-btn:hover {
     border-color: var(--text-sub);
-    background: var(--hover-bg);
+    background: var(--menu-active-bg);
 }
 
 .small-btn.secondary-btn {

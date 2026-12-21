@@ -76,7 +76,7 @@ describe('UpdatesReviewModal', () => {
       });
     });
 
-    const reviewBtn = screen.getByRole('button', { name: 'Review updates' });
+    const reviewBtn = screen.getByRole('button', { name: 'Preview' });
     fireEvent.click(reviewBtn);
 
     const dialog = screen.getByRole('dialog');
@@ -113,7 +113,7 @@ describe('UpdatesReviewModal', () => {
       });
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Review updates' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
 
     act(() => {

@@ -661,6 +661,8 @@
     "addons_toast_import_success": "{name} をインポートしました。",
     "addons_toast_import_failed": "アーカイブのインポートに失敗しました: {error}",
     "addons_toast_pin_failed": "ピン留め状態の更新に失敗しました: {error}",
+    "addons_toast_pinned": "{name} をピン留めしました。",
+    "addons_toast_unpinned": "{name} のピン留めを解除しました。",
     "addons_toast_auto_update_failed": "自動更新設定の更新に失敗しました: {error}",
     "addons_toast_updates_applied": "{count} 件のアドオンを更新しました。",
     "addons_toast_updates_available": "{count} 件の更新が利用可能です。",

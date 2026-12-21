@@ -23,6 +23,7 @@ import {
   type UseAddonsManagerResult,
 } from '../../hooks/useAddonsManager';
 import { AddonDetailView, type AddonDetailSubTab } from './AddonDetailView';
+import { AddonPinButton } from './AddonPinButton';
 import { AddonRequestView } from './AddonRequestView';
 import { AddonsGameTab } from './AddonsGameTab';
 import { Modal } from './Modal';
@@ -594,7 +595,17 @@ export function AddonsManagerModal({
 
   const handleTogglePin = async (record: InstalledAddonRecord) => {
     if (manager.pendingById[record.id]) return;
-    await manager.setPinned(record.id, !record.pinned);
+    const nextPinned = !record.pinned;
+    const ok = await manager.setPinned(record.id, nextPinned);
+    if (ok) {
+      const name = record.manifest?.name ?? record.id;
+      showToast?.(
+        formatTemplate(
+          nextPinned ? strings.addons_toast_pinned : strings.addons_toast_unpinned,
+          { name }
+        )
+      );
+    }
   };
 
   const handleToggleAutoUpdate = async (record: InstalledAddonRecord) => {
@@ -1079,19 +1090,15 @@ export function AddonsManagerModal({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          className={`addons-btn ${record.pinned ? 'is-active' : ''}`}
-                          aria-pressed={record.pinned}
-                          aria-label={formatTemplate(
+                        <AddonPinButton
+                          pinned={record.pinned}
+                          label={formatTemplate(
                             record.pinned ? strings.addons_unpin_aria : strings.addons_pin_aria,
                             { name: displayName }
                           )}
-                          aria-disabled={isPending}
+                          disabled={isPending}
                           onClick={() => void handleTogglePin(record)}
-                        >
-                          {record.pinned ? strings.addons_unpin : strings.addons_pin}
-                        </button>
+                        />
 
                         <button
                           ref={(el) => {

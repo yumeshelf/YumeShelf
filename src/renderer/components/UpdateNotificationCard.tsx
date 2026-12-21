@@ -5,6 +5,7 @@ import type { ElectronAPI } from '../../shared/types/ipc';
 import { useLocaleStrings } from '../i18n/locale-strings';
 import type { AppUpdateNotification } from '../providers/NotificationProvider';
 import type { UiStorageAdapter } from '../state/ui-runtime-state';
+import { formatBytes } from '../utils/formatting';
 
 export interface UpdateNotificationCardProps {
   update: AppUpdateNotification;
@@ -13,7 +14,6 @@ export interface UpdateNotificationCardProps {
   onOpenDownloadPage: () => Promise<void>;
   onInstall: () => Promise<void>;
   onReviewUpdates?: () => void;
-  onOptOut?: () => Promise<void> | void;
   fallbackFocusRef?: React.RefObject<HTMLElement | null>;
   electronAPI?: ElectronAPI;
   storage?: UiStorageAdapter;
@@ -26,7 +26,6 @@ export function UpdateNotificationCard({
   onOpenDownloadPage,
   onInstall,
   onReviewUpdates,
-  onOptOut,
   fallbackFocusRef,
   electronAPI,
   storage,
@@ -157,118 +156,125 @@ export function UpdateNotificationCard({
       <h2 className="update-notification-title">
         {update.releaseName || 'New version available'}
       </h2>
-      {update.phase === 'downloading' && (
-        <div className="update-notification-progress-container" style={{ display: 'block', margin: '5px 0' }}>
-          <div
-            className="loading-progress-track"
-            role="progressbar"
-            aria-valuenow={Math.round((update.progress ?? 0) * 100)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
+      {update.phase === 'downloading' && (() => {
+        const percent = Math.round((update.progress ?? 0) * 100);
+        const downloadedLabel =
+          update.downloaded !== undefined ? formatBytes(update.downloaded) : '';
+        const totalLabel = update.total !== undefined ? formatBytes(update.total) : '';
+        const sizeSummary =
+          downloadedLabel && totalLabel
+            ? `${downloadedLabel} / ${totalLabel}`
+            : downloadedLabel;
+        const speedLabel =
+          update.bytesPerSecond !== undefined && update.bytesPerSecond > 0
+            ? `${formatBytes(update.bytesPerSecond)}/s`
+            : '';
+        const metaLeft = [sizeSummary, speedLabel].filter(Boolean).join(' • ');
+        return (
+          <div className="update-notification-progress-container" style={{ display: 'block', margin: '5px 0' }}>
             <div
-              className="loading-progress-bar"
-              style={{ width: `${Math.round((update.progress ?? 0) * 100)}%`, animation: 'none' }}
-            />
+              className="loading-progress-track"
+              role="progressbar"
+              aria-valuenow={percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="loading-progress-bar"
+                style={{ width: `${percent}%`, animation: 'none' }}
+              />
+            </div>
+            <div className="update-notification-progress-meta">
+              <span>{metaLeft}</span>
+              <span>{percent}%</span>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       {update.phase === 'error' && update.error && (
         <p className="update-notification-message update-notification-error" role="alert">
           {update.error}
         </p>
       )}
-      <div className="update-notification-actions">
-        {onOptOut && (
+      {update.phase !== 'downloading' && (
+        <div className="update-notification-actions">
           <button
+            ref={remindLaterBtnRef}
             type="button"
-            className="text-btn update-notification-tertiary"
-            id="update-notification-tertiary-btn"
+            className="small-btn secondary-btn"
             aria-disabled={isActionPending}
             style={isActionPending ? { pointerEvents: 'none' } : undefined}
-            onClick={() => {
-              if (!isActionPending) void onOptOut();
-            }}
+            onClick={handleDismiss}
           >
-            {strings.post_update_notification_opt_out || "Don't show again"}
+            {strings.update_notification_later || 'Remind me later'}
           </button>
-        )}
-        <button
-          ref={remindLaterBtnRef}
-          type="button"
-          className="small-btn secondary-btn"
-          aria-disabled={isActionPending}
-          style={isActionPending ? { pointerEvents: 'none' } : undefined}
-          onClick={handleDismiss}
-        >
-          {strings.update_notification_later || 'Remind later'}
-        </button>
-        {update.phase === 'error' && (
-          <button
-            type="button"
-            className="small-btn"
-            id="update-notification-primary-btn"
-            aria-disabled={isActionPending}
-            style={isActionPending ? { pointerEvents: 'none' } : undefined}
-            onClick={handleStartDownload}
-          >
-            Retry Download
-          </button>
-        )}
-        {update.phase === 'available' && onReviewUpdates && update.releaseNotes ? (
-          <button
-            type="button"
-            className="small-btn"
-            id="update-notification-primary-btn"
-            aria-disabled={isActionPending}
-            style={isActionPending ? { pointerEvents: 'none' } : undefined}
-            onClick={() => {
-              if (!isActionPending) onReviewUpdates();
-            }}
-          >
-            {strings.update_notification_review || 'Review updates'}
-          </button>
-        ) : (
-          <>
-            {update.phase === 'available' && update.downloadable && (
-              <button
-                type="button"
-                className="small-btn"
-                id="update-notification-primary-btn"
-                aria-disabled={isActionPending}
-                style={isActionPending ? { pointerEvents: 'none' } : undefined}
-                onClick={handleStartDownload}
-              >
-                {strings.update_notification_download || 'Download update'}
-              </button>
-            )}
-            {update.phase === 'available' && !update.downloadable && (
-              <button
-                type="button"
-                className="small-btn"
-                id="update-notification-primary-btn"
-                aria-disabled={isActionPending}
-                style={isActionPending ? { pointerEvents: 'none' } : undefined}
-                onClick={handleOpenDownloadPage}
-              >
-                {strings.update_notification_open_download_page || 'Open download page'}
-              </button>
-            )}
-          </>
-        )}
-        {update.phase === 'ready' && (
-          <button
-            type="button"
-            className="small-btn"
-            id="update-notification-primary-btn"
-            aria-disabled={isActionPending}
-            style={isActionPending ? { pointerEvents: 'none' } : undefined}
-            onClick={handleInstall}
-          >
-            {strings.update_notification_restart_and_update || 'Restart and Update'}
-          </button>
-        )}
-      </div>
+          {update.phase === 'error' && (
+            <button
+              type="button"
+              className="small-btn"
+              id="update-notification-primary-btn"
+              aria-disabled={isActionPending}
+              style={isActionPending ? { pointerEvents: 'none' } : undefined}
+              onClick={handleStartDownload}
+            >
+              Retry Download
+            </button>
+          )}
+          {update.phase === 'available' && onReviewUpdates && update.releaseNotes ? (
+            <button
+              type="button"
+              className="small-btn"
+              id="update-notification-primary-btn"
+              aria-disabled={isActionPending}
+              style={isActionPending ? { pointerEvents: 'none' } : undefined}
+              onClick={() => {
+                if (!isActionPending) onReviewUpdates();
+              }}
+            >
+              {strings.update_notification_review || 'Preview'}
+            </button>
+          ) : (
+            <>
+              {update.phase === 'available' && update.downloadable && (
+                <button
+                  type="button"
+                  className="small-btn"
+                  id="update-notification-primary-btn"
+                  aria-disabled={isActionPending}
+                  style={isActionPending ? { pointerEvents: 'none' } : undefined}
+                  onClick={handleStartDownload}
+                >
+                  {strings.update_notification_download || 'Download update'}
+                </button>
+              )}
+              {update.phase === 'available' && !update.downloadable && (
+                <button
+                  type="button"
+                  className="small-btn"
+                  id="update-notification-primary-btn"
+                  aria-disabled={isActionPending}
+                  style={isActionPending ? { pointerEvents: 'none' } : undefined}
+                  onClick={handleOpenDownloadPage}
+                >
+                  {strings.update_notification_open_download_page || 'Open download page'}
+                </button>
+              )}
+            </>
+          )}
+          {update.phase === 'ready' && (
+            <button
+              type="button"
+              className="small-btn"
+              id="update-notification-primary-btn"
+              aria-disabled={isActionPending}
+              style={isActionPending ? { pointerEvents: 'none' } : undefined}
+              onClick={handleInstall}
+            >
+              {strings.update_notification_restart_and_update || 'Restart and Update'}
+            </button>
+          )}
+        </div>
+      )}
     </section>
   );
 }
