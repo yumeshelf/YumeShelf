@@ -186,8 +186,7 @@ export function AddonsManagerModal({
 
   const [searchInput, setSearchInput] = useState('');
   const [committedSearch, setCommittedSearch] = useState('');
-  const [selectedEngine, setSelectedEngine] = useState(gameKey ? detectedGameEngine : '');
-  const [useGamePreFilter, setUseGamePreFilter] = useState(Boolean(gameKey));
+  const [selectedEngine, setSelectedEngine] = useState('');
   const [uninstallConfirm, setUninstallConfirm] = useState<{
     readonly addonId: string;
     readonly displayName: string;
@@ -269,8 +268,7 @@ export function AddonsManagerModal({
       setSelectedAddonId(null);
       setDetailInitialSubTab(undefined);
     }
-    setUseGamePreFilter(Boolean(gameKey));
-    setSelectedEngine(gameKey ? detectedGameEngine : '');
+    setSelectedEngine('');
     setSearchInput('');
     latestSearchInputRef.current = '';
     setCommittedSearch('');
@@ -338,8 +336,6 @@ export function AddonsManagerModal({
     return Array.from(engines).sort((a, b) => a.localeCompare(b));
   }, [catalogAddons, detectedGameEngine]);
 
-  const catalogCompatibility = resolvedCatalog?.compatibility;
-
   const isOfficialYumeShelfAddon = (repositoryUrl: string | undefined): boolean => {
     if (!repositoryUrl) {
       return false;
@@ -362,16 +358,6 @@ export function AddonsManagerModal({
     const thirdParty: Array<(typeof catalogAddons)[number]> = [];
 
     for (const addon of catalogAddons) {
-      if (useGamePreFilter && gameKey) {
-        if (catalogCompatibility && addon.id in catalogCompatibility) {
-          if (catalogCompatibility[addon.id] === 'incompatible') {
-            continue;
-          }
-        } else if (detectedGameEngine && !matchesEngineSelection(addon, detectedGameEngine)) {
-          continue;
-        }
-      }
-
       if (selectedEngine && !matchesEngineSelection(addon, selectedEngine)) {
         continue;
       }
@@ -395,12 +381,8 @@ export function AddonsManagerModal({
     return [...official, ...thirdParty];
   }, [
     catalogAddons,
-    catalogCompatibility,
     committedSearch,
-    detectedGameEngine,
-    gameKey,
     selectedEngine,
-    useGamePreFilter,
   ]);
 
   const selectedAddonName = useMemo(() => {
@@ -782,7 +764,6 @@ export function AddonsManagerModal({
                   aria-label={strings.addons_engine_filter_aria}
                   value={selectedEngine}
                   onChange={(e) => {
-                    setUseGamePreFilter(false);
                     setSelectedEngine(e.target.value);
                   }}
                 >

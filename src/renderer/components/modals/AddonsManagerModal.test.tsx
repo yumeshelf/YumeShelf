@@ -299,13 +299,13 @@ describe('AddonsManagerModal', () => {
     // Offline banner visible
     expect(screen.getByTestId('addons-offline-banner')).toBeInTheDocument();
 
-    // Engine dropdown pre-selected to Unity (no separate chip): Alpha and Future shown, Beta hidden
+    // Engine dropdown defaults to All Engines even when opened from a game: Alpha, Future, and Beta all shown
     const engineSelect = screen.getByRole('combobox', { name: 'Filter by game engine' });
-    expect(engineSelect).toHaveValue('Unity');
+    expect(engineSelect).toHaveValue('');
     expect(screen.queryByTestId('addons-engine-prefilter-chip')).toBeNull();
     expect(screen.getByTestId('marketplace-row-addon-alpha')).toBeInTheDocument();
     expect(screen.getByTestId('marketplace-row-addon-future')).toBeInTheDocument();
-    expect(screen.queryByTestId('marketplace-row-addon-beta')).toBeNull();
+    expect(screen.getByTestId('marketplace-row-addon-beta')).toBeInTheDocument();
 
     // minAppVersion lock notice blocks install
     expect(screen.getByTestId('min-app-lock-addon-future')).toHaveTextContent(
@@ -1781,7 +1781,7 @@ describe('AddonsManagerModal', () => {
     expect(document.activeElement).toBe(screen.getByTestId('addon-external-exe-browse'));
   });
 
-  it('normalizes display engine labels (e.g. RPG Maker MZ) to manifest tags (RPGM) in Marketplace pre-filter', async () => {
+  it('defaults Marketplace to All Engines when opened from a game and normalizes display engine labels (e.g. RPG Maker MZ) to manifest tags (RPGM)', async () => {
     const store = createUiRuntimeState();
     store.setAllGames([
       {
@@ -1833,6 +1833,12 @@ describe('AddonsManagerModal', () => {
     );
 
     expect(await screen.findByText('RPG Maker MV/MZ Pre-Translator')).toBeInTheDocument();
+    expect(screen.getByText('XUnity AutoTranslator')).toBeInTheDocument();
+
+    const engineSelect = screen.getByRole('combobox', { name: 'Filter by game engine' });
+    expect(engineSelect).toHaveValue('');
+    fireEvent.change(engineSelect, { target: { value: 'RPGM' } });
+    expect(screen.getByText('RPG Maker MV/MZ Pre-Translator')).toBeInTheDocument();
     expect(screen.queryByText('XUnity AutoTranslator')).not.toBeInTheDocument();
   });
 });
