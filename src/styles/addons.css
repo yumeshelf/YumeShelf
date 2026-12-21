@@ -376,6 +376,9 @@
   gap: 8px;
 }
 
+/* Filled-only badges & buttons (see theme.css for the canonical palette).
+ * Do not add outlined/tinted-border semantic variants (e.g. colored border on transparent bg).
+ */
 .addons-badge {
   flex-shrink: 0;
   display: inline-flex;
@@ -384,18 +387,20 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  border: 1px solid var(--border-color);
-  background: var(--chip-bg);
+  border: 1px solid transparent;
+  background: var(--hover-bg);
   color: var(--text-main);
 }
 
 .addons-badge.is-update {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--badge-info-bg);
+  border-color: var(--badge-info-bg);
+  color: var(--badge-info-text);
 }
 
 .addons-badge.is-lock {
-  border-color: var(--danger-btn-bg);
+  background: var(--hover-bg);
+  border-color: var(--hover-bg);
   color: var(--text-sub);
 }
 
@@ -409,7 +414,7 @@
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s ease, opacity 0.15s ease;
+  transition: background 0.15s ease, filter 0.15s ease, opacity 0.15s ease;
 }
 
 .addons-btn:hover {
@@ -432,14 +437,72 @@
   color: #ffffff;
 }
 
+.addons-btn.is-primary:hover {
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+
 .addons-btn.is-danger {
+  background: var(--danger-btn-bg);
   border-color: var(--danger-btn-bg);
-  color: var(--text-main);
+  color: #ffffff;
+}
+
+.addons-btn.is-danger:hover {
+  background: var(--danger-btn-hover-bg);
+  border-color: var(--danger-btn-hover-bg);
 }
 
 .addons-btn.is-active {
+  background: var(--accent);
   border-color: var(--accent);
-  background: var(--menu-active-bg);
+  color: #ffffff;
+}
+
+.addons-btn.is-active:hover {
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+
+.addons-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-sub);
+  cursor: pointer;
+  transition: color 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+}
+
+.addons-pin-btn:hover {
+  color: var(--text-main);
+  transform: scale(1.1);
+}
+
+.addons-pin-btn.is-active {
+  background: transparent;
+  color: var(--accent);
+}
+
+.addons-pin-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.addons-pin-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.addons-pin-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .addons-progress-wrap {
@@ -662,13 +725,15 @@
 }
 
 .addons-badge.is-warning {
-  border-color: #d97706;
-  color: #f59e0b;
+  background: var(--hover-bg);
+  border-color: var(--hover-bg);
+  color: var(--text-main);
 }
 
 .addons-badge.is-active {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--badge-info-bg);
+  border-color: var(--badge-info-bg);
+  color: var(--badge-info-text);
 }
 
 /* Addon Detail & Settings Views */

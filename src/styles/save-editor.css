@@ -828,15 +828,15 @@ button.save-editor-info-btn:focus-visible {
 }
 
 .save-editor-popover-btn.danger-btn {
-    background: rgba(255, 74, 74, 0.18);
-    color: #ff5c5c;
-    border-color: rgba(255, 74, 74, 0.35);
+    background: var(--danger-btn-bg, #e03131);
+    color: #ffffff;
+    border-color: var(--danger-btn-bg, #e03131);
 }
 
 .save-editor-popover-btn.danger-btn:hover {
-    background: #e03131;
+    background: var(--danger-btn-hover-bg, #c92a2a);
     color: #ffffff;
-    border-color: #e03131;
+    border-color: var(--danger-btn-hover-bg, #c92a2a);
 }
 
 .save-editor-popover-btn.primary-btn {

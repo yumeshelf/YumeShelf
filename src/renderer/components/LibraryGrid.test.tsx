@@ -596,7 +596,8 @@ describe('LibraryGrid', () => {
     expect(baseCss).toMatch(/\.primary-btn\s*\{[\s\S]*var\(--accent\)/);
     expect(baseCss).toMatch(/\.secondary-btn\s*\{[\s\S]*var\(--border-color\)/);
     expect(baseCss).toMatch(/\.secondary-btn\s*\{[\s\S]*var\(--text-main\)/);
-    expect(baseCss).toMatch(/\.secondary-btn:hover\s*\{[\s\S]*var\(--hover-bg\)/);
+    expect(baseCss).toMatch(/\.secondary-btn\s*\{[\s\S]*var\(--hover-bg\)/);
+    expect(baseCss).toMatch(/\.secondary-btn:hover\s*\{[\s\S]*var\(--menu-active-bg\)/);
 
     expect(saveEditorCss).not.toMatch(/^\s*\.primary-btn\s*\{/m);
     expect(saveEditorCss).not.toMatch(/^\s*\.secondary-btn\s*\{/m);

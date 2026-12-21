@@ -43,6 +43,18 @@
     /* DANGER ACTION TOKENS */
     --danger-btn-bg: #e03131;
     --danger-btn-hover-bg: #c92a2a;
+
+    /* FILLED-ONLY BUTTON & BADGE PALETTE
+     * Buttons and badges use solid filled backgrounds only (no outlined/ghost semantic variants):
+     * - Primary action:  var(--accent) background, #ffffff text
+     * - Secondary/idle:  var(--hover-bg) background, var(--text-main) text
+     * - Danger action:   var(--danger-btn-bg) background, #ffffff text
+     * - Info/status pill: var(--badge-info-bg) cool slate background, var(--badge-info-text) text
+     *   (keeps solid var(--accent) reserved for primary action buttons like Update)
+     * Do not introduce unrelated accents (e.g. green, purple) for buttons or badges.
+     */
+    --badge-info-bg: #2c3540;
+    --badge-info-text: #d8e4f2;
 }
 
 body.light-theme {
@@ -69,6 +81,8 @@ body.light-theme {
     --tooltip-bg: rgba(255, 255, 255, 0.96);
     --tooltip-border: rgba(18, 18, 18, 0.12);
     --tooltip-shadow: 0 14px 36px rgba(18, 18, 18, 0.14);
+    --badge-info-bg: #e2e8f0;
+    --badge-info-text: #1e293b;
 }
 
 @media (prefers-color-scheme: light) {
@@ -96,6 +110,8 @@ body.light-theme {
         --tooltip-bg: rgba(255, 255, 255, 0.96);
         --tooltip-border: rgba(18, 18, 18, 0.12);
         --tooltip-shadow: 0 14px 36px rgba(18, 18, 18, 0.14);
+        --badge-info-bg: #e2e8f0;
+        --badge-info-text: #1e293b;
     }
 }
 

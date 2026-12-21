@@ -22,3 +22,16 @@ Reference spec: `docs/specs/02-codebase-readiness-multios/PRD.md`.
 - **Platform Seams:** NEVER read `%APPDATA%`, `~/Library`, or XDG paths directly in domain logic; route through `IEnvironmentPaths` or `FileSystemProvider`, and isolate OS-specific capabilities behind strategy interfaces (`AppUpdaterStrategy`) or `#[cfg(target_os = "...")]` with defensive stubs.
 - **Executables & `.app` Bundles:** NEVER hardcode `.exe`; use `pickPreferredExecutable` across Windows (`.exe`), Linux (ELF, `.sh`, `.appimage`), and macOS (`.app`, Mach-O), intercepting `.app` directories as atomic leaves via `AppBundleInspector`.
 - **In-Memory Testability:** Platform-dependent logic MUST accept injectable `targetPlatform` (`= process.platform`) and `IFileSystem` / `MockFileSystemProvider` so all OS paths are testable in-memory on any CI host without leaking host filesystem I/O.
+
+## UI Styling & Color Tokens
+
+Reference tokens: `src/styles/theme.css`.
+
+- **Filled-Only Buttons & Badges:** Use solid filled backgrounds for all buttons and badges; DO NOT add outlined/ghost semantic variants (transparent or tinted background with colored border and colored text).
+- **Allowed Palette:**
+  - Primary / active actions: `var(--accent)` background, `#ffffff` text.
+  - Secondary / idle buttons & warning/lock badges: `var(--hover-bg)` background, `var(--text-main)` (or `var(--text-sub)` for muted lock state) text.
+  - Danger / destructive actions: `var(--danger-btn-bg)` background, `#ffffff` text (`var(--danger-btn-hover-bg)` on hover).
+  - Status / info badges (`is-update`, `is-active`): `var(--badge-info-bg)` cool slate background, `var(--badge-info-text)` text, reserving solid `var(--accent)` for primary action buttons.
+- **No Off-Palette Accents:** Do not introduce unrelated accent hues (e.g. green, purple) for buttons or badges. Keep dark and light theme parity via CSS variables in `src/styles/theme.css`.
+- **Binary Toggle Icons:** For universal binary toggles (e.g. Pin/Pinned, Favorite), use a transparent borderless icon-only button (no box wrapper, matching `.fav-btn` in `GameCard`) with hollow SVG = off, filled SVG = on, `aria-pressed`, `aria-label`, tooltip, and a brief toast confirmation.

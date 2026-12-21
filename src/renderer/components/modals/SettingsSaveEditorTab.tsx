@@ -796,7 +796,7 @@ export function SettingsSaveEditorTab({
           </button>
           <button
             type="button"
-            className="secondary-btn"
+            className="secondary-btn settings-action-btn-match"
             aria-disabled={isTesting}
             onClick={() => void handleTestConnection()}
           >
@@ -844,7 +844,7 @@ export function SettingsSaveEditorTab({
             <button
               ref={clearCacheBtnRef}
               type="button"
-              className="secondary-btn"
+              className="secondary-btn settings-action-btn-match"
               onClick={handleOpenClearConfirm}
             >
               {strings.setting_save_editor_clear_cache || 'Clear Cache'}
