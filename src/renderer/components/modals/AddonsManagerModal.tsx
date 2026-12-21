@@ -184,9 +184,18 @@ export function AddonsManagerModal({
     focusAddonId ? initialDetailSubTab : undefined
   );
 
+  const initialLibraryConfig = store?.getSnapshot().currentLibraryConfig;
+  const initialAutoFilter = Boolean(initialLibraryConfig?.addonMarketplaceAutoFilterByEngine);
+  const initialShowIncompatible = Boolean(initialLibraryConfig?.addonShowIncompatibleByDefault);
+
   const [searchInput, setSearchInput] = useState('');
   const [committedSearch, setCommittedSearch] = useState('');
-  const [selectedEngine, setSelectedEngine] = useState('');
+  const [selectedEngine, setSelectedEngine] = useState(
+    gameKey && initialAutoFilter ? detectedGameEngine : ''
+  );
+  const [useGamePreFilter, setUseGamePreFilter] = useState(Boolean(gameKey && initialAutoFilter));
+  const [showIncompatibleByDefault, setShowIncompatibleByDefault] = useState(initialShowIncompatible);
+  const userChangedEngineRef = useRef(false);
   const [uninstallConfirm, setUninstallConfirm] = useState<{
     readonly addonId: string;
     readonly displayName: string;
@@ -195,7 +204,7 @@ export function AddonsManagerModal({
   const [removeDataOnUninstall, setRemoveDataOnUninstall] = useState(false);
   const [checkingDataId, setCheckingDataId] = useState<string | null>(null);
   const [globalCleanOnExitMode, setGlobalCleanOnExitMode] =
-    useState<AddonCleanOnExitGlobalMode>('default');
+    useState<AddonCleanOnExitGlobalMode>(initialLibraryConfig?.addonCleanOnExitMode ?? 'default');
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -212,16 +221,27 @@ export function AddonsManagerModal({
       try {
         const config = await api.checkConfig!();
         if (!active || !mountedRef.current) return;
+        const autoFilter = Boolean(config?.addonMarketplaceAutoFilterByEngine);
         setGlobalCleanOnExitMode(config?.addonCleanOnExitMode ?? 'default');
+        setShowIncompatibleByDefault(Boolean(config?.addonShowIncompatibleByDefault));
+        if (!userChangedEngineRef.current) {
+          setUseGamePreFilter(Boolean(gameKey && autoFilter));
+          setSelectedEngine(gameKey && autoFilter ? detectedGameEngine : '');
+        }
       } catch {
         if (!active || !mountedRef.current) return;
         setGlobalCleanOnExitMode('default');
+        setShowIncompatibleByDefault(false);
+        if (!userChangedEngineRef.current) {
+          setUseGamePreFilter(false);
+          setSelectedEngine('');
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, [isOpen, api]);
+  }, [isOpen, api, gameKey, detectedGameEngine]);
 
   const latestSearchInputRef = useRef('');
   const isComposingRef = useRef(false);
@@ -268,7 +288,16 @@ export function AddonsManagerModal({
       setSelectedAddonId(null);
       setDetailInitialSubTab(undefined);
     }
-    setSelectedEngine('');
+    const currentAutoFilter = Boolean(
+      store?.getSnapshot().currentLibraryConfig?.addonMarketplaceAutoFilterByEngine
+    );
+    const currentShowIncompatible = Boolean(
+      store?.getSnapshot().currentLibraryConfig?.addonShowIncompatibleByDefault
+    );
+    userChangedEngineRef.current = false;
+    setUseGamePreFilter(Boolean(gameKey && currentAutoFilter));
+    setSelectedEngine(gameKey && currentAutoFilter ? detectedGameEngine : '');
+    setShowIncompatibleByDefault(currentShowIncompatible);
     setSearchInput('');
     latestSearchInputRef.current = '';
     setCommittedSearch('');
@@ -336,6 +365,8 @@ export function AddonsManagerModal({
     return Array.from(engines).sort((a, b) => a.localeCompare(b));
   }, [catalogAddons, detectedGameEngine]);
 
+  const catalogCompatibility = resolvedCatalog?.compatibility;
+
   const isOfficialYumeShelfAddon = (repositoryUrl: string | undefined): boolean => {
     if (!repositoryUrl) {
       return false;
@@ -358,6 +389,16 @@ export function AddonsManagerModal({
     const thirdParty: Array<(typeof catalogAddons)[number]> = [];
 
     for (const addon of catalogAddons) {
+      if (useGamePreFilter && gameKey) {
+        if (catalogCompatibility && addon.id in catalogCompatibility) {
+          if (catalogCompatibility[addon.id] === 'incompatible') {
+            continue;
+          }
+        } else if (detectedGameEngine && !matchesEngineSelection(addon, detectedGameEngine)) {
+          continue;
+        }
+      }
+
       if (selectedEngine && !matchesEngineSelection(addon, selectedEngine)) {
         continue;
       }
@@ -381,8 +422,12 @@ export function AddonsManagerModal({
     return [...official, ...thirdParty];
   }, [
     catalogAddons,
+    catalogCompatibility,
     committedSearch,
+    detectedGameEngine,
+    gameKey,
     selectedEngine,
+    useGamePreFilter,
   ]);
 
   const selectedAddonName = useMemo(() => {
@@ -681,6 +726,7 @@ export function AddonsManagerModal({
               gameAddons={resolvedGame?.addons ?? []}
               gameAddonsState={manager.gameAddonsState}
               catalogById={catalogById}
+              defaultShowIncompatible={showIncompatibleByDefault}
               appVersion={manager.appVersion}
               pendingById={
                 checkingDataId
@@ -764,6 +810,8 @@ export function AddonsManagerModal({
                   aria-label={strings.addons_engine_filter_aria}
                   value={selectedEngine}
                   onChange={(e) => {
+                    userChangedEngineRef.current = true;
+                    setUseGamePreFilter(false);
                     setSelectedEngine(e.target.value);
                   }}
                 >

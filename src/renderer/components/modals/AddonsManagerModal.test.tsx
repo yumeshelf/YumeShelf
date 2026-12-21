@@ -1841,6 +1841,71 @@ describe('AddonsManagerModal', () => {
     expect(screen.getByText('RPG Maker MV/MZ Pre-Translator')).toBeInTheDocument();
     expect(screen.queryByText('XUnity AutoTranslator')).not.toBeInTheDocument();
   });
+
+  it('auto-filters Marketplace by normalized game engine when addonMarketplaceAutoFilterByEngine is enabled in config', async () => {
+    const store = createUiRuntimeState();
+    store.setCurrentLibraryConfig({
+      libraryPaths: ['D:/Games'],
+      libraryPath: 'D:/Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      addonMarketplaceAutoFilterByEngine: true,
+      addonShowIncompatibleByDefault: true,
+    });
+    store.setAllGames([
+      {
+        gameKey: 'rpgm-mz-game',
+        name: 'BinWww MZ Game',
+        engine: 'RPG Maker MZ',
+        exePath: 'D:/Games/BinWwwMZ/Game.exe',
+        folderPath: 'D:/Games/BinWwwMZ',
+        folderName: 'BinWwwMZ',
+        addons: [],
+      } as any,
+    ]);
+
+    const rpgmManifest = makeManifest({
+      id: 'rpgm-pretranslator',
+      name: 'RPG Maker MV/MZ Pre-Translator',
+      engineCompatibility: [{ tag: 'RPGM', variants: ['mv', 'mz'] }],
+    });
+    const unityManifest = makeManifest({
+      id: 'xunity-autotranslator',
+      name: 'XUnity AutoTranslator',
+      engineCompatibility: ['Unity'],
+    });
+
+    const { api } = createMockAddonsApi({
+      listAddonCatalog: vi.fn(async () => ({
+        addons: [rpgmManifest, unityManifest],
+        lastSyncedAt: '2026-12-20T00:00:00.000Z',
+        offline: false,
+        compatibility: {
+          'rpgm-pretranslator': 'exact' as const,
+          'xunity-autotranslator': 'incompatible' as const,
+        },
+      })),
+    });
+
+    render(
+      <OverlayProvider>
+        <LibraryStateProvider store={store}>
+          <AddonsManagerModal
+            isOpen
+            onClose={vi.fn()}
+            gameKey="rpgm-mz-game"
+            initialTab="marketplace"
+            electronAPI={api}
+          />
+        </LibraryStateProvider>
+      </OverlayProvider>
+    );
+
+    expect(await screen.findByText('RPG Maker MV/MZ Pre-Translator')).toBeInTheDocument();
+    expect(screen.queryByText('XUnity AutoTranslator')).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Filter by game engine' })).toHaveValue('RPGM');
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {

@@ -39,6 +39,7 @@ import type { LibraryConfig } from '../../types/game';
 import { applyTheme } from '../../utils/theme';
 import { AboutContent, DISCORD_INVITE_URL } from './AboutContent';
 import { Modal } from './Modal';
+import { SettingsAddonsTab } from './SettingsAddonsTab';
 import { SettingsGeneralTab } from './SettingsGeneralTab';
 import { SettingsLibraryTab } from './SettingsLibraryTab';
 import { SettingsMascotTab } from './SettingsMascotTab';
@@ -70,9 +71,11 @@ export interface SettingsModalProps {
   onOpenLanguagePack?: () => void;
   /** Callback to open about modal */
   onOpenAbout?: () => void;
+  /** Callback to open add-ons manager modal */
+  onOpenAddonsManager?: () => void;
 }
 
-type SettingsTabId = 'general' | 'system' | 'library' | 'save-editor' | 'mascot' | 'updates' | 'about';
+type SettingsTabId = 'general' | 'system' | 'library' | 'save-editor' | 'addons' | 'mascot' | 'updates' | 'about';
 type AsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
 
 const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
@@ -80,6 +83,7 @@ const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
   { id: 'system', label: 'System' },
   { id: 'library', label: 'Library & Categories' },
   { id: 'save-editor', label: 'Save Editor' },
+  { id: 'addons', label: 'Add-ons' },
   { id: 'mascot', label: 'Yume-chan' },
   { id: 'updates', label: 'Updates' },
   { id: 'about', label: 'About' },
@@ -105,6 +109,7 @@ export function SettingsModal({
   onMascotSettingsChanged,
   onOpenLanguagePack,
   onOpenAbout,
+  onOpenAddonsManager,
 }: SettingsModalProps): React.JSX.Element {
   const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
   const resolvedStorage = storage ?? getDefaultStorage();
@@ -200,6 +205,7 @@ export function SettingsModal({
     general: null,
     library: null,
     'save-editor': null,
+    addons: null,
     updates: null,
     system: null,
     mascot: null,
@@ -961,29 +967,34 @@ export function SettingsModal({
     }
   };
 
-  const handleAddonCleanOnExitModeChange = async (nextMode: AddonCleanOnExitGlobalMode) => {
+  const patchAddonConfig = async (
+    patch: Partial<LibraryConfig>,
+    successMessage: string,
+    failureMessage: string,
+    logContext: string
+  ) => {
     if (isUpdatingConfigRef.current) return;
     if (!api?.updateLibraryConfig) {
-      showToast(strings.settings_addons_clean_on_exit_update_failed);
+      showToast(failureMessage);
       return;
     }
 
     isUpdatingConfigRef.current = true;
     setIsUpdatingConfig(true);
     try {
-      const nextConfig = await api.updateLibraryConfig({ addonCleanOnExitMode: nextMode });
+      const nextConfig = await api.updateLibraryConfig(patch);
       const freshConfig = store.getSnapshot().currentLibraryConfig;
       if (nextConfig) {
         store.setCurrentLibraryConfig(nextConfig);
       } else if (freshConfig !== null) {
-        store.setCurrentLibraryConfig({ ...freshConfig, addonCleanOnExitMode: nextMode });
+        store.setCurrentLibraryConfig({ ...freshConfig, ...patch });
       }
-      showToast(strings.settings_addons_clean_on_exit_updated);
+      showToast(successMessage);
     } catch (err) {
-      console.error('[SettingsModal] Failed to update addon clean-on-exit mode:', {
+      console.error(`[SettingsModal] Failed to update ${logContext}:`, {
         error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
       });
-      showToast(strings.settings_addons_clean_on_exit_update_failed);
+      showToast(failureMessage);
     } finally {
       isUpdatingConfigRef.current = false;
       if (isMountedRef.current) {
@@ -991,6 +1002,30 @@ export function SettingsModal({
       }
     }
   };
+
+  const handleAddonCleanOnExitModeChange = (nextMode: AddonCleanOnExitGlobalMode) =>
+    patchAddonConfig(
+      { addonCleanOnExitMode: nextMode },
+      strings.settings_addons_clean_on_exit_updated,
+      strings.settings_addons_clean_on_exit_update_failed,
+      'addon clean-on-exit mode'
+    );
+
+  const handleMarketplaceAutoFilterByEngineChange = (enabled: boolean) =>
+    patchAddonConfig(
+      { addonMarketplaceAutoFilterByEngine: enabled },
+      strings.settings_addons_preference_updated || 'Add-on preference updated.',
+      strings.settings_addons_preference_update_failed || 'Failed to update add-on preference.',
+      'addon marketplace auto-filter setting'
+    );
+
+  const handleShowIncompatibleByDefaultChange = (enabled: boolean) =>
+    patchAddonConfig(
+      { addonShowIncompatibleByDefault: enabled },
+      strings.settings_addons_preference_updated || 'Add-on preference updated.',
+      strings.settings_addons_preference_update_failed || 'Failed to update add-on preference.',
+      'addon show-incompatible default setting'
+    );
 
   const persistStandaloneMascotSetting = (key: string, value: string) => {
     if (!resolvedStorage) return;
@@ -1143,7 +1178,9 @@ export function SettingsModal({
                     : strings.settings_tab_library_only || 'Library'
                   : tab.id === 'save-editor'
                     ? strings.settings_tab_save_editor || tab.label
-                    : tab.id === 'updates'
+                    : tab.id === 'addons'
+                      ? strings.settings_tab_addons || tab.label
+                      : tab.id === 'updates'
                       ? strings.settings_tab_updates || tab.label
                       : tab.id === 'system'
                         ? strings.settings_tab_system_only || 'System'
@@ -1196,13 +1233,8 @@ export function SettingsModal({
                 strings={strings}
                 theme={theme}
                 installedLanguages={installedLanguages}
-                addonCleanOnExitMode={config?.addonCleanOnExitMode ?? 'default'}
-                isUpdatingConfig={isUpdatingConfig}
                 onThemeChange={handleThemeChange}
                 onLanguageChange={handleLanguageChange}
-                onAddonCleanOnExitModeChange={(nextMode) =>
-                  void handleAddonCleanOnExitModeChange(nextMode)
-                }
                 onOpenLanguagePack={onOpenLanguagePack}
               />
             </section>
@@ -1356,6 +1388,38 @@ export function SettingsModal({
                 onTestTranslationProvider={handleTestTranslationProvider}
                 onClearTranslationCache={handleClearTranslationCache}
                 onShowToast={showToast}
+              />
+            </section>
+
+            <div className="favorites-separator-container settings-section-separator" aria-hidden="true">
+              <div className="favorites-separator" />
+            </div>
+
+            <section
+              ref={(el) => {
+                sectionRefs.current.addons = el;
+              }}
+              className="settings-section-block"
+            >
+              <h3 className="settings-section-heading">
+                {strings.settings_tab_addons || 'Add-ons'}
+              </h3>
+              <SettingsAddonsTab
+                strings={strings}
+                addonCleanOnExitMode={config?.addonCleanOnExitMode ?? 'default'}
+                marketplaceAutoFilterByEngine={Boolean(config?.addonMarketplaceAutoFilterByEngine)}
+                showIncompatibleByDefault={Boolean(config?.addonShowIncompatibleByDefault)}
+                isUpdatingConfig={isUpdatingConfig}
+                onAddonCleanOnExitModeChange={(nextMode) =>
+                  void handleAddonCleanOnExitModeChange(nextMode)
+                }
+                onMarketplaceAutoFilterByEngineChange={(enabled) =>
+                  void handleMarketplaceAutoFilterByEngineChange(enabled)
+                }
+                onShowIncompatibleByDefaultChange={(enabled) =>
+                  void handleShowIncompatibleByDefaultChange(enabled)
+                }
+                onOpenAddonsManager={onOpenAddonsManager}
               />
             </section>
 

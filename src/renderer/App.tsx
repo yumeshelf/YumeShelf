@@ -322,6 +322,7 @@ export function AppShell({
           storage={storage}
           onOpenLanguagePack={() => openModal('language-pack')}
           onOpenAbout={() => openModal('about')}
+          onOpenAddonsManager={() => openModal('addons-manager')}
         />
       )}
       {isModalOpen('about') && (

@@ -23,7 +23,9 @@ const PERMISSIBLE_CONFIG_KEYS = new Set<string>([
     'minimizeToTray',
     'exposeBetaOptions',
     'saveEditorTranslation',
-    'addonCleanOnExitMode'
+    'addonCleanOnExitMode',
+    'addonMarketplaceAutoFilterByEngine',
+    'addonShowIncompatibleByDefault'
 ]);
 
 const SENSITIVE_LOG_KEYS = new Set(['apikey', 'key', 'secret', 'token', 'password']);

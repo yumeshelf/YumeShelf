@@ -207,6 +207,7 @@ describe('SettingsModal', () => {
       'System',
       'Library',
       'Save Editor',
+      'Add-ons',
       'Yume-chan',
       'Updates',
       'About',
@@ -1275,5 +1276,64 @@ describe('SettingsModal', () => {
       ).toBeInTheDocument();
     });
     expect(store.getSnapshot().currentLibraryConfig?.addonCleanOnExitMode).toBe('always');
+  });
+
+  it('persists marketplace auto-filter and show-incompatible defaults from the Add-ons settings section and wires Open Add-ons Manager', async () => {
+    const baseConfig: LibraryConfig = {
+      libraryPaths: ['D:\\Games'],
+      libraryPath: 'D:\\Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      titleDisplayMode: 'metadata',
+      displayProductCodes: false,
+      addonCleanOnExitMode: 'default',
+      addonMarketplaceAutoFilterByEngine: false,
+      addonShowIncompatibleByDefault: false,
+    };
+    const updateLibraryConfig = vi
+      .fn<NonNullable<ElectronAPI['updateLibraryConfig']>>()
+      .mockImplementation(async (patch) => ({ ...baseConfig, ...patch }));
+    const onOpenAddonsManager = vi.fn();
+    const electronAPI = createMockElectronAPI({ updateLibraryConfig });
+    const { store } = renderSettingsModal(
+      { electronAPI, onOpenAddonsManager },
+      { config: baseConfig }
+    );
+
+    const autoFilterSelect = document.getElementById(
+      'addon-marketplace-auto-filter-select'
+    ) as HTMLSelectElement;
+    const showIncompatSelect = document.getElementById(
+      'addon-show-incompatible-default-select'
+    ) as HTMLSelectElement;
+    expect(autoFilterSelect.value).toBe('off');
+    expect(showIncompatSelect.value).toBe('off');
+
+    await act(async () => {
+      fireEvent.change(autoFilterSelect, { target: { value: 'on' } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(updateLibraryConfig).toHaveBeenCalledWith({
+      addonMarketplaceAutoFilterByEngine: true,
+    });
+    expect(store.getSnapshot().currentLibraryConfig?.addonMarketplaceAutoFilterByEngine).toBe(true);
+
+    await act(async () => {
+      fireEvent.change(showIncompatSelect, { target: { value: 'on' } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(updateLibraryConfig).toHaveBeenCalledWith({
+      addonShowIncompatibleByDefault: true,
+    });
+    expect(store.getSnapshot().currentLibraryConfig?.addonShowIncompatibleByDefault).toBe(true);
+
+    const openManagerBtn = document.getElementById(
+      'settings-open-addons-manager-btn'
+    ) as HTMLButtonElement;
+    fireEvent.click(openManagerBtn);
+    expect(onOpenAddonsManager).toHaveBeenCalledTimes(1);
   });
 });

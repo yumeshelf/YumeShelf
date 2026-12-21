@@ -103,6 +103,8 @@ export interface LibraryConfig {
     folderAliases?: Record<string, string>;
     saveEditorTranslation?: SaveEditorTranslationConfig;
     addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
+    addonMarketplaceAutoFilterByEngine?: boolean;
+    addonShowIncompatibleByDefault?: boolean;
 }
 
 export function clampLibraryMaxDepth(value: any): number {
@@ -263,7 +265,15 @@ export function normalizeLibraryConfigShape(config: any, targetPlatform?: Platfo
         addonCleanOnExitMode:
             base.addonCleanOnExitMode === 'always' || base.addonCleanOnExitMode === 'never'
                 ? base.addonCleanOnExitMode
-                : 'default'
+                : 'default',
+        addonMarketplaceAutoFilterByEngine:
+            typeof base.addonMarketplaceAutoFilterByEngine === 'boolean'
+                ? base.addonMarketplaceAutoFilterByEngine
+                : false,
+        addonShowIncompatibleByDefault:
+            typeof base.addonShowIncompatibleByDefault === 'boolean'
+                ? base.addonShowIncompatibleByDefault
+                : false
     };
 }
 
