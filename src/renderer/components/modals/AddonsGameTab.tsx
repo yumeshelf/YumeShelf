@@ -13,6 +13,7 @@ import {
   type AddonPendingAction,
   type GameAddonsFetchState,
 } from '../../hooks/useAddonsManager';
+import { AddonPinButton } from './AddonPinButton';
 
 const INTERACTIVE_ROW_SELECTOR =
   'button, a, input, select, textarea, [role="button"], [data-interactive]';
@@ -248,22 +249,18 @@ export function AddonsGameTab({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  className={`addons-btn ${record.pinned ? 'is-active' : ''}`}
-                  aria-pressed={record.pinned}
-                  aria-label={formatTemplate(
+                <AddonPinButton
+                  pinned={record.pinned}
+                  label={formatTemplate(
                     record.pinned ? strings.addons_unpin_aria : strings.addons_pin_aria,
                     { name: displayName }
                   )}
-                  aria-disabled={isPending}
+                  disabled={isPending}
                   onClick={() => {
                     if (isPending) return;
                     void onTogglePin(record);
                   }}
-                >
-                  {record.pinned ? strings.addons_unpin : strings.addons_pin}
-                </button>
+                />
 
                 <button
                   type="button"

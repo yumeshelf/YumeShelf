@@ -19,6 +19,7 @@ import { MarkdownLite } from '../MarkdownLite';
 import { AddonActionsTab } from './AddonActionsTab';
 import { AddonCredentialsSection } from './AddonCredentialsSection';
 import { AddonItemsTab } from './AddonItemsTab';
+import { AddonPinButton } from './AddonPinButton';
 import { isValidHttpOrHttpsUrl } from './AddonRequestView';
 import {
   AddonSettingsForm,
@@ -462,22 +463,18 @@ export function AddonDetailView({
                 <span>{strings.addons_auto_update}</span>
               </label>
 
-              <button
-                type="button"
-                className={`addons-btn ${installedRecord.pinned ? 'is-active' : ''}`}
-                aria-pressed={installedRecord.pinned}
-                aria-label={formatTemplate(
+              <AddonPinButton
+                pinned={installedRecord.pinned}
+                label={formatTemplate(
                   installedRecord.pinned ? strings.addons_unpin_aria : strings.addons_pin_aria,
                   { name: displayName }
                 )}
-                aria-disabled={isPending}
+                disabled={isPending}
                 onClick={() => {
                   if (isPending) return;
                   void onTogglePin(installedRecord);
                 }}
-              >
-                {installedRecord.pinned ? strings.addons_unpin : strings.addons_pin}
-              </button>
+              />
 
               <button
                 type="button"
