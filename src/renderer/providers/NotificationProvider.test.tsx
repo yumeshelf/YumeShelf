@@ -317,7 +317,7 @@ describe('NotificationProvider & Parsers', () => {
       );
 
       const downloadBtn = screen.getByRole('button', { name: 'Download update' });
-      const remindLaterBtn = screen.getByRole('button', { name: 'Remind later' });
+      const remindLaterBtn = screen.getByRole('button', { name: 'Remind me later' });
       const dismissBtn = screen.getByRole('button', { name: 'Dismiss update notification' });
       expect(dismissBtn).toHaveAttribute('title', 'Dismiss update notification');
 
@@ -378,7 +378,14 @@ describe('NotificationProvider & Parsers', () => {
 
       const { rerender } = render(
         <UpdateNotificationCard
-          update={{ phase: 'downloading', releaseName: 'v2.0.0', progress: 0.65 }}
+          update={{
+            phase: 'downloading',
+            releaseName: 'v2.0.0',
+            progress: 0.65,
+            downloaded: 68157440,
+            total: 104857600,
+            bytesPerSecond: 5242880,
+          }}
           onDismiss={vi.fn()}
           onStartDownload={onStartDownload}
           onOpenDownloadPage={vi.fn().mockResolvedValue(undefined)}
@@ -388,6 +395,9 @@ describe('NotificationProvider & Parsers', () => {
 
       const progressbar = screen.getByRole('progressbar');
       expect(progressbar).toHaveAttribute('aria-valuenow', '65');
+      expect(screen.getByText('65%')).toBeInTheDocument();
+      expect(screen.getByText('65.00 MB / 100.00 MB • 5.00 MB/s')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Remind me later' })).toBeNull();
 
       rerender(
         <UpdateNotificationCard
@@ -444,7 +454,7 @@ describe('NotificationProvider & Parsers', () => {
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: 'Remind later' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remind me later' }));
       expect(fixtureRoot.getAttribute('tabindex')).toBe('-1');
       expect(document.activeElement).toBe(fixtureRoot);
     });
@@ -475,7 +485,7 @@ describe('NotificationProvider & Parsers', () => {
       expect(screen.queryByRole('button', { name: 'Download update' })).toBeNull();
       expect(document.querySelector('.update-notification-message')).toBeNull();
 
-      const reviewBtn = screen.getByRole('button', { name: 'Review updates' });
+      const reviewBtn = screen.getByRole('button', { name: 'Preview' });
       expect(reviewBtn).toHaveClass('small-btn');
       expect(reviewBtn).not.toHaveClass('secondary-btn');
       fireEvent.click(reviewBtn);

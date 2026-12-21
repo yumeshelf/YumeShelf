@@ -29,6 +29,9 @@ export type AppUpdateNotification =
       readonly releaseNotes?: string;
       readonly releaseUrl?: string;
       readonly progress?: number;
+      readonly downloaded?: number;
+      readonly total?: number;
+      readonly bytesPerSecond?: number;
     }
   | {
       readonly phase: 'ready';
@@ -64,6 +67,7 @@ export interface RawAppUpdatePayload {
   progress?: number;
   downloaded?: number;
   total?: number;
+  bytesPerSecond?: number;
   error?: string;
   reason?: string;
 }
@@ -89,14 +93,27 @@ export function parseAppUpdatePayload(raw: unknown): AppUpdateNotification | nul
     case 'download-started':
     case 'download-progress': {
       const directProgress = clampProgress(payload.progress);
-      const calculatedProgress =
+      const downloaded =
         typeof payload.downloaded === 'number' &&
-        typeof payload.total === 'number' &&
         Number.isFinite(payload.downloaded) &&
-        Number.isFinite(payload.total) &&
-        payload.total > 0 &&
         payload.downloaded >= 0
-          ? clampProgress(payload.downloaded / payload.total)
+          ? payload.downloaded
+          : undefined;
+      const total =
+        typeof payload.total === 'number' &&
+        Number.isFinite(payload.total) &&
+        payload.total > 0
+          ? payload.total
+          : undefined;
+      const bytesPerSecond =
+        typeof payload.bytesPerSecond === 'number' &&
+        Number.isFinite(payload.bytesPerSecond) &&
+        payload.bytesPerSecond >= 0
+          ? payload.bytesPerSecond
+          : undefined;
+      const calculatedProgress =
+        downloaded !== undefined && total !== undefined
+          ? clampProgress(downloaded / total)
           : undefined;
       const progress = directProgress ?? calculatedProgress;
       return {
@@ -105,6 +122,9 @@ export function parseAppUpdatePayload(raw: unknown): AppUpdateNotification | nul
         releaseNotes: update?.releaseNotes,
         releaseUrl: update?.releaseUrl,
         progress,
+        downloaded,
+        total,
+        bytesPerSecond,
       };
     }
     case 'download-ready':
@@ -336,14 +356,6 @@ export function NotificationProvider({
                   onInstall={restartAndInstallUpdate}
                   onReviewUpdates={
                     overlay ? () => overlay.openModal('updates-review') : undefined
-                  }
-                  onOptOut={
-                    activeUpdate.phase === 'ready'
-                      ? async () => {
-                          await scheduleInstallOnNextLaunch();
-                          dismissUpdate();
-                        }
-                      : undefined
                   }
                   fallbackFocusRef={effectiveFallbackFocusRef}
                   electronAPI={api}
