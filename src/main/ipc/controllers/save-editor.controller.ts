@@ -8,6 +8,7 @@ import { CircularRingBuffer } from '../../../shared/ring-buffer';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import { VALID_TRANSLATION_ERROR_CODES, encodeTranslationIpcError } from '../../../shared/translation-error-wire';
 import { attachWindowNavigationGuard } from '../../window/navigation-guard';
+import { resolveEffectiveEngineExePath } from '../../library-state/scanner';
 import type { UpdateTranslationConfigPatch } from '../../save-editor/translation-orchestrator';
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -349,7 +350,7 @@ export class SaveEditorIpcController {
                 return { path: null, engine: null, confidence: 'none' };
             }
             console.log(`[IPC][get-save-folder] Resolved to record: ${sanitizeUserPaths(record.name)} (${sanitizeUserPaths(record.exePath)})`);
-            return saveFolderResolver?.resolveSaveFolder(record.exePath, record.saveFolderOverride);
+            return saveFolderResolver?.resolveSaveFolder(resolveEffectiveEngineExePath(record), record.saveFolderOverride);
         });
 
         ipcMain.handle('save-editor:select-directory', async (_event) => {
@@ -404,7 +405,7 @@ export class SaveEditorIpcController {
                 const record = await this.options.libraryState?.getGameRecord?.(payload.gameKey);
                 if (record) {
                     const resolved = await this.options.saveFolderResolver?.resolveSaveFolder?.(
-                        record.exePath,
+                        resolveEffectiveEngineExePath(record),
                         record.saveFolderOverride
                     );
                     if (resolved?.path) {
@@ -455,7 +456,7 @@ export class SaveEditorIpcController {
                 if (!shell?.openPath) return { ok: false, error: 'no-shell' };
                 const record = await libraryState?.getGameRecord(gameKey);
                 if (!record?.exePath) return { ok: false, error: 'no-record' };
-                const resolved = await saveFolderResolver?.resolveSaveFolder(record.exePath, record.saveFolderOverride);
+                const resolved = await saveFolderResolver?.resolveSaveFolder(resolveEffectiveEngineExePath(record), record.saveFolderOverride);
                 if (resolved?.path && !resolved.overrideMissing) {
                     const normalizedPath = path.normalize(resolved.path);
                     const openError = await shell.openPath(normalizedPath);

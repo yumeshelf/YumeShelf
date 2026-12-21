@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { loadGamesForConfig } from './loader';
 import { isAutoHiddenExecutable } from './scanner';
 import { hideGame, unhideGame, listHiddenGames } from './actions';
-import { normalizeComparableText, buildContinuitySignature, buildArchiveRestoreMap } from './continuity';
+import { normalizeComparableText, buildContinuitySignature, buildArchiveRestoreMap, normalizeGameRecord } from './continuity';
 import * as titleResolver from './title-resolver';
 import { YumeEngine } from '@yumeshelf/engine';
 
@@ -1935,5 +1935,226 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
         expect(hideRes.ok).toBe(true);
         expect(db.hiddenGames.RedistDir.hiddenReason).toBe('manual');
         expect(db.unhiddenGameKeys).not.toContain('RedistDir');
+    });
+});
+
+describe('loader wrapped game engineExePath handling', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    function makeContext(vfs: ReturnType<typeof createVirtualFs>, db: any) {
+        return {
+            fs: vfs.fs,
+            fsSync: vfs.fsSync,
+            targetPlatform: 'win32' as const,
+            loadDB: vi.fn(async () => db),
+            saveDB: vi.fn(async () => {}),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) },
+        };
+    }
+
+    it('persists engineExePath and RPG Maker 2000/2003 when unclassified wrapper wraps recognized nested exe', async () => {
+        const vfs = createVirtualFs({
+            'D:/Games/ochiba-daichi/start.exe': { isDir: false, content: 'wrapper', mtimeMs: 1000 },
+            'D:/Games/ochiba-daichi/ochiba/RPG_RT.EXE': { isDir: false, content: 'rm2k3', mtimeMs: 2000 },
+        });
+        const inspectSpy = vi.spyOn(YumeEngine, 'inspectExecutable').mockImplementation(async (exePath: string) => {
+            if (exePath.replace(/\\/g, '/').endsWith('/start.exe')) {
+                return { family: 'unknown', variant: 'custom' } as any;
+            }
+            return { family: 'rpg-maker', variant: '2000-2003' } as any;
+        });
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, mtimeMs: 1000, fileCount: 1 });
+
+        const db: any = { schemaVersion: 5, config: makeConfig(['D:/Games']), games: {}, archivedGames: {}, hiddenGames: {} };
+        const games = await loadGamesForConfig(makeContext(vfs, db), makeConfig(['D:/Games']), 'win32');
+        expect(games).toHaveLength(1);
+        expect(games[0].exePath.replace(/\\/g, '/')).toBe('D:/Games/ochiba-daichi/start.exe');
+        expect(games[0].engineExePath?.replace(/\\/g, '/')).toBe('D:/Games/ochiba-daichi/ochiba/RPG_RT.EXE');
+        expect(games[0].engine).toBe('RPG Maker 2000/2003');
+        expect(db.games['ochiba-daichi'].engineRulesVersion).toBe(YumeEngine.ENGINE_RULES_VERSION);
+        expect(inspectSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('omits engineExePath when root exe classifies to a real engine and hits cache on second scan', async () => {
+        const vfs = createVirtualFs({
+            'D:/Games/Acmesia/akumesia.exe': { isDir: false, content: 'unity', mtimeMs: 1000 },
+            'D:/Games/Acmesia/data/helper.exe': { isDir: false, content: 'nested', mtimeMs: 1000 },
+        });
+        const inspectSpy = vi.spyOn(YumeEngine, 'inspectExecutable').mockResolvedValue({ family: 'unity', variant: 'mono' } as any);
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, mtimeMs: 1000, fileCount: 1 });
+
+        const db: any = { schemaVersion: 5, config: makeConfig(['D:/Games']), games: {}, archivedGames: {}, hiddenGames: {} };
+        const ctx = makeContext(vfs, db);
+
+        const first = await loadGamesForConfig(ctx, makeConfig(['D:/Games']), 'win32');
+        expect(first[0].engine).toBe('Unity');
+        expect(first[0].engineExePath).toBeUndefined();
+        expect('engineExePath' in db.games['Acmesia']).toBe(false);
+        expect(inspectSpy).toHaveBeenCalledTimes(1);
+
+        inspectSpy.mockClear();
+        const second = await loadGamesForConfig(ctx, makeConfig(['D:/Games']), 'win32');
+        expect(second[0].engine).toBe('Unity');
+        expect(inspectSpy).toHaveBeenCalledTimes(0);
+    });
+
+    it('omits engineExePath and hits cache on unclassified root + unclassified nested Mach-O exe', async () => {
+        const vfs = createVirtualFs({
+            'D:/Games/UnkGame/start.exe': { isDir: false, content: 'unk', mtimeMs: 1000 },
+            'D:/Games/UnkGame/sub/binary.exe': { isDir: false, content: 'macho', mtimeMs: 1000 },
+        });
+        const inspectSpy = vi.spyOn(YumeEngine, 'inspectExecutable').mockImplementation(async (exePath: string) => {
+            if (exePath.replace(/\\/g, '/').endsWith('/start.exe')) {
+                return { family: 'unknown', variant: 'custom' } as any;
+            }
+            return { family: 'native', variant: 'standard' } as any;
+        });
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, mtimeMs: 1000, fileCount: 1 });
+
+        const db: any = { schemaVersion: 5, config: makeConfig(['D:/Games']), games: {}, archivedGames: {}, hiddenGames: {} };
+        const ctx = makeContext(vfs, db);
+
+        const first = await loadGamesForConfig(ctx, makeConfig(['D:/Games']), 'win32');
+        expect(first[0].engine).toBeNull();
+        expect(first[0].engineExePath).toBeUndefined();
+        expect('engineExePath' in db.games['UnkGame']).toBe(false);
+        expect(inspectSpy).toHaveBeenCalledTimes(2);
+
+        inspectSpy.mockClear();
+        const second = await loadGamesForConfig(ctx, makeConfig(['D:/Games']), 'win32');
+        expect(second[0].engine).toBeNull();
+        expect(inspectSpy).toHaveBeenCalledTimes(0);
+    });
+
+    it('re-inspects cached Others and null records with stale engineRulesVersion once', async () => {
+        const vfs = createVirtualFs({
+            'D:/Games/OthersGame/start.exe': { isDir: false, content: 'wrapper', mtimeMs: 1000 },
+            'D:/Games/OthersGame/sub/RPG_RT.EXE': { isDir: false, content: 'rm2k3', mtimeMs: 1000 },
+            'D:/Games/NullGame/start.exe': { isDir: false, content: 'wrapper', mtimeMs: 1000 },
+            'D:/Games/NullGame/sub/RPG_RT.EXE': { isDir: false, content: 'rm2k3', mtimeMs: 1000 },
+        });
+        const inspectSpy = vi.spyOn(YumeEngine, 'inspectExecutable').mockImplementation(async (exePath: string) => {
+            if (exePath.replace(/\\/g, '/').endsWith('/start.exe')) {
+                return { family: 'unknown', variant: 'custom' } as any;
+            }
+            return { family: 'rpg-maker', variant: '2000-2003' } as any;
+        });
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, mtimeMs: 1000, fileCount: 1 });
+
+        const db: any = {
+            schemaVersion: 5,
+            config: makeConfig(['D:/Games']),
+            games: {
+                OthersGame: {
+                    folderPath: 'D:/Games/OthersGame',
+                    exePath: 'D:/Games/OthersGame/start.exe',
+                    engine: 'Others',
+                    engineRulesVersion: 2,
+                    name: 'OthersGame',
+                },
+                NullGame: {
+                    folderPath: 'D:/Games/NullGame',
+                    exePath: 'D:/Games/NullGame/start.exe',
+                    engine: null,
+                    engineRulesVersion: 2,
+                    name: 'NullGame',
+                },
+            },
+            archivedGames: {},
+            hiddenGames: {},
+        };
+
+        const ctx = makeContext(vfs, db);
+        const games = await loadGamesForConfig(ctx, makeConfig(['D:/Games']), 'win32');
+        const byKey = new Map(games.map((g) => [g.gameKey, g]));
+        expect(byKey.get('OthersGame')?.engine).toBe('RPG Maker 2000/2003');
+        expect(byKey.get('OthersGame')?.engineExePath?.replace(/\\/g, '/')).toBe('D:/Games/OthersGame/sub/RPG_RT.EXE');
+        expect(byKey.get('NullGame')?.engine).toBe('RPG Maker 2000/2003');
+        expect(byKey.get('NullGame')?.engineExePath?.replace(/\\/g, '/')).toBe('D:/Games/NullGame/sub/RPG_RT.EXE');
+        expect(inspectSpy).toHaveBeenCalledTimes(4);
+
+        inspectSpy.mockClear();
+        await loadGamesForConfig(ctx, makeConfig(['D:/Games']), 'win32');
+        expect(inspectSpy).toHaveBeenCalledTimes(0);
+    });
+
+    it('invalidates cache and clears engineExePath when nested binary is deleted even if engine was classified', async () => {
+        const vfs = createVirtualFs({
+            'D:/Games/WrappedGone/start.exe': { isDir: false, content: 'wrapper', mtimeMs: 1000 },
+        });
+        const inspectSpy = vi.spyOn(YumeEngine, 'inspectExecutable').mockResolvedValue({ family: 'unknown', variant: 'custom' } as any);
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, mtimeMs: 1000, fileCount: 1 });
+
+        const db: any = {
+            schemaVersion: 5,
+            config: makeConfig(['D:/Games']),
+            games: {
+                WrappedGone: {
+                    folderPath: 'D:/Games/WrappedGone',
+                    exePath: 'D:/Games/WrappedGone/start.exe',
+                    engineExePath: 'D:/Games/WrappedGone/sub/RPG_RT.EXE',
+                    engine: 'RPG Maker 2000/2003',
+                    engineRulesVersion: YumeEngine.ENGINE_RULES_VERSION,
+                    name: 'WrappedGone',
+                },
+            },
+            archivedGames: {},
+            hiddenGames: {},
+        };
+
+        const games = await loadGamesForConfig(makeContext(vfs, db), makeConfig(['D:/Games']), 'win32');
+        expect(inspectSpy).toHaveBeenCalledTimes(1);
+        expect(games[0].engine).toBeNull();
+        expect(games[0].engineExePath).toBeUndefined();
+        expect('engineExePath' in db.games['WrappedGone']).toBe(false);
+    });
+
+    it('normalizeGameRecord strips empty, whitespace-only, null, and non-string engineExePath values', () => {
+        expect(normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: '  /a/sub/y.exe  ' }).engineExePath)
+            .toBe('/a/sub/y.exe');
+        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: '' })).toBe(false);
+        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: '   ' })).toBe(false);
+        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: null })).toBe(false);
+        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: 123 })).toBe(false);
+    });
+
+    it('persistPhase manual-override branch syncs and deletes engineExePath and engineRulesVersion from latest', async () => {
+        const vfs = createVirtualFs({
+            'D:/Games/ManualGame/start.exe': { isDir: false, content: 'wrapper', mtimeMs: 1000 },
+            'D:/Games/ManualGame/manual.exe': { isDir: false, content: 'manual', mtimeMs: 1000 },
+            'D:/Games/ManualGame/sub/RPG_RT.EXE': { isDir: false, content: 'rm2k3', mtimeMs: 1000 },
+        });
+        vi.spyOn(YumeEngine, 'inspectExecutable').mockImplementation(async (exePath: string) => {
+            if (exePath.replace(/\\/g, '/').endsWith('/start.exe')) {
+                return { family: 'unknown', variant: 'custom' } as any;
+            }
+            return { family: 'rpg-maker', variant: '2000-2003' } as any;
+        });
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockResolvedValue({ sizeBytes: 100, mtimeMs: 1000, fileCount: 1 });
+
+        const db: any = {
+            schemaVersion: 5,
+            config: makeConfig(['D:/Games']),
+            games: {
+                ManualGame: {
+                    folderPath: 'D:/Games/ManualGame',
+                    exePath: 'D:/Games/ManualGame/manual.exe',
+                    manual: true,
+                    engine: null,
+                    platform: 'windows',
+                    name: 'ManualGame',
+                },
+            },
+            archivedGames: {},
+            hiddenGames: {},
+        };
+
+        const games = await loadGamesForConfig(makeContext(vfs, db), makeConfig(['D:/Games']), 'win32');
+        expect(games[0].manual).toBe(true);
+        expect(games[0].exePath.replace(/\\/g, '/')).toBe('D:/Games/ManualGame/manual.exe');
+        expect('engineExePath' in db.games['ManualGame']).toBe(false);
+        expect('engineRulesVersion' in db.games['ManualGame']).toBe(false);
     });
 });

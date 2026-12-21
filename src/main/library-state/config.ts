@@ -641,6 +641,7 @@ export async function changeLibraryPath(
         } : db.config;
         const gamesSnapshot = db.games ? JSON.parse(JSON.stringify(db.games)) : db.games;
         const archivedGamesSnapshot = db.archivedGames ? JSON.parse(JSON.stringify(db.archivedGames)) : db.archivedGames;
+        const hiddenGamesSnapshot = db.hiddenGames ? JSON.parse(JSON.stringify(db.hiddenGames)) : db.hiddenGames;
         const catStateSnapshot = await snapshotCategoryStateSafely(context, 'changeLibraryPath', sanitizedChosenPath);
 
         const isDuplicateOfExisting = config.libraryPaths.some(
@@ -686,7 +687,7 @@ export async function changeLibraryPath(
         db.config = config;
 
         if (!isDuplicateOfExisting) {
-            const buckets = [db.games, db.archivedGames];
+            const buckets = [db.games, db.archivedGames, db.hiddenGames];
             for (const bucket of buckets) {
                 if (!isPlainObject(bucket)) {
                     continue;
@@ -713,6 +714,14 @@ export async function changeLibraryPath(
                                 targetPlatform
                             );
                         }
+                        if (typeof record.engineExePath === 'string' && record.engineExePath.trim()) {
+                            record.engineExePath = rewritePathPrefix(
+                                record.engineExePath,
+                                oldPath,
+                                sanitizedChosenPath,
+                                targetPlatform
+                            );
+                        }
                     }
                 }
             }
@@ -734,6 +743,7 @@ export async function changeLibraryPath(
             db.config = configSnapshot;
             db.games = gamesSnapshot;
             db.archivedGames = archivedGamesSnapshot;
+            db.hiddenGames = hiddenGamesSnapshot;
             await rollbackCategoryStateSafely(context, catStateSnapshot, 'changeLibraryPath', sanitizedChosenPath, err);
             console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', {
                 action: 'changeLibraryPath',

@@ -43,6 +43,8 @@ export type ArchivedGameReason =
 export interface StoredGameRecord {
   folderPath: string;
   exePath: string;
+  engineExePath?: string;
+  engineRulesVersion?: number;
   name?: string;
   customName?: boolean;
   folderName?: string;
@@ -129,6 +131,18 @@ function mergeCanonicalGameRecord(
     return created;
   }
 
+  const exeWinner = existing.manual
+    ? existing
+    : record.manual
+    ? record
+    : existing.exePath
+    ? existing
+    : record;
+  const engineSource = exeWinner.manual
+    ? exeWinner
+    : existing.engine
+    ? existing
+    : record;
   const merged: Record<string, any> = {
     ...existing,
     ...record,
@@ -136,13 +150,9 @@ function mergeCanonicalGameRecord(
     relativePath: canonicalGameKey,
     favorite: !!(existing.favorite || record.favorite),
     manual: !!(existing.manual || record.manual),
-    engine: existing.engine || record.engine || null,
+    engine: engineSource.engine ?? null,
     platform: existing.platform || record.platform,
-    exePath: existing.manual
-      ? existing.exePath
-      : record.manual
-      ? record.exePath
-      : existing.exePath || record.exePath,
+    exePath: exeWinner.exePath,
     folderPath: existing.folderPath || record.folderPath,
     folderName: existing.folderName || record.folderName,
     sizeBytes:
@@ -171,6 +181,16 @@ function mergeCanonicalGameRecord(
       record.dateAdded || Date.now()
     )
   };
+  if (typeof engineSource.engineExePath === 'string' && engineSource.engineExePath.trim()) {
+    merged.engineExePath = engineSource.engineExePath.trim();
+  } else {
+    delete merged.engineExePath;
+  }
+  if (typeof engineSource.engineRulesVersion === 'number') {
+    merged.engineRulesVersion = engineSource.engineRulesVersion;
+  } else {
+    delete merged.engineRulesVersion;
+  }
   if (Boolean(existing.runInBackground || record.runInBackground)) {
     merged.runInBackground = true;
   } else {
@@ -841,6 +861,18 @@ export const migrationM0to1: StorageMigrationFunction = async (
 
       if (Object.prototype.hasOwnProperty.call(db.games, key)) {
         const existingRecord = db.games[key];
+        const exeWinner = existingRecord.manual
+          ? existingRecord
+          : record.manual
+          ? record
+          : existingRecord.exePath
+          ? existingRecord
+          : record;
+        const engineSource = exeWinner.manual
+          ? exeWinner
+          : existingRecord.engine
+          ? existingRecord
+          : record;
         const mergedM0: StoredGameRecord = {
           ...existingRecord,
           ...record,
@@ -852,13 +884,9 @@ export const migrationM0to1: StorageMigrationFunction = async (
           lastPlayed: Math.max(existingRecord.lastPlayed || 0, record.lastPlayed || 0),
           favorite: Boolean(existingRecord.favorite || record.favorite),
           manual: Boolean(existingRecord.manual || record.manual),
-          engine: existingRecord.engine || record.engine || null,
+          engine: engineSource.engine ?? null,
           platform: existingRecord.platform || record.platform,
-          exePath: existingRecord.manual
-            ? existingRecord.exePath
-            : record.manual
-            ? record.exePath
-            : existingRecord.exePath || record.exePath,
+          exePath: exeWinner.exePath,
           sizeBytes:
             typeof existingRecord.sizeBytes === 'number'
               ? existingRecord.sizeBytes
@@ -882,6 +910,16 @@ export const migrationM0to1: StorageMigrationFunction = async (
             record.dateAdded || Date.now()
           )
         };
+        if (typeof engineSource.engineExePath === 'string' && engineSource.engineExePath.trim()) {
+          mergedM0.engineExePath = engineSource.engineExePath.trim();
+        } else {
+          delete mergedM0.engineExePath;
+        }
+        if (typeof engineSource.engineRulesVersion === 'number') {
+          mergedM0.engineRulesVersion = engineSource.engineRulesVersion;
+        } else {
+          delete mergedM0.engineRulesVersion;
+        }
         if (Boolean(existingRecord.runInBackground || record.runInBackground)) {
           mergedM0.runInBackground = true;
         } else {

@@ -850,4 +850,37 @@ describe('LibraryState Actions - addManualGameCore', () => {
             );
         });
     });
+
+    it('clears prior engineExePath unconditionally and resets engine/engineRulesVersion when inspectExecutable fails or returns null', async () => {
+        mockDb.games['RPGGame'] = {
+            folderPath: '/games/RPGGame',
+            exePath: '/games/RPGGame/start.exe',
+            engineExePath: '/games/RPGGame/ochiba/RPG_RT.EXE',
+            engine: 'RPG Maker 2000/2003',
+            engineRulesVersion: YumeEngine.ENGINE_RULES_VERSION,
+            name: 'RPGGame',
+            manual: false,
+        };
+        const inspectSpy = vi.spyOn(YumeEngine, 'inspectExecutable').mockRejectedValueOnce(new Error('pe parse failed'));
+
+        const res = await addManualGameCore(mockContext, '/games/RPGGame/Game.exe');
+        expect(res.ok).toBe(true);
+        expect('engineExePath' in mockDb.games['RPGGame']).toBe(false);
+        expect('engineRulesVersion' in mockDb.games['RPGGame']).toBe(false);
+        expect(mockDb.games['RPGGame'].engine).toBeNull();
+        expect(mockDb.games['RPGGame'].manual).toBe(true);
+
+        inspectSpy.mockResolvedValueOnce(null as any);
+        mockDb.games['RPGGame'].engineExePath = '/games/RPGGame/ochiba/RPG_RT.EXE';
+        mockDb.games['RPGGame'].engine = 'RPG Maker 2000/2003';
+        mockDb.games['RPGGame'].engineRulesVersion = YumeEngine.ENGINE_RULES_VERSION;
+
+        const res2 = await addManualGameCore(mockContext, '/games/RPGGame/Game.exe');
+        expect(res2.ok).toBe(true);
+        expect('engineExePath' in mockDb.games['RPGGame']).toBe(false);
+        expect('engineRulesVersion' in mockDb.games['RPGGame']).toBe(false);
+        expect(mockDb.games['RPGGame'].engine).toBeNull();
+
+        inspectSpy.mockRestore();
+    });
 });

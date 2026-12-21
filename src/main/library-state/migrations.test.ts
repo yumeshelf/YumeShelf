@@ -2449,4 +2449,61 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       expect('autoTranslate' in game).toBe(false);
     });
   });
+
+  describe('engineExePath tuple cohesion during merges', () => {
+    it('keeps engine, engineExePath, and engineRulesVersion aligned for manual override and non-manual merges', async () => {
+      const db: any = {
+        schemaVersion: 5,
+        config: { libraryPaths: ['C:/Games'], libraryPath: 'C:/Games', maxDepth: 5, folderAliases: {} },
+        games: {
+          'C:/Games/WrappedA': {
+            folderPath: 'C:/Games/WrappedA',
+            exePath: 'C:/Games/WrappedA/start.exe',
+            engineExePath: 'C:/Games/WrappedA/sub/RPG_RT.EXE',
+            engine: 'RPG Maker 2000/2003',
+            engineRulesVersion: 3,
+            manual: false,
+            playtime: 10,
+          },
+          'WrappedA': {
+            folderPath: 'C:/Games/WrappedA',
+            exePath: 'C:/Games/WrappedA/manual.exe',
+            engine: null,
+            manual: true,
+            playtime: 20,
+          },
+          'C:/Games/WrappedB': {
+            folderPath: 'C:/Games/WrappedB',
+            exePath: 'C:/Games/WrappedB/start.exe',
+            engine: null,
+            engineRulesVersion: 2,
+            manual: false,
+          },
+          'WrappedB': {
+            folderPath: 'C:/Games/WrappedB',
+            exePath: 'C:/Games/WrappedB/start.exe',
+            engineExePath: 'C:/Games/WrappedB/sub/RPG_RT.EXE',
+            engine: 'RPG Maker 2000/2003',
+            engineRulesVersion: 3,
+            manual: false,
+          },
+        },
+        archivedGames: {},
+      };
+
+      await canonicalizeStoredGames(db, null, ['C:/Games'], 'win32');
+
+      const mergedA = db.games['WrappedA'];
+      expect(mergedA.manual).toBe(true);
+      expect(mergedA.exePath).toBe('C:/Games/WrappedA/manual.exe');
+      expect(mergedA.engine).toBeNull();
+      expect('engineExePath' in mergedA).toBe(false);
+      expect('engineRulesVersion' in mergedA).toBe(false);
+
+      const mergedB = db.games['WrappedB'];
+      expect(mergedB.engine).toBe('RPG Maker 2000/2003');
+      expect(mergedB.engineExePath).toBe('C:/Games/WrappedB/sub/RPG_RT.EXE');
+      expect(mergedB.engineRulesVersion).toBe(3);
+    });
+  });
 });

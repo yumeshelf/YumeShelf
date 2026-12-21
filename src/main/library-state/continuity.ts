@@ -258,10 +258,12 @@ export function buildArchiveRestoreMap({
 }
 
 export function normalizeGameRecord(gameKey: string, record: any): any {
-    const { es3Password: _omitEs3Password, addons: rawAddons, ...safeRecord } = record ?? {};
+    const { es3Password: _omitEs3Password, addons: rawAddons, engineExePath: rawEngineExePath, ...safeRecord } = record ?? {};
     const normalizedAddons = normalizeGameAddons(rawAddons);
+    const normalizedEngineExePath = typeof rawEngineExePath === 'string' ? rawEngineExePath.trim() : '';
     return {
         ...safeRecord,
+        ...(normalizedEngineExePath ? { engineExePath: normalizedEngineExePath } : {}),
         ...(normalizedAddons ? { addons: normalizedAddons } : {}),
         engine: typeof record.engine === 'string' ? record.engine : (record.engine === null ? null : undefined),
         folderName: record.folderName || getLeafFolderName(record.folderPath),

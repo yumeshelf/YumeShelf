@@ -1460,4 +1460,76 @@ describe('Library Path Mutation Seams & Storage Canonicalization (Ticket 01.4.1.
             expect(context.getDb().config.addonCleanOnExitMode).toBe('default');
         });
     });
+
+    describe('changeLibraryPath engineExePath relocation', () => {
+        it('rewrites engineExePath across active, archived, and hidden records and rolls back hiddenGames on failure', async () => {
+            let currentDb: any = {
+                schemaVersion: 5,
+                config: {
+                    libraryPaths: ['/games/old'],
+                    libraryPath: '/games/old',
+                    maxDepth: 5,
+                    folderAliases: {},
+                },
+                games: {
+                    ActiveWrapped: {
+                        folderPath: '/games/old/ActiveWrapped',
+                        exePath: '/games/old/ActiveWrapped/start.exe',
+                        engineExePath: '/games/old/ActiveWrapped/sub/RPG_RT.EXE',
+                        engine: 'RPG Maker 2000/2003',
+                    },
+                },
+                archivedGames: {
+                    ArchivedWrapped: {
+                        folderPath: '/games/old/ArchivedWrapped',
+                        exePath: '/games/old/ArchivedWrapped/start.exe',
+                        engineExePath: '/games/old/ArchivedWrapped/sub/RPG_RT.EXE',
+                        archivedAt: 1000,
+                        archiveReason: 'missing-on-scan',
+                        archivedFromKey: 'ArchivedWrapped',
+                    },
+                },
+                hiddenGames: {
+                    HiddenWrapped: {
+                        folderPath: '/games/old/HiddenWrapped',
+                        exePath: '/games/old/HiddenWrapped/start.exe',
+                        engineExePath: '/games/old/HiddenWrapped/sub/RPG_RT.EXE',
+                        hiddenAt: 1000,
+                        hiddenReason: 'manual',
+                        hiddenFromKey: 'HiddenWrapped',
+                    },
+                },
+            };
+            let failSave = false;
+            let pickedPath = '/games/new';
+            const ctx: any = {
+                targetPlatform: 'linux',
+                isDegraded: () => false,
+                dialog: {
+                    showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: [pickedPath] })),
+                },
+                loadDB: vi.fn(async () => currentDb),
+                saveDB: vi.fn(async (db: any) => {
+                    if (failSave) throw new Error('Simulated save failure');
+                    currentDb = JSON.parse(JSON.stringify(db));
+                }),
+                categoryState: {
+                    isDegraded: () => false,
+                    loadCategoryState: vi.fn(async () => ({ assignments: {} })),
+                    saveCategoryState: vi.fn(async () => {}),
+                },
+            };
+
+            await changeLibraryPath(ctx, '/games/old', 'linux');
+            expect(currentDb.games.ActiveWrapped.exePath).toBe('/games/new/ActiveWrapped/start.exe');
+            expect(currentDb.games.ActiveWrapped.engineExePath).toBe('/games/new/ActiveWrapped/sub/RPG_RT.EXE');
+            expect(currentDb.archivedGames.ArchivedWrapped.engineExePath).toBe('/games/new/ArchivedWrapped/sub/RPG_RT.EXE');
+            expect(currentDb.hiddenGames.HiddenWrapped.engineExePath).toBe('/games/new/HiddenWrapped/sub/RPG_RT.EXE');
+
+            failSave = true;
+            pickedPath = '/games/fail';
+            await expect(changeLibraryPath(ctx, '/games/new', 'linux')).rejects.toThrow('Simulated save failure');
+            expect(currentDb.hiddenGames.HiddenWrapped.engineExePath).toBe('/games/new/HiddenWrapped/sub/RPG_RT.EXE');
+        });
+    });
 });

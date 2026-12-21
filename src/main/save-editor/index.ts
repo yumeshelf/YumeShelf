@@ -11,7 +11,7 @@ import {
   type UnityAesKeyDescriptor,
 } from '@yumeshelf/engine';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
-import { adaptFileSystem } from '../library-state/scanner';
+import { adaptFileSystem, resolveEffectiveEngineExePath } from '../library-state/scanner';
 import { sweepOrphanedSaveTmpFiles } from './fs-utils';
 import { FileTranslationCache } from './translation-cache';
 import {
@@ -297,8 +297,9 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     const record = await libraryState.getGameRecord(gameKey);
     if (!record?.exePath) return null;
 
-    const exeDir = path.dirname(record.exePath);
-    const saveInfo = await saveFolderResolver.resolveSaveFolder(record.exePath, record.saveFolderOverride);
+    const engineExePath = resolveEffectiveEngineExePath(record);
+    const exeDir = path.dirname(engineExePath);
+    const saveInfo = await saveFolderResolver.resolveSaveFolder(engineExePath, record.saveFolderOverride);
 
     if (!saveInfo?.path || saveInfo.overrideMissing) return null;
 
@@ -397,7 +398,8 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     const manualPassword = typeof record?.es3Password === 'string' ? record.es3Password : undefined;
 
     try {
-      const currentExeMtimeMs = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+      const engineExePath = record?.exePath ? resolveEffectiveEngineExePath(record) : undefined;
+      const currentExeMtimeMs = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
       const cachedEntry = autoKeyCache.get(gameKey);
       let validCachedAutoPassword: string | undefined;
       if (cachedEntry) {
@@ -422,9 +424,9 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
 
       let matchedAutoCandidate: string | undefined;
       const resolveEs3Candidates =
-        !hasExplicitPassword && record?.exePath
+        !hasExplicitPassword && engineExePath
           ? async (signal?: AbortSignal) =>
-              YumeEngine.extractEs3PasswordCandidates(record.exePath, adaptedFs, {
+              YumeEngine.extractEs3PasswordCandidates(engineExePath, adaptedFs, {
                 signal,
                 logger: engineLogger,
               })
@@ -454,7 +456,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       const result = await engine.loadSave(gameKey, fileName, {
         ...options,
         password: effectivePassword,
-        exePath: record?.exePath,
+        exePath: engineExePath,
         fileSystem: adaptedFs,
         unityAesKey: validCachedUnityAesKey,
         onUnityAesKeyMatched,
@@ -468,12 +470,12 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       }
 
       if (matchedUnityAesKey !== undefined) {
-        const mtimeAfter = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
         unityAesKeyCache.set(gameKey, { descriptor: matchedUnityAesKey, exeMtimeMs: mtimeAfter });
       }
 
       if (matchedAutoCandidate !== undefined) {
-        const mtimeAfter = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
         autoKeyCache.set(gameKey, { password: matchedAutoCandidate, exeMtimeMs: mtimeAfter });
         if (manualPassword !== undefined) {
           staleManualGames.add(gameKey);
@@ -554,7 +556,8 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     try {
       const record = await libraryState.getGameRecord(gameKey);
       const manualPassword = typeof record?.es3Password === 'string' ? record.es3Password : undefined;
-      const currentExeMtimeMs = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+      const engineExePath = record?.exePath ? resolveEffectiveEngineExePath(record) : undefined;
+      const currentExeMtimeMs = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
       const cachedEntry = autoKeyCache.get(gameKey);
       let validCachedAutoPassword: string | undefined;
       if (cachedEntry) {
@@ -572,9 +575,9 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
           : validCachedAutoPassword;
 
       let matchedAutoCandidate: string | undefined;
-      const resolveEs3Candidates = record?.exePath
+      const resolveEs3Candidates = engineExePath
         ? async (signal?: AbortSignal) => {
-            const mtimeNow = await safeGetExeMtimeMs(record.exePath);
+            const mtimeNow = await safeGetExeMtimeMs(engineExePath);
             const cached = autoKeyCache.get(gameKey);
             if (cached && cached.exeMtimeMs === mtimeNow) {
               return [cached.password];
@@ -582,7 +585,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
             if (cached && cached.exeMtimeMs !== mtimeNow) {
               autoKeyCache.delete(gameKey);
             }
-            return YumeEngine.extractEs3PasswordCandidates(record.exePath, adaptedFs, {
+            return YumeEngine.extractEs3PasswordCandidates(engineExePath, adaptedFs, {
               signal,
               logger: engineLogger,
             });
@@ -611,7 +614,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       const res = await engine.writeSave(gameKey, resolvedFileName, resolvedUpdatesOrData, {
         ...safeWriteOptions,
         password: resolvedPassword,
-        exePath: record?.exePath,
+        exePath: engineExePath,
         fileSystem: adaptedFs,
         unityAesKey: validCachedUnityAesKey,
         onUnityAesKeyMatched,
@@ -621,12 +624,12 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       });
 
       if (matchedUnityAesKey !== undefined) {
-        const mtimeAfter = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
         unityAesKeyCache.set(gameKey, { descriptor: matchedUnityAesKey, exeMtimeMs: mtimeAfter });
       }
 
       if (matchedAutoCandidate !== undefined) {
-        const mtimeAfter = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
         autoKeyCache.set(gameKey, { password: matchedAutoCandidate, exeMtimeMs: mtimeAfter });
         if (manualPassword !== undefined) {
           staleManualGames.add(gameKey);

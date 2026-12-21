@@ -244,23 +244,43 @@ export async function loadGamesForConfig(
                 }
             }
 
-            const hasCachedEngineString = hasMatchingExe && typeof existingRecord?.engine === 'string';
-            const hasCurrentNullEngine =
-                hasMatchingExe &&
-                existingRecord?.engine === null &&
+            const existingEngineExe = typeof existingRecord?.engineExePath === 'string'
+                ? existingRecord.engineExePath.trim()
+                : '';
+            const hasMatchingEngineExe = existingEngineExe
+                ? normalizePathForComparison(existingEngineExe, resolvedPlatform) === normalizePathForComparison(candidate.engineExePath || '', resolvedPlatform)
+                : true;
+            const isClassifiedCachedString = typeof existingRecord?.engine === 'string' && existingRecord.engine !== 'Others';
+            const isCurrentUnclassifiedEngine =
+                (existingRecord?.engine === null || existingRecord?.engine === 'Others') &&
                 existingRecord?.engineRulesVersion === YumeEngine.ENGINE_RULES_VERSION;
-            const hasCachedEngine = hasCachedEngineString || hasCurrentNullEngine;
+            const hasCachedEngine = hasMatchingExe && hasMatchingEngineExe && (isClassifiedCachedString || isCurrentUnclassifiedEngine);
             let engine: string | null;
             let engineRulesVersion: number | undefined;
+            let resolvedEngineExePath: string | undefined;
             if (hasCachedEngine) {
                 engine = existingRecord.engine;
                 engineRulesVersion = typeof existingRecord?.engineRulesVersion === 'number'
                     ? existingRecord.engineRulesVersion
                     : YumeEngine.ENGINE_RULES_VERSION;
+                resolvedEngineExePath = existingEngineExe || undefined;
             } else {
+                resolvedEngineExePath = undefined;
                 try {
                     const profile = await YumeEngine.inspectExecutable(candidate.exePath, adaptFileSystem(fs));
                     engine = YumeEngine.formatEngineName(profile) ?? null;
+                    if (
+                        !engine &&
+                        candidate.engineExePath &&
+                        normalizePathForComparison(candidate.engineExePath, resolvedPlatform) !== normalizePathForComparison(candidate.exePath, resolvedPlatform)
+                    ) {
+                        const nestedProfile = await YumeEngine.inspectExecutable(candidate.engineExePath, adaptFileSystem(fs));
+                        const nestedEngine = YumeEngine.formatEngineName(nestedProfile) ?? null;
+                        if (nestedEngine) {
+                            engine = nestedEngine;
+                            resolvedEngineExePath = candidate.engineExePath;
+                        }
+                    }
                     engineRulesVersion = YumeEngine.ENGINE_RULES_VERSION;
                 } catch (err) {
                     console.warn('[LOADER][ENGINE_INSPECT] Failed to inspect executable for engine profile:', {
@@ -269,6 +289,7 @@ export async function loadGamesForConfig(
                     });
                     engine = null;
                     engineRulesVersion = undefined;
+                    resolvedEngineExePath = undefined;
                 }
             }
 
@@ -304,6 +325,7 @@ export async function loadGamesForConfig(
                 engine,
                 ...(engineRulesVersion !== undefined ? { engineRulesVersion } : {}),
                 exePath: candidate.exePath,
+                ...(resolvedEngineExePath ? { engineExePath: resolvedEngineExePath } : {}),
                 platform: candidate.platform || (candidate.exePath.toLowerCase().endsWith('.exe') ? 'windows' : 'linux'),
                 favorite: existingRecord?.favorite || false,
                 folderName,
@@ -451,6 +473,16 @@ export async function loadGamesForConfig(
                     scannedRecord.exePath = latest.exePath;
                     scannedRecord.engine = latest.engine;
                     scannedRecord.platform = latest.platform;
+                    if (typeof latest.engineExePath === 'string' && latest.engineExePath.trim()) {
+                        scannedRecord.engineExePath = latest.engineExePath.trim();
+                    } else {
+                        delete scannedRecord.engineExePath;
+                    }
+                    if (typeof latest.engineRulesVersion === 'number') {
+                        scannedRecord.engineRulesVersion = latest.engineRulesVersion;
+                    } else {
+                        delete scannedRecord.engineRulesVersion;
+                    }
                 } else {
                     scannedRecord.manual = false;
                     console.warn('[LOADER][MANUAL_EXE_FALLBACK] Stored manual executable invalid, escaping, directory, or missing from disk, falling back to scanned candidate:', {

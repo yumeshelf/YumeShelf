@@ -596,7 +596,13 @@ export function shouldPromoteWrapperDirectory(currentPath: string, childFolderPa
 export interface CandidateGame {
     folderPath: string;
     exePath: string;
+    engineExePath?: string;
     platform: PlatformType;
+}
+
+export function resolveEffectiveEngineExePath(record: { exePath: string; engineExePath?: string }): string {
+    const engineExe = typeof record.engineExePath === 'string' ? record.engineExePath.trim() : '';
+    return engineExe || record.exePath;
 }
 
 export interface DetailedScanResult {
@@ -739,7 +745,15 @@ export async function collectGameCandidatesDetailed(
         if (directCandidate) {
             const isNativeMacPreserved = targetPlatform === 'darwin' && nestedCandidates[0].platform === 'macos' && directCandidate.platform !== 'macos';
             if (!isNativeMacPreserved) {
-                return { candidates: [directCandidate], hadRootError: false, unreadableDirs: nestedUnreadableDirs };
+                const nestedEngineExePath = nestedCandidates[0].engineExePath || nestedCandidates[0].exePath;
+                return {
+                    candidates: [{
+                        ...directCandidate,
+                        engineExePath: nestedEngineExePath
+                    }],
+                    hadRootError: false,
+                    unreadableDirs: nestedUnreadableDirs
+                };
             }
             return { candidates: nestedCandidates, hadRootError: false, unreadableDirs: nestedUnreadableDirs };
         }
@@ -749,6 +763,7 @@ export async function collectGameCandidatesDetailed(
                 candidates: [{
                     folderPath: currentPath,
                     exePath: nestedCandidates[0].exePath,
+                    ...(nestedCandidates[0].engineExePath ? { engineExePath: nestedCandidates[0].engineExePath } : {}),
                     platform: nestedCandidates[0].platform
                 }],
                 hadRootError: false,
