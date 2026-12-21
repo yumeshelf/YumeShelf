@@ -806,6 +806,12 @@
     "settings_addons_clean_on_exit_always": "Luôn dọn",
     "settings_addons_clean_on_exit_never": "Không bao giờ dọn",
     "settings_addons_clean_on_exit_updated": "Đã cập nhật chính sách dọn tệp tiện ích khi thoát.",
-    "settings_addons_clean_on_exit_update_failed": "Cập nhật chính sách dọn tệp tiện ích khi thoát thất bại."
+    "settings_addons_clean_on_exit_update_failed": "Cập nhật chính sách dọn tệp tiện ích khi thoát thất bại.",
+    "hide_from_library": "Ẩn khỏi Thư viện",
+    "hidden_items_label": "Mục đã ẩn",
+    "hidden_items_btn": "Mục đã ẩn",
+    "hidden_items_empty": "Không có mục nào bị ẩn.",
+    "hidden_items_remove": "Hiện trong Thư viện",
+    "hidden_items_auto_badge": "Tự động"
   }
 }
