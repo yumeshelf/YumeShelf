@@ -11,6 +11,8 @@
   </p>
 
   <p><a href="https://discord.gg/qFH2ndAESG">Discord</a></p>
+
+  <p><img src="assets/screenshot-library.jpg" alt="YumeShelf library grid" width="100%"></p>
 </div>
 
 ---
