@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AddonManifest,
   GameAddonConfig,
@@ -24,6 +24,7 @@ export interface AddonsGameTabProps {
   readonly gameAddons: readonly GameAddonConfig[];
   readonly gameAddonsState: GameAddonsFetchState;
   readonly catalogById: ReadonlyMap<string, AddonManifest>;
+  readonly defaultShowIncompatible?: boolean;
   readonly appVersion: string | null;
   readonly pendingById: Readonly<Record<string, AddonPendingAction>>;
   readonly electronAPI?: Partial<ElectronAPI>;
@@ -53,6 +54,7 @@ export function AddonsGameTab({
   gameAddons,
   gameAddonsState,
   catalogById,
+  defaultShowIncompatible = false,
   appVersion,
   pendingById,
   strings,
@@ -65,7 +67,14 @@ export function AddonsGameTab({
   headerActions,
   topBanner,
 }: AddonsGameTabProps): React.ReactElement {
-  const [showIncompatible, setShowIncompatible] = useState(false);
+  const [showIncompatible, setShowIncompatible] = useState(defaultShowIncompatible);
+  const userToggledRef = useRef(false);
+
+  useEffect(() => {
+    if (!userToggledRef.current) {
+      setShowIncompatible(defaultShowIncompatible);
+    }
+  }, [defaultShowIncompatible]);
 
   const enabledMap = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -95,7 +104,10 @@ export function AddonsGameTab({
           <input
             type="checkbox"
             checked={showIncompatible}
-            onChange={(e) => setShowIncompatible(e.target.checked)}
+            onChange={(e) => {
+              userToggledRef.current = true;
+              setShowIncompatible(e.target.checked);
+            }}
           />
           <span>{strings.addons_show_incompatible_toggle}</span>
         </label>

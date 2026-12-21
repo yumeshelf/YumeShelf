@@ -1459,6 +1459,29 @@ describe('Library Path Mutation Seams & Storage Canonicalization (Ticket 01.4.1.
             expect(normalized?.addonCleanOnExitMode).toBe('default');
             expect(context.getDb().config.addonCleanOnExitMode).toBe('default');
         });
+
+        it('normalizes and persists addonMarketplaceAutoFilterByEngine and addonShowIncompatibleByDefault defaulting to false', async () => {
+            const context = createMutationContext({});
+            const defaults = normalizeLibraryConfigShape({});
+            expect(defaults.addonMarketplaceAutoFilterByEngine).toBe(false);
+            expect(defaults.addonShowIncompatibleByDefault).toBe(false);
+
+            const invalid = normalizeLibraryConfigShape({
+                addonMarketplaceAutoFilterByEngine: 'yes' as any,
+                addonShowIncompatibleByDefault: 1 as any,
+            });
+            expect(invalid.addonMarketplaceAutoFilterByEngine).toBe(false);
+            expect(invalid.addonShowIncompatibleByDefault).toBe(false);
+
+            const updated = await updateLibraryConfig(context, {
+                addonMarketplaceAutoFilterByEngine: true,
+                addonShowIncompatibleByDefault: true,
+            });
+            expect(updated.addonMarketplaceAutoFilterByEngine).toBe(true);
+            expect(updated.addonShowIncompatibleByDefault).toBe(true);
+            expect(context.getDb().config.addonMarketplaceAutoFilterByEngine).toBe(true);
+            expect(context.getDb().config.addonShowIncompatibleByDefault).toBe(true);
+        });
     });
 
     describe('changeLibraryPath engineExePath relocation', () => {

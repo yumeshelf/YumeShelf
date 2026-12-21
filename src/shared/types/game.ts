@@ -66,4 +66,6 @@ export interface LibraryConfig extends LibraryPathConfig {
   folderAliases?: Record<string, string>;
   saveEditorTranslation?: SaveEditorTranslationConfig;
   addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
+  addonMarketplaceAutoFilterByEngine?: boolean;
+  addonShowIncompatibleByDefault?: boolean;
 }
