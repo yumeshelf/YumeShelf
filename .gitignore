@@ -46,3 +46,4 @@ docs/Report.md
 .agents/skills/*
 !.agents/skills/yumeshelf-release/
 !.agents/skills/game-save-inspection/
+!.agents/skills/release-addon/
