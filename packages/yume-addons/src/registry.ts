@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AddonError, isAddonError } from './errors.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
 import { parseAddonManifest } from './manifest-parser.js';
@@ -12,7 +13,11 @@ export interface RegistryCacheEnvelope {
   readonly schemaVersion: 1;
   readonly lastSyncedAt: string;
   readonly addons: readonly AddonManifest[];
+  readonly etag?: string;
+  readonly contentSha256?: string;
 }
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 
 export interface RegistryClientOptions {
   readonly registryUrl?: string;
@@ -125,10 +130,17 @@ export class AddonRegistryClient {
       const addons = obj.addons.map((item) => parseAddonManifest(item));
       const lastSyncedAt =
         typeof obj.lastSyncedAt === 'string' ? obj.lastSyncedAt : new Date(this.nowFn()).toISOString();
+      const etag = typeof obj.etag === 'string' && obj.etag.trim().length > 0 ? obj.etag.trim() : undefined;
+      const contentSha256 =
+        typeof obj.contentSha256 === 'string' && SHA256_HEX_RE.test(obj.contentSha256)
+          ? obj.contentSha256.toLowerCase()
+          : undefined;
       return {
         schemaVersion: 1,
         lastSyncedAt,
         addons,
+        ...(etag !== undefined ? { etag } : {}),
+        ...(contentSha256 !== undefined ? { contentSha256 } : {}),
       };
     } catch (err) {
       await this.quarantineCorruptCache(cachePath, err);
@@ -243,6 +255,16 @@ export class AddonRegistryClient {
     }, this.timeoutMs);
     timer.unref?.();
 
+    let existingCache: RegistryCacheEnvelope | null = null;
+    if (cachePath) {
+      try {
+        existingCache = await this.loadCache(cachePath);
+      } catch {
+        // Proceed with unconditional fetch if existing cache cannot be read for conditional headers.
+        existingCache = null;
+      }
+    }
+
     let fetchErr: unknown;
     try {
       const response = await safeFetch(this.registryUrl, {
@@ -250,7 +272,13 @@ export class AddonRegistryClient {
         ssrfValidator: this.ssrfValidator,
         timeoutMs: this.timeoutMs,
         signal: controller.signal,
+        ...(existingCache?.etag ? { headers: { 'If-None-Match': existingCache.etag } } : {}),
       });
+
+      if (response.status === 304 && existingCache) {
+        await response.body?.cancel().catch(() => {});
+        return existingCache;
+      }
 
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
@@ -262,6 +290,18 @@ export class AddonRegistryClient {
       }
 
       const bodyText = await this.readBoundedText(response, controller.signal);
+      const contentSha256 = createHash('sha256').update(bodyText, 'utf8').digest('hex');
+      const rawEtag = response.headers.get('etag')?.trim();
+      const etag = rawEtag && rawEtag.length > 0 ? rawEtag : undefined;
+
+      if (
+        existingCache &&
+        existingCache.contentSha256 === contentSha256 &&
+        existingCache.etag === etag
+      ) {
+        return existingCache;
+      }
+
       let rawJson: unknown;
       try {
         rawJson = JSON.parse(bodyText);
@@ -291,6 +331,8 @@ export class AddonRegistryClient {
         schemaVersion: 1,
         lastSyncedAt: new Date(this.nowFn()).toISOString(),
         addons,
+        ...(etag !== undefined ? { etag } : {}),
+        contentSha256,
       };
 
       if (cachePath) {
