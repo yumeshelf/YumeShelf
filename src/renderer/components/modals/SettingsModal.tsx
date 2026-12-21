@@ -52,6 +52,82 @@ import {
 
 export type { MascotPreferences };
 
+function SettingsSidebarIcon({ tabId }: { readonly tabId: SettingsTabId }): React.ReactElement {
+  return (
+    <svg
+      className="settings-nav-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={tabId === 'addons' ? '2' : '1.8'}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {tabId === 'general' && (
+        <>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01A1.65 1.65 0 0 0 9 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </>
+      )}
+      {tabId === 'library' && (
+        <>
+          <path d="M4 19.5V5a2 2 0 0 1 2-2h2v16.5" />
+          <path d="M10 19.5V5h4v14.5" />
+          <path d="M16 19.5V6l4 1.5v12" />
+          <path d="M2 19.5h20" />
+        </>
+      )}
+      {tabId === 'save-editor' && (
+        <>
+          <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+          <path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z" />
+        </>
+      )}
+      {tabId === 'addons' && (
+        <>
+          <rect width="7" height="7" x="3" y="3" rx="1" />
+          <rect width="7" height="7" x="14" y="3" rx="1" />
+          <rect width="7" height="7" x="3" y="14" rx="1" />
+          <path d="M17.5 14v7" />
+          <path d="M14 17.5h7" />
+        </>
+      )}
+      {tabId === 'updates' && (
+        <>
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <path d="M7 10l5 5 5-5" />
+          <path d="M12 15V3" />
+        </>
+      )}
+      {tabId === 'system' && (
+        <>
+          <rect x="2" y="3" width="20" height="14" rx="2" />
+          <path d="M8 21h8" />
+          <path d="M12 17v4" />
+        </>
+      )}
+      {tabId === 'mascot' && (
+        <>
+          <path d="M5.5 22v-5.8c0-2-1-3.8-2-5.4a3.8 3.8 0 0 1 3-5.8c.5 0 .9.1 1.3.2a3.7 3.7 0 0 1 4.2-2.9c1.5 0 2.9.8 3.6 2a3.7 3.7 0 0 1 1.6-.3 3.8 3.8 0 0 1 3.3 5.7c-1 1.6-2 3.5-2 5.5V22" />
+          <ellipse cx="6.3" cy="9.2" rx="1.45" ry="2.2" transform="rotate(-18 6.3 9.2)" />
+          <ellipse cx="9.9" cy="6.3" rx="1.45" ry="2.3" transform="rotate(-6 9.9 6.3)" />
+          <ellipse cx="14.1" cy="6.3" rx="1.45" ry="2.3" transform="rotate(6 14.1 6.3)" />
+          <ellipse cx="17.7" cy="9.2" rx="1.45" ry="2.2" transform="rotate(18 17.7 9.2)" />
+          <path d="M7.9 15.6c0-2.5 1.8-4.2 4.1-4.2s4.1 1.7 4.1 4.2c0 1.8-1.1 2.9-2.5 2.7a7.5 7.5 0 0 0-3.2 0c-1.4.2-2.5-.9-2.5-2.7Z" />
+        </>
+      )}
+      {tabId === 'about' && (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 16v-4" />
+          <path d="M12 8h.01" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 export interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -1198,7 +1274,8 @@ export function SettingsModal({
                 aria-controls={`settings-panel-${tab.id}`}
                 onClick={() => jumpToSection(tab.id)}
               >
-                {tabLabel}
+                <SettingsSidebarIcon tabId={tab.id} />
+                <span>{tabLabel}</span>
               </button>
             );
           })}
