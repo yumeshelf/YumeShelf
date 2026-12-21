@@ -665,6 +665,8 @@
     "addons_toast_import_success": "Đã nhập {name}.",
     "addons_toast_import_failed": "Nhập gói lưu trữ thất bại: {error}",
     "addons_toast_pin_failed": "Cập nhật trạng thái ghim thất bại: {error}",
+    "addons_toast_pinned": "Đã ghim {name}.",
+    "addons_toast_unpinned": "Đã bỏ ghim {name}.",
     "addons_toast_auto_update_failed": "Cập nhật tự động cập nhật thất bại: {error}",
     "addons_toast_updates_applied": "Đã cập nhật {count} tiện ích.",
     "addons_toast_updates_available": "Có {count} bản cập nhật khả dụng.",
