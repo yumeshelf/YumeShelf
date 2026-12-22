@@ -166,51 +166,116 @@ describe('TooltipProvider', () => {
     expect(removedWinEvents).toEqual(expect.arrayContaining(['blur', 'resize']));
   });
 
-  it('renders structured .app-tooltip-engine, .app-tooltip-dot, and .app-tooltip-size inside .app-tooltip-meta-line and positions with live getBoundingClientRect() + offset 16', async () => {
-    const origRect = HTMLElement.prototype.getBoundingClientRect;
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.classList?.contains('app-tooltip')) {
-        return {
-          width: 180,
-          height: 60,
-          top: 0,
-          left: 0,
-          right: 180,
-          bottom: 60,
-          x: 0,
-          y: 0,
-          toJSON: () => ({}),
-        } as DOMRect;
-      }
-      return origRect.call(this);
+  it('renders structured .app-tooltip-engine, .app-tooltip-dot, and .app-tooltip-size inside .app-tooltip-meta-line and positions with offsetWidth/offsetHeight + offset 16', async () => {
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains('app-tooltip') ? 180 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains('app-tooltip') ? 60 : 0;
+      },
     });
 
-    render(
-      <TooltipProvider>
-        <div
-          data-testid="game-card-trigger"
-          data-tooltip="Alpha Quest"
-          data-tooltip-meta="RPG Maker MV • 1.25 GB"
-          data-tooltip-subtitle="/Games/Alpha"
-        >
-          Alpha
-        </div>
-      </TooltipProvider>
-    );
+    try {
+      render(
+        <TooltipProvider>
+          <div
+            data-testid="game-card-trigger"
+            data-tooltip="Alpha Quest"
+            data-tooltip-meta="RPG Maker MV • 1.25 GB"
+            data-tooltip-subtitle="/Games/Alpha"
+          >
+            Alpha
+          </div>
+        </TooltipProvider>
+      );
 
-    const trigger = screen.getByTestId('game-card-trigger');
-    fireEvent.mouseOver(trigger, { clientX: 100, clientY: 120 });
+      const trigger = screen.getByTestId('game-card-trigger');
+      fireEvent.mouseOver(trigger, { clientX: 100, clientY: 120 });
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(320);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(320);
+      });
+
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip.querySelector('.app-tooltip-engine')).toHaveTextContent('RPG Maker MV');
+      expect(tooltip.querySelector('.app-tooltip-dot')).toHaveTextContent('•');
+      expect(tooltip.querySelector('.app-tooltip-size')).toHaveTextContent('1.25 GB');
+      expect(tooltip.querySelector('.app-tooltip-subtitle')).toHaveTextContent('/Games/Alpha');
+      expect(tooltip.style.left).toBe('116px');
+      expect(tooltip.style.top).toBe('136px');
+    } finally {
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffsetWidth);
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight);
+    }
+  });
+
+  it('flips and rounds tooltip position near viewport edges and updates style imperatively on mousemove without re-rendering consumers', async () => {
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains('app-tooltip') ? 220 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains('app-tooltip') ? 90 : 0;
+      },
     });
 
-    const tooltip = screen.getByRole('tooltip');
-    expect(tooltip.querySelector('.app-tooltip-engine')).toHaveTextContent('RPG Maker MV');
-    expect(tooltip.querySelector('.app-tooltip-dot')).toHaveTextContent('•');
-    expect(tooltip.querySelector('.app-tooltip-size')).toHaveTextContent('1.25 GB');
-    expect(tooltip.querySelector('.app-tooltip-subtitle')).toHaveTextContent('/Games/Alpha');
-    expect(tooltip.style.left).toBe('116px');
-    expect(tooltip.style.top).toBe('136px');
+    let childRenders = 0;
+    const RenderCounter = React.memo(() => {
+      childRenders += 1;
+      return (
+        <button type="button" data-tooltip="Edge Tooltip">
+          Near Edge
+        </button>
+      );
+    });
+
+    try {
+      render(
+        <TooltipProvider>
+          <RenderCounter />
+        </TooltipProvider>
+      );
+
+      const trigger = screen.getByRole('button', { name: 'Near Edge' });
+      fireEvent.mouseOver(trigger, { clientX: 780.4, clientY: 580.6 });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(320);
+      });
+
+      const tooltip = screen.getByRole('tooltip');
+      // Flipped left/up and rounded: 780.4 - 220 - 16 = 544.4 -> 544; 580.6 - 90 - 16 = 474.6 -> 475
+      expect(tooltip.style.left).toBe('544px');
+      expect(tooltip.style.top).toBe('475px');
+
+      const rendersBeforeMove = childRenders;
+      fireEvent.mouseMove(document, { clientX: 200.7, clientY: 150.2 });
+      expect(tooltip.style.left).toBe('217px');
+      expect(tooltip.style.top).toBe('166px');
+      expect(childRenders).toBe(rendersBeforeMove);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight });
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffsetWidth);
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight);
+    }
   });
 });
