@@ -100,4 +100,42 @@ describe('MarkdownLite', () => {
     expect(onOpenExternalUrl).toHaveBeenCalledTimes(1);
     expect(onOpenExternalUrl).toHaveBeenCalledWith('https://example.com/changelog');
   });
+
+  it('renders GFM tables, h4 headings, ordered lists, and nested inline code', () => {
+    const { container } = render(
+      <MarkdownLite
+        markdown={[
+          '#### Curated Ollama Models',
+          '',
+          '1. Pull a model with `ollama pull gemma4:12b`.',
+          '2. Set **Ollama Server URL** to `http://127.0.0.1:11434/v1`.',
+          '',
+          '| VRAM | R18 | Model |',
+          '| :--- | :--- | :--- |',
+          '| 8 GB | ✅ | `eriktonon/qwen3.8-uncensored:9b` |',
+          '| 12 GB | ❌ | `gemma4:12b` |',
+        ].join('\n')}
+      />
+    );
+
+    expect(screen.getByRole('heading', { level: 4, name: 'Curated Ollama Models' })).toBeInTheDocument();
+    expect(container.querySelectorAll('ol li')).toHaveLength(2);
+    expect(container.querySelector('.md-table-wrap table')).not.toBeNull();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(container.querySelectorAll('tbody td code')).toHaveLength(2);
+  });
+
+  it('copies fenced code block text via the copy button', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<MarkdownLite markdown={'```text\nollama pull gemma4:12b\n```'} />);
+
+    const copyBtn = screen.getByRole('button', { name: 'Copy code' });
+    fireEvent.click(copyBtn);
+    expect(writeText).toHaveBeenCalledWith('ollama pull gemma4:12b');
+  });
 });
