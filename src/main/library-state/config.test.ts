@@ -388,10 +388,10 @@ describe('updateLibraryConfig - Permutation Defense & Whitelist (Ticket 01.4.1.2
     });
 
     describe('saveEditorTranslation config normalization & secret stripping', () => {
-        it('defaults saveEditorTranslation to google-gtx when absent or malformed and normalizes deepl.tier to auto', () => {
-            expect(normalizeLibraryConfigShape({}).saveEditorTranslation).toEqual({ provider: 'google-gtx' });
+        it('defaults saveEditorTranslation to google-v2 when absent or malformed and normalizes deepl.tier to auto', () => {
+            expect(normalizeLibraryConfigShape({}).saveEditorTranslation).toEqual({ provider: 'google-v2' });
             expect(normalizeLibraryConfigShape({ saveEditorTranslation: 'invalid' }).saveEditorTranslation).toEqual({
-                provider: 'google-gtx',
+                provider: 'google-v2',
             });
             const deeplNormalized = normalizeLibraryConfigShape({
                 saveEditorTranslation: { provider: 'deepl', deepl: {} },

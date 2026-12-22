@@ -17,6 +17,7 @@ export {
 export { AzureTranslatorProvider, type AzureProviderOptions } from './providers/azure.js';
 export { DeepLProvider, type DeepLProviderOptions } from './providers/deepl.js';
 export { GoogleGtxProvider, type GoogleGtxProviderOptions } from './providers/google-gtx.js';
+export { GoogleV2Provider, type GoogleV2ProviderOptions } from './providers/google-v2.js';
 export {
   OpenAiCompatibleProvider,
   type OpenAiCompatibleProviderOptions,

@@ -74,6 +74,7 @@ function sanitizeSaveOptions(
 
 const VALID_TRANSLATION_PROVIDERS = new Set<SaveEditorTranslationConfig['provider']>([
     'google-gtx',
+    'google-v2',
     'azure',
     'deepl',
     'openai',
