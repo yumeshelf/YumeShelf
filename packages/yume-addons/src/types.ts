@@ -95,6 +95,12 @@ export type TaskVariantAsset = AddonVariantAsset & {
 
 export type AddonActionProgressFormat = 'json-stream' | 'percent' | 'regex';
 
+export interface AddonFieldVisibilityRule {
+  readonly field: string;
+  readonly equals?: string | number | boolean;
+  readonly oneOf?: readonly (string | number | boolean)[];
+}
+
 export interface AddonActionInputField {
   readonly key: string;
   readonly type: 'string' | 'number' | 'boolean' | 'select';
@@ -103,6 +109,8 @@ export interface AddonActionInputField {
   readonly default?: string | number | boolean;
   readonly required?: boolean;
   readonly options?: readonly string[];
+  readonly visibleWhen?: AddonFieldVisibilityRule;
+  readonly optionLabels?: Readonly<Record<string, string>>;
 }
 
 export interface AddonActionSpec {
@@ -179,6 +187,8 @@ export interface AddonConfigField {
   readonly default?: string | number | boolean;
   readonly required?: boolean;
   readonly options?: readonly string[];
+  readonly visibleWhen?: AddonFieldVisibilityRule;
+  readonly optionLabels?: Readonly<Record<string, string>>;
 }
 
 export interface AddonCredentialField {

@@ -50,6 +50,7 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'computeGameDirHash',
       'isReservedHostArtifact',
       'resolveEffectiveCleanOnExit',
+      'isAddonFieldVisible',
       'isCompanionVariantEligible',
       'resolveAddonCapabilities',
       'resolvePinnedMenuEntries',
@@ -97,6 +98,7 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
     const capCjs = require('../dist/capabilities.cjs') as typeof capEsm;
     const capExports = [
       'resolveEffectiveCleanOnExit',
+      'isAddonFieldVisible',
       'isCompanionVariantEligible',
       'resolveAddonCapabilities',
       'resolvePinnedMenuEntries',

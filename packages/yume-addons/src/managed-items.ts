@@ -87,6 +87,7 @@ export interface ManagedItemsServiceOptions {
   readonly lifecycleEngine: AddonLifecycleEngine;
   readonly gamePort: IAddonSessionGamePort;
   readonly hasBlockingTaskForGame: (gameKey: string) => boolean;
+  readonly hasTaskForAddon?: (addonId: string) => boolean;
   readonly isGameLaunching?: (gameKey: string) => boolean;
   readonly withGameMutationLock?: <T>(gameKey: string, fn: () => Promise<T>) => Promise<T>;
   readonly maxScanDepth?: number;
@@ -198,6 +199,7 @@ export class ManagedItemsService {
   private readonly lifecycleEngine: AddonLifecycleEngine;
   private readonly gamePort: IAddonSessionGamePort;
   private readonly hasBlockingTaskForGame: (gameKey: string) => boolean;
+  private readonly hasTaskForAddon?: (addonId: string) => boolean;
   private readonly isGameLaunching?: (gameKey: string) => boolean;
   private readonly withGameMutationLock?: <T>(gameKey: string, fn: () => Promise<T>) => Promise<T>;
   private readonly maxScanDepth: number;
@@ -212,6 +214,7 @@ export class ManagedItemsService {
     this.lifecycleEngine = options.lifecycleEngine;
     this.gamePort = options.gamePort;
     this.hasBlockingTaskForGame = options.hasBlockingTaskForGame;
+    this.hasTaskForAddon = options.hasTaskForAddon;
     this.isGameLaunching = options.isGameLaunching;
     this.withGameMutationLock = options.withGameMutationLock;
     this.maxScanDepth = options.maxScanDepth ?? DEFAULT_MAX_SCAN_DEPTH;
@@ -1350,6 +1353,28 @@ export class ManagedItemsService {
         return buildResult(false);
       }
 
+      const gameHash =
+        category.kind === 'path' && category.root === 'addonDataDir'
+          ? computeGameDirHash(gameDir, this.targetPlatform)
+          : undefined;
+      const isSharedAddonDataPath =
+        category.kind === 'path' &&
+        category.root === 'addonDataDir' &&
+        gameHash !== undefined &&
+        category.paths.some(
+          (rawPath) =>
+            rawPath.replaceAll('{{gameHash}}', gameHash) === targetRelPath &&
+            !rawPath.includes('{{gameHash}}')
+        );
+
+      if (isSharedAddonDataPath && this.hasTaskForAddon?.(addonId)) {
+        throw new AddonError(
+          'TASK_GAME_ACTIVE_CONFLICT',
+          'Cannot delete shared add-on data while a task for this add-on is running or queued',
+          { operation: 'managedItems.deleteItem', gameKey, addonId, categoryId, itemId }
+        );
+      }
+
       // Identical pre-delete safety gate for both post-revert active and dormant branches.
       if (
         isReservedHostArtifact(targetRelPath, {
@@ -1409,6 +1434,14 @@ export class ManagedItemsService {
           'PATH_CONTAINMENT_VIOLATION',
           `Resolved target "${targetRelPath}" escapes root directory`,
           { operation: 'managedItems.deleteItem', addonId, categoryId, itemId }
+        );
+      }
+
+      if (isSharedAddonDataPath && this.hasTaskForAddon?.(addonId)) {
+        throw new AddonError(
+          'TASK_GAME_ACTIVE_CONFLICT',
+          'Cannot delete shared add-on data while a task for this add-on is running or queued',
+          { operation: 'managedItems.deleteItem', gameKey, addonId, categoryId, itemId }
         );
       }
 
