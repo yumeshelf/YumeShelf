@@ -61,7 +61,7 @@ function isNodeBuiltin(modName) {
  * Recursively crawl the dependency tree of an npm package in node_modules.
  */
 function crawlPackageDependencies(pkgName, startDir, visited = new Set(), results = []) {
-    if (visited.has(pkgName) || isNodeBuiltin(pkgName)) return results;
+    if (visited.has(pkgName) || isNodeBuiltin(pkgName) || pkgName.startsWith('@types/')) return results;
     visited.add(pkgName);
 
     let pkgJsonPath = null;
