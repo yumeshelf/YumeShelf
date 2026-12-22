@@ -127,6 +127,7 @@
 /* APP TOOLTIP */
 .app-tooltip {
     position: fixed;
+    width: max-content;
     max-width: min(420px, calc(100vw - 24px));
     padding: 10px 12px;
     border-radius: 10px;

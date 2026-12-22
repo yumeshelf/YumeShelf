@@ -17,11 +17,12 @@ export interface ActiveTooltipState {
   readonly size?: string;
   readonly subtitle?: string;
   readonly compact: boolean;
+}
+
+interface TooltipAnchor {
   readonly anchorX: number;
   readonly anchorY: number;
   readonly isPointer: boolean;
-  readonly top: number;
-  readonly left: number;
 }
 
 export interface TooltipContextValue {
@@ -105,7 +106,7 @@ function computeTooltipPosition(
     top = VIEWPORT_PADDING;
   }
 
-  return { top, left };
+  return { top: Math.round(top), left: Math.round(left) };
 }
 
 function migrateNativeTitle(el: Element): string {
@@ -139,7 +140,23 @@ export function TooltipProvider({
 
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const currentTriggerRef = useRef<Element | null>(null);
+  const pointerRef = useRef<TooltipAnchor | null>(null);
   const showTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const applyTooltipPosition = useCallback(() => {
+    const el = tooltipRef.current;
+    const anchor = pointerRef.current;
+    if (!el || !anchor) return;
+    const pos = computeTooltipPosition(
+      anchor.anchorX,
+      anchor.anchorY,
+      anchor.isPointer,
+      el.offsetWidth,
+      el.offsetHeight
+    );
+    el.style.top = `${pos.top}px`;
+    el.style.left = `${pos.left}px`;
+  }, []);
 
   const clearPendingTimer = useCallback(() => {
     if (showTimerRef.current !== null) {
@@ -151,6 +168,7 @@ export function TooltipProvider({
   const hideTooltip = useCallback(() => {
     clearPendingTimer();
     currentTriggerRef.current = null;
+    pointerRef.current = null;
     setIsVisible(false);
     setActiveTooltip(null);
   }, [clearPendingTimer]);
@@ -190,7 +208,7 @@ export function TooltipProvider({
         const isPointer = Boolean(pointerPos);
         const anchorX = pointerPos ? pointerPos.x : rect.left;
         const anchorY = pointerPos ? pointerPos.y : rect.bottom + 8;
-        const pos = computeTooltipPosition(anchorX, anchorY, isPointer, 0, 0);
+        pointerRef.current = { anchorX, anchorY, isPointer };
 
         setIsVisible(false);
         setActiveTooltip({
@@ -200,11 +218,6 @@ export function TooltipProvider({
           size,
           subtitle,
           compact,
-          anchorX,
-          anchorY,
-          isPointer,
-          top: pos.top,
-          left: pos.left,
         });
       }, delayMs);
     },
@@ -224,19 +237,9 @@ export function TooltipProvider({
   }, [hasActiveTooltip]);
 
   useLayoutEffect(() => {
-    if (!activeTooltip || !tooltipRef.current) return;
-    const rect = tooltipRef.current.getBoundingClientRect();
-    const pos = computeTooltipPosition(
-      activeTooltip.anchorX,
-      activeTooltip.anchorY,
-      activeTooltip.isPointer,
-      rect.width,
-      rect.height
-    );
-    if (pos.top !== activeTooltip.top || pos.left !== activeTooltip.left) {
-      setActiveTooltip((prev) => (prev ? { ...prev, top: pos.top, left: pos.left } : prev));
-    }
-  }, [activeTooltip]);
+    if (!activeTooltip) return;
+    applyTooltipPosition();
+  }, [activeTooltip, applyTooltipPosition]);
 
   useEffect(() => {
     const handleMouseOver = (e: MouseEvent) => {
@@ -257,26 +260,12 @@ export function TooltipProvider({
         hideTooltip();
         return;
       }
-      const rect = tooltipRef.current?.getBoundingClientRect();
-      const pos = computeTooltipPosition(
-        e.clientX,
-        e.clientY,
-        true,
-        rect?.width ?? 0,
-        rect?.height ?? 0
-      );
-      setActiveTooltip((prev) =>
-        prev
-          ? {
-              ...prev,
-              anchorX: e.clientX,
-              anchorY: e.clientY,
-              isPointer: true,
-              top: pos.top,
-              left: pos.left,
-            }
-          : prev
-      );
+      pointerRef.current = {
+        anchorX: e.clientX,
+        anchorY: e.clientY,
+        isPointer: true,
+      };
+      applyTooltipPosition();
     };
 
     const handleMouseOut = (e: MouseEvent) => {
@@ -344,7 +333,7 @@ export function TooltipProvider({
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('resize', handleResize);
     };
-  }, [clearPendingTimer, hideTooltip, scheduleShowForTrigger]);
+  }, [applyTooltipPosition, clearPendingTimer, hideTooltip, scheduleShowForTrigger]);
 
   const contextValue = useMemo<TooltipContextValue>(
     () => ({
@@ -361,8 +350,6 @@ export function TooltipProvider({
       role="tooltip"
       className={`app-tooltip ${isVisible ? 'show' : ''} ${activeTooltip.compact ? 'compact' : ''}`}
       style={{
-        top: `${activeTooltip.top}px`,
-        left: `${activeTooltip.left}px`,
         zIndex: 'var(--zIndex-tooltip)',
         isolation: 'isolate',
       }}
