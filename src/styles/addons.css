@@ -1238,7 +1238,10 @@
 .addons-task-input-form {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .addons-task-input-fields {

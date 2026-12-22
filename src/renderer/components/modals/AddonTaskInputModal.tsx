@@ -1,5 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AddonActionInputField, AddonActionSpec, AddonCredentialField } from '@yumeshelf/addons';
+import {
+  isAddonFieldVisible,
+  type AddonVisibilityField,
+} from '@yumeshelf/addons/capabilities';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { useLocaleStrings } from '../../i18n/locale-strings';
@@ -88,6 +92,13 @@ export function AddonTaskInputModal({
     electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
 
   const schema = action.inputSchema ?? [];
+  const fieldsByKey = useMemo(() => {
+    const map = new Map<string, AddonVisibilityField>();
+    for (const field of action.inputSchema ?? []) {
+      map.set(field.key, field);
+    }
+    return map;
+  }, [action.inputSchema]);
   const requiredCredentialFields = useMemo(
     () => (credentialsSchema ?? []).filter((f) => f.required),
     [credentialsSchema]
@@ -96,6 +107,24 @@ export function AddonTaskInputModal({
   const [values, setValues] = useState<Record<string, FormFieldValue>>(() =>
     buildInitialFormValues(schema)
   );
+  const normalizedValues = useMemo(() => {
+    const out: Record<string, string | number | boolean | undefined> = {};
+    for (const field of action.inputSchema ?? []) {
+      const raw = values[field.key];
+      if (field.type === 'number') {
+        if (typeof raw === 'string') {
+          const trimmed = raw.trim();
+          const num = Number(trimmed);
+          out[field.key] = trimmed !== '' && Number.isFinite(num) ? num : undefined;
+        } else {
+          out[field.key] = undefined;
+        }
+      } else {
+        out[field.key] = raw;
+      }
+    }
+    return out;
+  }, [action.inputSchema, values]);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [missingCredentials, setMissingCredentials] = useState<readonly string[]>([]);
@@ -159,7 +188,6 @@ export function AddonTaskInputModal({
     if (!isImeComposing(e)) return;
     if (e.key === 'Enter' || e.key === 'Escape') {
       e.preventDefault();
-      e.stopPropagation();
     }
   };
 
@@ -182,6 +210,9 @@ export function AddonTaskInputModal({
     const typedInputs: Record<string, string | number | boolean> = {};
 
     for (const field of schema) {
+      if (!isAddonFieldVisible(field, normalizedValues, fieldsByKey)) {
+        continue;
+      }
       const raw = values[field.key];
       if (field.type === 'boolean') {
         typedInputs[field.key] = Boolean(raw);
@@ -343,7 +374,9 @@ export function AddonTaskInputModal({
           )}
 
           <div className="addons-task-input-fields">
-            {schema.map((field) => {
+            {schema
+              .filter((field) => isAddonFieldVisible(field, normalizedValues, fieldsByKey))
+              .map((field) => {
               const inputId = `addon-task-input-${addonId}-${action.id}-${field.key}`;
               const currentVal = values[field.key];
               const errorMsg = fieldErrors[field.key];
@@ -387,7 +420,9 @@ export function AddonTaskInputModal({
                     >
                       {(field.options ?? []).map((opt) => (
                         <option key={opt} value={opt}>
-                          {opt}
+                          {field.optionLabels && Object.hasOwn(field.optionLabels, opt)
+                            ? field.optionLabels[opt]
+                            : opt}
                         </option>
                       ))}
                     </select>

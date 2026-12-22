@@ -7,7 +7,11 @@ import type {
   GameAddonItemsSnapshot,
   ManagedItemEntry,
 } from '@yumeshelf/addons';
-import { resolveEffectiveCleanOnExit } from '@yumeshelf/addons/capabilities';
+import {
+  isAddonFieldVisible,
+  resolveEffectiveCleanOnExit,
+  type AddonVisibilityField,
+} from '@yumeshelf/addons/capabilities';
 import type { LocaleStrings } from '../../i18n/locale-strings';
 
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -246,6 +250,16 @@ export function AddonSettingsForm({
     return record;
   }, [dynamicItemsByKey]);
 
+  const fieldsByKey = useMemo(() => {
+    const map = new Map<string, AddonVisibilityField>();
+    if (configSchema) {
+      for (const field of configSchema) {
+        map.set(field.key, field);
+      }
+    }
+    return map;
+  }, [configSchema]);
+
   const [values, setValues] = useState<AddonSettingsMap>(initialValues);
   const [cleanOnExit, setCleanOnExit] = useState<CleanOnExitDomValue>(() =>
     toCleanOnExitDomValue(initialCleanOnExit)
@@ -401,7 +415,9 @@ export function AddonSettingsForm({
           {strings.addons_settings_no_schema}
         </div>
       ) : (
-        configSchema!.map((field) => {
+        configSchema!
+          .filter((field) => isAddonFieldVisible(field, values, fieldsByKey))
+          .map((field) => {
           const inputId = `addon-setting-${addonId}-${field.key}`;
           const currentVal = values[field.key];
 
@@ -478,7 +494,9 @@ export function AddonSettingsForm({
                 >
                   {(field.options ?? []).map((opt) => (
                     <option key={opt} value={opt}>
-                      {opt}
+                      {field.optionLabels && Object.hasOwn(field.optionLabels, opt)
+                        ? field.optionLabels[opt]
+                        : opt}
                     </option>
                   ))}
                 </select>

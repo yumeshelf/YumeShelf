@@ -222,7 +222,8 @@ const addonHostService = new AddonHostService({
     playtimeSessionManager,
     credentialVault: addonCredentialVault,
     nodeExecutablePath: process.execPath,
-    legacyTranslatorDirs
+    legacyTranslatorDirs,
+    sharedModelsDir: path.join(paths.userDataDir, 'translation-models', 'bergamot')
 });
 
 logBootDiagnostics(app);
