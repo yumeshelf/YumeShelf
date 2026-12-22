@@ -653,6 +653,8 @@ export function AddonsManagerModal({
       title={strings.addons_manager_title}
       panelClassName="addons-modal-panel"
       fallbackFocusRef={fallbackFocusRef}
+      allowMaximize
+      maximizeKey="addons-manager"
     >
       <Modal.Header>{strings.addons_manager_title}</Modal.Header>
       <div className="addons-modal-shell">

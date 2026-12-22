@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
 import { useOptionalOverlay, type ModalType } from '../../providers/OverlayProvider';
@@ -12,6 +12,8 @@ export interface ModalProps {
   className?: string;
   panelClassName?: string;
   fallbackFocusRef?: React.RefObject<HTMLElement | null>;
+  allowMaximize?: boolean;
+  maximizeKey?: string;
   children: React.ReactNode;
 }
 
@@ -36,6 +38,33 @@ export interface ModalFooterProps {
 interface ModalContextValue {
   titleId: string;
   onClose: () => void;
+  allowMaximize: boolean;
+  isMaximized: boolean;
+  toggleMaximize: () => void;
+}
+
+const MAXIMIZE_STORAGE_PREFIX = 'yumeshelf:modal-maximized:';
+
+function readStoredMaximize(storageKey: string | null): boolean {
+  if (!storageKey) return false;
+  try {
+    return window.localStorage.getItem(MAXIMIZE_STORAGE_PREFIX + storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredMaximize(storageKey: string | null, value: boolean): void {
+  if (!storageKey) return;
+  try {
+    if (value) {
+      window.localStorage.setItem(MAXIMIZE_STORAGE_PREFIX + storageKey, '1');
+    } else {
+      window.localStorage.removeItem(MAXIMIZE_STORAGE_PREFIX + storageKey);
+    }
+  } catch {
+    // Ignore storage quota/access errors
+  }
 }
 
 const ModalContext = createContext<ModalContextValue | null>(null);
@@ -58,10 +87,29 @@ function ModalRoot({
   className,
   panelClassName,
   fallbackFocusRef,
+  allowMaximize = false,
+  maximizeKey,
   children,
 }: ModalProps) {
   const generatedId = useId();
   const titleId = id ? `${id}-title` : `modal-title-${generatedId}`;
+  const resolvedMaximizeKey = allowMaximize ? (maximizeKey ?? modalType ?? id ?? null) : null;
+  const [isMaximized, setIsMaximized] = useState<boolean>(() =>
+    readStoredMaximize(resolvedMaximizeKey)
+  );
+
+  useEffect(() => {
+    if (!allowMaximize || !resolvedMaximizeKey) return;
+    setIsMaximized(readStoredMaximize(resolvedMaximizeKey));
+  }, [allowMaximize, resolvedMaximizeKey]);
+
+  const toggleMaximize = useCallback(() => {
+    setIsMaximized((prev) => {
+      const next = !prev;
+      writeStoredMaximize(resolvedMaximizeKey, next);
+      return next;
+    });
+  }, [resolvedMaximizeKey]);
 
   const overlay = useOptionalOverlay();
   const registerDismissHandler = overlay?.registerDismissHandler;
@@ -122,8 +170,8 @@ function ModalRoot({
   }, [isOpen]);
 
   const contextValue = useMemo<ModalContextValue>(
-    () => ({ titleId, onClose }),
-    [titleId, onClose]
+    () => ({ titleId, onClose, allowMaximize, isMaximized, toggleMaximize }),
+    [titleId, onClose, allowMaximize, isMaximized, toggleMaximize]
   );
 
   if (!isOpen) {
@@ -182,7 +230,9 @@ function ModalRoot({
   };
 
   const backdropClass = ['modal-backdrop', className].filter(Boolean).join(' ');
-  const panelClass = ['modal-panel', panelClassName].filter(Boolean).join(' ');
+  const panelClass = ['modal-panel', panelClassName, allowMaximize && isMaximized ? 'is-maximized' : '']
+    .filter(Boolean)
+    .join(' ');
 
   const modalContent = (
     <div
@@ -223,25 +273,68 @@ function ModalHeader({ title, children, id, className, onClose }: ModalHeaderPro
       <h2 id={resolvedId} className="modal-title">
         {children ?? title}
       </h2>
-      <button
-        type="button"
-        className="modal-close-btn"
-        aria-label="Close dialog"
-        title="Close dialog"
-        onClick={handleClose}
-      >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          aria-hidden="true"
+      <div className="modal-header-actions">
+        {ctx?.allowMaximize && (
+          <button
+            type="button"
+            className="modal-close-btn modal-maximize-btn"
+            aria-label={ctx.isMaximized ? 'Restore dialog' : 'Maximize dialog'}
+            title={ctx.isMaximized ? 'Restore dialog' : 'Maximize dialog'}
+            aria-pressed={ctx.isMaximized}
+            onClick={ctx.toggleMaximize}
+          >
+            {ctx.isMaximized ? (
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="4" y="8" width="12" height="12" rx="1.5" />
+                <path d="M8 8V5.5A1.5 1.5 0 0 1 9.5 4H18.5A1.5 1.5 0 0 1 20 5.5V14.5A1.5 1.5 0 0 1 18.5 16H16" />
+              </svg>
+            ) : (
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="4" y="4" width="16" height="16" rx="1.5" />
+              </svg>
+            )}
+          </button>
+        )}
+        <button
+          type="button"
+          className="modal-close-btn"
+          aria-label="Close dialog"
+          title="Close dialog"
+          onClick={handleClose}
         >
-          <path d="M18 6L6 18M6 6l12 12" />
-        </svg>
-      </button>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <path d="M18 6L6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
     </div>
   );
 }

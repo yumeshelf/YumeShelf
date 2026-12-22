@@ -50,6 +50,20 @@
     gap: 8px;
 }
 
+.modal-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.modal-panel.is-maximized {
+    width: calc(100vw - 24px) !important;
+    max-width: none !important;
+    height: calc(100vh - 24px) !important;
+    max-height: none !important;
+}
+
 .modal-close-btn {
     background: transparent;
     border: none;
