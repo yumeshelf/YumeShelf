@@ -7,11 +7,31 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release Tag (e.g. v2.2.5)'
+        description: 'Release Tag (e.g. v3.5.0)'
         required: false
-        default: 'v2.2.5'
+        default: 'v3.5.0'
       dry_run:
         description: 'Dry Run / Warmup (build packages and warm cache without publishing release)'
+        type: boolean
+        required: false
+        default: false
+      windows:
+        description: 'Build Windows package (if no target flags are set, default runs windows + linux + macos-15)'
+        type: boolean
+        required: false
+        default: false
+      linux:
+        description: 'Build Linux packages (if no target flags are set, default runs windows + linux + macos-15)'
+        type: boolean
+        required: false
+        default: false
+      macos_15:
+        description: 'Build macOS Universal package on macos-15 (arm64)'
+        type: boolean
+        required: false
+        default: false
+      macos_15_intel:
+        description: 'Build macOS Universal package on macos-15-intel (x64)'
         type: boolean
         required: false
         default: false
@@ -27,13 +47,21 @@ jobs:
       tag: ${{ steps.get_tag.outputs.tag }}
       version: ${{ steps.get_tag.outputs.version }}
       should_publish: ${{ steps.get_tag.outputs.should_publish }}
+      run_windows: ${{ steps.get_tag.outputs.run_windows }}
+      run_linux: ${{ steps.get_tag.outputs.run_linux }}
+      run_macos: ${{ steps.get_tag.outputs.run_macos }}
+      macos_runners: ${{ steps.get_tag.outputs.macos_runners }}
     steps:
-      - name: Determine Target Release Tag
+      - name: Determine Target Release Tag and Targets
         id: get_tag
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_WINDOWS: ${{ github.event.inputs.windows }}
+          INPUT_LINUX: ${{ github.event.inputs.linux }}
+          INPUT_MACOS_15: ${{ github.event.inputs.macos_15 }}
+          INPUT_MACOS_15_INTEL: ${{ github.event.inputs.macos_15_intel }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -47,15 +75,46 @@ jobs:
           else
             SHOULD_PUBLISH="true"
           fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && { [ "$INPUT_WINDOWS" = "true" ] || [ "$INPUT_LINUX" = "true" ] || [ "$INPUT_MACOS_15" = "true" ] || [ "$INPUT_MACOS_15_INTEL" = "true" ]; }; then
+            RUN_WINDOWS="${INPUT_WINDOWS:-false}"
+            RUN_LINUX="${INPUT_LINUX:-false}"
+            MACOS_LIST=()
+            if [ "${INPUT_MACOS_15:-false}" = "true" ]; then
+              MACOS_LIST+=('"macos-15"')
+            fi
+            if [ "${INPUT_MACOS_15_INTEL:-false}" = "true" ]; then
+              MACOS_LIST+=('"macos-15-intel"')
+            fi
+            if [ "${#MACOS_LIST[@]}" -gt 0 ]; then
+              RUN_MACOS="true"
+              MACOS_RUNNERS="[$(IFS=,; echo "${MACOS_LIST[*]}")]"
+            else
+              RUN_MACOS="false"
+              # Keep matrix non-empty so workflow parsing never fails when job is skipped.
+              MACOS_RUNNERS='["macos-15"]'
+            fi
+          else
+            RUN_WINDOWS="true"
+            RUN_LINUX="true"
+            RUN_MACOS="true"
+            MACOS_RUNNERS='["macos-15"]'
+          fi
+
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
-          echo "Processing release for tag $TAG (version $VERSION, should_publish=$SHOULD_PUBLISH)"
+          echo "run_windows=$RUN_WINDOWS" >> "$GITHUB_OUTPUT"
+          echo "run_linux=$RUN_LINUX" >> "$GITHUB_OUTPUT"
+          echo "run_macos=$RUN_MACOS" >> "$GITHUB_OUTPUT"
+          echo "macos_runners=$MACOS_RUNNERS" >> "$GITHUB_OUTPUT"
+          echo "Processing release for tag $TAG (version $VERSION, should_publish=$SHOULD_PUBLISH, windows=$RUN_WINDOWS, linux=$RUN_LINUX, macos=$RUN_MACOS, macos_runners=$MACOS_RUNNERS)"
 
       - name: Checkout Repository
         if: ${{ steps.get_tag.outputs.should_publish == 'true' }}
         uses: actions/checkout@v7
         with:
+          ref: ${{ steps.get_tag.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -94,11 +153,13 @@ jobs:
   build-windows:
     name: Build & Publish Windows Package
     needs: [prepare-release]
+    if: ${{ needs.prepare-release.outputs.run_windows == 'true' }}
     runs-on: windows-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare-release.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup pnpm
@@ -180,11 +241,13 @@ jobs:
   build-linux:
     name: Build & Publish Linux Packages (AppImage & Tarball)
     needs: [prepare-release]
+    if: ${{ needs.prepare-release.outputs.run_linux == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare-release.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup pnpm
@@ -274,13 +337,19 @@ jobs:
           gh release upload "$RELEASE_TAG" "${FEED_ASSETS[@]}" --clobber
 
   build-macos:
-    name: Build & Publish macOS Universal Package (arm64 & x64)
+    name: Build & Publish macOS Universal Package (${{ matrix.runner }})
     needs: [prepare-release]
-    runs-on: macos-15
+    if: ${{ needs.prepare-release.outputs.run_macos == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.prepare-release.outputs.macos_runners) }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare-release.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup pnpm
@@ -308,9 +377,9 @@ jobs:
           path: |
             ~/Library/Caches/electron
             ~/Library/Caches/electron-builder
-          key: ${{ runner.os }}-electron-${{ hashFiles('**/package.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('**/package.json') }}
           restore-keys: |
-            ${{ runner.os }}-electron-
+            ${{ runner.os }}-${{ runner.arch }}-electron-
 
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
@@ -384,12 +453,21 @@ jobs:
   notify-discord:
     name: Post Release Notes to Discord
     needs: [prepare-release, build-windows, build-linux, build-macos]
-    if: ${{ needs.prepare-release.outputs.should_publish == 'true' }}
+    if: >-
+      ${{
+        always() &&
+        needs.prepare-release.result == 'success' &&
+        needs.prepare-release.outputs.should_publish == 'true' &&
+        (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+        (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+        (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
+      }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare-release.outputs.tag }}
           fetch-depth: 0
 
       - name: Setup Node.js
