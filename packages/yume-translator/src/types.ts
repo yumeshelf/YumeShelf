@@ -1,4 +1,4 @@
-export type TranslationProviderId = 'google-gtx' | 'azure' | 'deepl' | 'openai' | 'bergamot';
+export type TranslationProviderId = 'google-gtx' | 'google-v2' | 'azure' | 'deepl' | 'openai' | 'bergamot';
 
 export interface SaveEditorTranslationConfig {
   readonly provider: TranslationProviderId;

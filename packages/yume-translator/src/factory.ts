@@ -2,6 +2,7 @@ import { TranslationError } from './errors.js';
 import { AzureTranslatorProvider } from './providers/azure.js';
 import { DeepLProvider } from './providers/deepl.js';
 import { GoogleGtxProvider } from './providers/google-gtx.js';
+import { GoogleV2Provider } from './providers/google-v2.js';
 import { OpenAiCompatibleProvider } from './providers/openai-compatible.js';
 import type { RetryDeps } from './retry.js';
 import type {
@@ -25,6 +26,13 @@ export function createTranslationProvider(
   switch (config.provider) {
     case 'google-gtx':
       return new GoogleGtxProvider({
+        fetchFn: deps.fetchFn,
+        retryDeps: deps.retryDeps,
+        perAttemptTimeoutMs: deps.perAttemptTimeoutMs,
+        maxResponseBytes: deps.maxResponseBytes,
+      });
+    case 'google-v2':
+      return new GoogleV2Provider({
         fetchFn: deps.fetchFn,
         retryDeps: deps.retryDeps,
         perAttemptTimeoutMs: deps.perAttemptTimeoutMs,

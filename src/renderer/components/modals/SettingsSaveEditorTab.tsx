@@ -79,7 +79,7 @@ export function SettingsSaveEditorTab({
   });
   const bergamotModels = bergamot ?? internalBergamotModels;
   const [provider, setProvider] = useState<TranslationProviderId>(
-    translationConfigStatus?.config.provider ?? 'google-gtx'
+    translationConfigStatus?.config.provider ?? 'google-v2'
   );
   const [azureRegion, setAzureRegion] = useState(
     translationConfigStatus?.config.azure?.region ?? ''
@@ -340,9 +340,14 @@ export function SettingsSaveEditorTab({
 
   const providerOptions: readonly MarqueeSelectOption<TranslationProviderId>[] = [
     {
+      value: 'google-v2',
+      label:
+        strings.setting_save_editor_provider_google_v2 || 'Default (Google Translate V2 - Free)',
+    },
+    {
       value: 'google-gtx',
       label:
-        strings.setting_save_editor_provider_google || 'Default (Google Translate - Free)',
+        strings.setting_save_editor_provider_google || 'Google Translate (GTX - Free)',
     },
     {
       value: 'azure',

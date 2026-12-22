@@ -113,7 +113,7 @@ export function clampLibraryMaxDepth(value: any): number {
     return Math.min(MAX_LIBRARY_MAX_DEPTH, Math.max(MIN_LIBRARY_MAX_DEPTH, parsed));
 }
 
-const VALID_TRANSLATION_PROVIDERS = new Set<TranslationProviderId>(['google-gtx', 'azure', 'deepl', 'openai', 'bergamot']);
+const VALID_TRANSLATION_PROVIDERS = new Set<TranslationProviderId>(['google-gtx', 'google-v2', 'azure', 'deepl', 'openai', 'bergamot']);
 const BERGAMOT_DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 const BERGAMOT_MIN_IDLE_TIMEOUT_MS = 60_000;
 const BERGAMOT_MAX_IDLE_TIMEOUT_MS = 3_600_000;
@@ -135,12 +135,12 @@ function sanitizeBoundedString(value: unknown, maxLen: number): string {
 
 function normalizeSaveEditorTranslationConfig(raw: unknown): SaveEditorTranslationConfig {
     if (!isPlainObject(raw)) {
-        return { provider: 'google-gtx' };
+        return { provider: 'google-v2' };
     }
     const rawProvider = typeof raw.provider === 'string' ? raw.provider.trim() : '';
     const provider: TranslationProviderId = VALID_TRANSLATION_PROVIDERS.has(rawProvider as TranslationProviderId)
         ? (rawProvider as TranslationProviderId)
-        : 'google-gtx';
+        : 'google-v2';
 
     let azure: SaveEditorTranslationConfig['azure'] | undefined;
     if (isPlainObject(raw.azure)) {

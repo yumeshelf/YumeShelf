@@ -118,7 +118,7 @@ export class SaveEditorTranslationOrchestrator {
 
   private async resolveActiveConfig(): Promise<SaveEditorTranslationConfig> {
     const resolved = await this.libraryState.resolveLibraryConfig();
-    return resolved?.saveEditorTranslation ?? { provider: 'google-gtx' };
+    return resolved?.saveEditorTranslation ?? { provider: 'google-v2' };
   }
 
   private async loadStoredSecrets(): Promise<TranslationProviderSecrets> {

@@ -822,6 +822,212 @@
   overflow-wrap: anywhere;
 }
 
+/* MarkdownLite (B3: Seamless Filled Block + Filled Step Numbers) */
+.md-lite {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.md-lite p {
+  margin: 0 0 10px;
+  color: var(--text-sub);
+}
+
+.md-lite strong {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.md-lite a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.md-lite a:hover {
+  text-decoration: underline;
+}
+
+.md-lite h1,
+.md-lite h2,
+.md-lite h3,
+.md-lite h4,
+.md-lite h5,
+.md-lite h6 {
+  margin: 16px 0 8px;
+  color: var(--text-main);
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.md-lite h1 {
+  font-size: 18px;
+}
+
+.md-lite h2 {
+  font-size: 16px;
+}
+
+.md-lite h3 {
+  font-size: 15px;
+}
+
+.md-lite h4,
+.md-lite h5,
+.md-lite h6 {
+  font-size: 13px;
+}
+
+.md-lite > :first-child {
+  margin-top: 0;
+}
+
+.md-lite hr {
+  border: 0;
+  height: 1px;
+  background: var(--border-color);
+  margin: 14px 0;
+}
+
+.md-lite code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-main) 8%, transparent);
+  color: var(--text-main);
+}
+
+.md-lite .md-code-block {
+  position: relative;
+  margin: 10px 0 12px;
+}
+
+.md-lite .md-code-block pre {
+  margin: 0;
+  padding: 10px 38px 10px 12px;
+  border-radius: 8px;
+  background: var(--field-bg);
+  overflow-x: auto;
+}
+
+.md-lite .md-code-copy-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--hover-bg);
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+.md-lite .md-code-block:hover .md-code-copy-btn,
+.md-lite .md-code-block:focus-within .md-code-copy-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.md-lite .md-code-copy-btn:hover {
+  background: color-mix(in srgb, var(--text-main) 18%, var(--hover-bg));
+}
+
+.md-lite pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.md-lite ul {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  color: var(--text-sub);
+}
+
+.md-lite ul li {
+  margin-bottom: 4px;
+}
+
+.md-lite ol {
+  margin: 0 0 12px;
+  padding-left: 0;
+  list-style: none;
+  counter-reset: md-b3-step;
+  color: var(--text-sub);
+}
+
+.md-lite ol li {
+  counter-increment: md-b3-step;
+  position: relative;
+  padding-left: 28px;
+  margin-bottom: 6px;
+}
+
+.md-lite ol li::before {
+  content: counter(md-b3-step);
+  position: absolute;
+  left: 0;
+  top: 2px;
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-main) 10%, transparent);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.md-lite .md-table-wrap {
+  overflow-x: auto;
+  border-radius: 8px;
+  margin: 10px 0 14px;
+}
+
+.md-lite table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.md-lite thead th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-main);
+  background: color-mix(in srgb, var(--accent) 16%, var(--card-bg));
+  padding: 7px 12px;
+}
+
+.md-lite tbody tr:nth-child(odd) td {
+  background: color-mix(in srgb, var(--text-main) 3.5%, var(--card-bg));
+}
+
+.md-lite tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--text-main) 6.5%, var(--card-bg));
+}
+
+.md-lite tbody td {
+  color: var(--text-sub);
+  padding: 6px 12px;
+  transition: background 120ms ease;
+}
+
+.md-lite tbody tr:hover td {
+  background: color-mix(in srgb, var(--text-main) 10%, var(--card-bg));
+}
+
 .addons-settings-form {
   display: flex;
   flex-direction: column;

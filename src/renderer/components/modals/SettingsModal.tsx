@@ -1233,6 +1233,8 @@ export function SettingsModal({
       className="settings-overlay"
       panelClassName="settings-panel"
       fallbackFocusRef={fallbackFocusRef}
+      allowMaximize
+      maximizeKey="settings"
     >
       <Modal.Header title={strings.settings || 'Settings'} className="settings-header" />
 
