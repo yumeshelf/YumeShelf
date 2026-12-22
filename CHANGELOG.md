@@ -6,6 +6,28 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.5.0] - 2026-12-22 — released
+
+### What Changed
+- Save Editor now uses Google Translate V2 by default (GTX still selectable).
+- Added Add-ons settings section; Marketplace defaults to All Engines.
+- Added maximize button to Settings and Add-ons Manager dialogs.
+- Add-on guides now render tables properly with copy buttons on code blocks.
+- Wrapped games now keep launching the root binary while detecting nested engines.
+- Switched buttons and badges to solid filled styles with sidebar icons in Settings.
+- Fixed an infinite update loop triggered by tooltips.
+
+### For the Nerds
+- [addons] Added declarative `visibleWhen` and `optionLabels` on `AddonConfigField` / `AddonActionInputField`, exported `isAddonFieldVisible` from `@yumeshelf/addons/capabilities`, wired `{{sharedModelsDir}}`, added shared `addonDataDir` delete guard (`hasTaskForAddon`), and displayed `activeCategory.description` in `AddonItemsTab`.
+- [addons] Added catalog fallback for missing remote doc URLs (`readmeUrl`, `changelogUrl`, `licenseUrl`), plus `ETag` / `If-None-Match` and `contentSha256` skip-write caching in `AddonRegistryClient`.
+- [addons] Added an Add-ons tab in Settings (moved `addonCleanOnExitMode`, added opt-in `addonMarketplaceAutoFilterByEngine` and `addonShowIncompatibleByDefault`, both default off). Marketplace now defaults to All Engines when opened from a game unless auto-filter is enabled.
+- [translator] Added `google-v2` (`batchexecute` / `MkEWBc`) provider in `@yumeshelf/translator` and Save Editor settings; switched default from `google-gtx` to `google-v2`.
+- [library] Added optional `engineExePath` on scanned candidates and stored game records so wrapped games launch via `exePath` while engine detection, save resolution, and save editing target `engineExePath`.
+- [ui] Replaced `MarkdownLite` with `react-markdown` + `remark-gfm` (B3 filled styles, hover copy button on code blocks), added persistent Maximize/Restore on `SettingsModal` and `AddonsManagerModal`, switched buttons/badges to solid filled styles, converted Pin actions to a borderless SVG toggle with toast, added SVG icons to Settings tabs/headings, and refined `UpdateNotificationCard` (dropped `Don't show again`, restored download stats, renamed `Review updates` to `Preview`).
+- [ui] Split tooltip content state from pointer geometry in `TooltipProvider` using imperative coordinate writes and `width: max-content` on `.app-tooltip` to stop the `useLayoutEffect` update loop.
+
+---
+
 ## [3.4.0] - 2026-12-20 — released
 
 ### What Changed
