@@ -36,10 +36,12 @@ export {
 } from './path-utils.js';
 
 export {
+  isAddonFieldVisible,
   isCompanionVariantEligible,
   resolveAddonCapabilities,
   resolveEffectiveCleanOnExit,
   resolvePinnedMenuEntries,
+  type AddonVisibilityField,
 } from './capabilities.js';
 
 export {
@@ -274,6 +276,7 @@ export {
   type AddonCleanOnExitGlobalMode,
   type AddonConfigField,
   type AddonCredentialField,
+  type AddonFieldVisibilityRule,
   type AddonItemCategoryBase,
   type AddonItemCategorySpec,
   type AddonItemKind,

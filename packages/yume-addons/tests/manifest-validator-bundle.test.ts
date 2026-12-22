@@ -165,4 +165,75 @@ describe('dist/manifest-validator.mjs standalone bundle', () => {
       (err: unknown) => err instanceof AddonError && err.code === 'MANIFEST_INVALID'
     );
   });
+
+  it('retains visibleWhen and optionLabels through dist/manifest-validator.mjs', async () => {
+    const { parseAddonManifest } = await import(pathToFileURL(BUNDLE_PATH).href);
+    const parsed = parseAddonManifest(
+      makeStrategyFreeCapabilityManifest({
+        configSchema: [
+          {
+            key: 'activeLanguage',
+            type: 'select',
+            label: 'Active Language',
+            defaultValue: 'orig',
+            options: ['orig'],
+          },
+          {
+            key: 'mode',
+            type: 'select',
+            label: 'Mode',
+            options: ['fast', 'ollama'],
+            optionLabels: { fast: 'Fast Mode', ollama: 'Ollama (Local LLM)' },
+            default: 'fast',
+          },
+          {
+            key: 'endpoint',
+            type: 'string',
+            label: 'Endpoint',
+            visibleWhen: { field: 'mode', equals: 'ollama' },
+          },
+        ],
+        actions: [
+          {
+            id: 'translate',
+            label: 'Translate',
+            runtime: 'node',
+            argsTemplate: ['--input', '{{gameDir}}'],
+            inputSchema: [
+              {
+                key: 'provider',
+                type: 'select',
+                label: 'Provider',
+                options: ['gtx', 'ollama', 'openai'],
+                optionLabels: { ollama: 'Ollama (Local LLM)' },
+                default: 'gtx',
+              },
+              {
+                key: 'model',
+                type: 'string',
+                label: 'Model',
+                visibleWhen: { field: 'provider', oneOf: ['ollama', 'openai'] },
+              },
+            ],
+          },
+        ],
+      }),
+      { source: 'registry' }
+    );
+    assert.deepEqual(parsed.configSchema[1].optionLabels, {
+      fast: 'Fast Mode',
+      ollama: 'Ollama (Local LLM)',
+    });
+    assert.deepEqual(parsed.configSchema[2].visibleWhen, {
+      field: 'mode',
+      equals: 'ollama',
+    });
+    assert.deepEqual(parsed.actions[0].inputSchema[0].optionLabels, {
+      ollama: 'Ollama (Local LLM)',
+    });
+    assert.deepEqual(parsed.actions[0].inputSchema[1].visibleWhen, {
+      field: 'provider',
+      oneOf: ['ollama', 'openai'],
+    });
+  });
 });

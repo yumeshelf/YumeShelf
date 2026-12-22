@@ -355,4 +355,109 @@ describe('AddonTaskInputModal', () => {
     fireEvent.click(screen.getByTestId('addon-task-open-credentials-btn'));
     expect(onOpenCredentialSettings).toHaveBeenCalledWith('addon-pre-tl');
   });
+
+  it('handles transitive visibleWhen, numeric-string scoping, hidden required omission, and safe optionLabels', async () => {
+    const runAddonTask = vi.fn(async () => ({
+      taskId: 'task-1',
+      seq: 1,
+      gameKey: 'game-1',
+      addonId: 'addon-pre-tl',
+      addonName: 'Pre-Translator',
+      actionId: 'translate',
+      actionLabel: 'Translate',
+      mutatesGameFiles: false,
+      cancellable: true,
+      createdAt: 1,
+      status: 'queued' as const,
+    }));
+    const conditionalAction: AddonActionSpec = {
+      id: 'translate',
+      label: 'Translate',
+      argsTemplate: [],
+      inputSchema: [
+        {
+          key: 'provider',
+          type: 'select',
+          label: 'Provider',
+          options: ['0', 'ollama', 'valueOf'],
+          optionLabels: { ollama: 'Ollama (Local LLM)' },
+          default: 'ollama',
+        },
+        {
+          key: 'stringModeDetail',
+          type: 'string',
+          label: 'Zero Mode Detail',
+          visibleWhen: { field: 'provider', equals: '0' },
+        },
+        {
+          key: 'batchLimit',
+          type: 'number',
+          label: 'Batch Limit',
+          default: 1,
+          visibleWhen: { field: 'provider', equals: 'ollama' },
+        },
+        {
+          key: 'zeroBatchNote',
+          type: 'string',
+          label: 'Zero Batch Note',
+          visibleWhen: { field: 'batchLimit', equals: 0 },
+        },
+        {
+          key: 'ollamaRequiredModel',
+          type: 'string',
+          label: 'Ollama Model',
+          required: true,
+          visibleWhen: { field: 'batchLimit', equals: 1 },
+        },
+      ],
+    };
+
+    render(
+      <OverlayProvider>
+        <AddonTaskInputModal
+          isOpen
+          gameKey="game-1"
+          gameName="My RPG"
+          addonId="addon-pre-tl"
+          addonName="Pre-Translator"
+          action={conditionalAction}
+          electronAPI={{ runAddonTask }}
+          onClose={vi.fn()}
+          onOpenCredentialSettings={vi.fn()}
+        />
+      </OverlayProvider>
+    );
+
+    const providerSelect = screen.getByLabelText('Provider') as HTMLSelectElement;
+    expect(providerSelect.querySelector('option[value="ollama"]')).toHaveTextContent(
+      'Ollama (Local LLM)'
+    );
+    expect(providerSelect.querySelector('option[value="valueOf"]')).toHaveTextContent('valueOf');
+    expect(screen.getByLabelText('Batch Limit')).toBeInTheDocument();
+    expect(screen.getByLabelText('Ollama Model')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Zero Batch Note')).toBeNull();
+
+    // Blank number field yields undefined and hides equals: 0
+    fireEvent.change(screen.getByLabelText('Batch Limit'), { target: { value: '' } });
+    expect(screen.queryByLabelText('Zero Batch Note')).toBeNull();
+    expect(screen.queryByLabelText('Ollama Model')).toBeNull();
+
+    // Digit-only string/select value "0" stays a string and matches equals: "0"
+    fireEvent.change(providerSelect, { target: { value: '0' } });
+    expect(screen.getByLabelText('Zero Mode Detail')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Batch Limit')).toBeNull();
+    expect(screen.queryByLabelText('Ollama Model')).toBeNull();
+
+    // Submit succeeds even though hidden ollamaRequiredModel is required & empty, and omits hidden keys
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('addon-task-run-btn'));
+      await Promise.resolve();
+    });
+    expect(runAddonTask).toHaveBeenCalledTimes(1);
+    expect(runAddonTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputs: { provider: '0' },
+      })
+    );
+  });
 });

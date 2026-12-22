@@ -1,11 +1,21 @@
+import { isAddonFieldVisible } from './capabilities.js';
 import { AddonError } from './errors.js';
 import type { AddonActionInputField, AddonActionProgressFormat, AddonConfigField } from './types.js';
+import { isSafeRecordKey } from './validation-utils.js';
 
 export const MAX_TASK_STEP_CHARS = 256;
 export const DEFAULT_MAX_LINE_BUFFER_BYTES = 64 * 1024;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const ALLOWED_BUILTINS = new Set(['gameDir', 'gameExe', 'gameKey', 'addonDir', 'addonDataDir', 'externalExe']);
+const ALLOWED_BUILTINS = new Set([
+  'gameDir',
+  'gameExe',
+  'gameKey',
+  'addonDir',
+  'addonDataDir',
+  'externalExe',
+  'sharedModelsDir',
+]);
 const PLACEHOLDER_REGEX = /\{\{([^}]+)\}\}/g;
 const PERCENT_TOKEN_REGEX = /(\d{1,3}(?:\.\d+)?)%/;
 
@@ -18,6 +28,7 @@ export interface TaskInterpolationBuiltIns {
   readonly addonDir: string;
   readonly addonDataDir?: string;
   readonly externalExe?: string;
+  readonly sharedModelsDir?: string;
 }
 
 export interface TaskInterpolationContext {
@@ -119,9 +130,33 @@ export function validateTaskActionInputs(
     }
   }
 
+  const fieldsByKey = new Map<string, AddonActionInputField>();
+  const visibilityValues: Record<string, unknown> = {};
+  for (const field of schema) {
+    fieldsByKey.set(field.key, field);
+    if (Object.hasOwn(field, 'default') && field.default !== undefined && isSafeRecordKey(field.key)) {
+      visibilityValues[field.key] = field.default;
+    }
+  }
+  if (rawInputs !== undefined) {
+    for (const field of schema) {
+      if (
+        isSafeRecordKey(field.key) &&
+        Object.hasOwn(rawInputs, field.key) &&
+        rawInputs[field.key] !== undefined
+      ) {
+        visibilityValues[field.key] = rawInputs[field.key];
+      }
+    }
+  }
+
   const validated: Record<string, TaskActionInputValue> = {};
 
   for (const field of schema) {
+    if (!isAddonFieldVisible(field, visibilityValues, fieldsByKey)) {
+      continue;
+    }
+
     const hasProvided = rawInputs !== undefined && Object.hasOwn(rawInputs, field.key);
     const providedValue = hasProvided ? rawInputs[field.key] : undefined;
     const effectiveValue = providedValue !== undefined ? providedValue : field.default;
@@ -209,12 +244,95 @@ function isFinitePrimitive(value: unknown): value is TaskActionInputValue {
   );
 }
 
-function buildOptionalKeySet(context: TaskInterpolationContext): Set<string> {
+function computeHiddenKeys(context: TaskInterpolationContext): Set<string> {
+  const fieldsByKey = new Map<string, AddonActionInputField | AddonConfigField>();
+  if (context.inputSchema) {
+    for (const field of context.inputSchema) {
+      if (isSafeRecordKey(field.key)) {
+        fieldsByKey.set(field.key, field);
+      }
+    }
+  }
+  if (context.configSchema) {
+    for (const field of context.configSchema) {
+      if (isSafeRecordKey(field.key) && !fieldsByKey.has(field.key)) {
+        fieldsByKey.set(field.key, field);
+      }
+    }
+  }
+
+  // Visibility evaluation snapshot precedence:
+  // 1. configSchema field.default (lowest, when Object.hasOwn(field, 'default'))
+  // 2. addonSettings[key]
+  // 3. inputSchema field.default (when Object.hasOwn(field, 'default'))
+  // 4. actionInputs[key] (highest)
+  const values: Record<string, unknown> = {};
+  if (context.configSchema) {
+    for (const field of context.configSchema) {
+      if (
+        isSafeRecordKey(field.key) &&
+        Object.hasOwn(field, 'default') &&
+        isFinitePrimitive(field.default)
+      ) {
+        values[field.key] = field.default;
+      }
+    }
+  }
+  if (context.addonSettings) {
+    for (const key of Object.keys(context.addonSettings)) {
+      if (
+        isSafeRecordKey(key) &&
+        Object.hasOwn(context.addonSettings, key) &&
+        isFinitePrimitive(context.addonSettings[key])
+      ) {
+        values[key] = context.addonSettings[key];
+      }
+    }
+  }
+  if (context.inputSchema) {
+    for (const field of context.inputSchema) {
+      if (
+        isSafeRecordKey(field.key) &&
+        Object.hasOwn(field, 'default') &&
+        isFinitePrimitive(field.default)
+      ) {
+        values[field.key] = field.default;
+      }
+    }
+  }
+  if (context.actionInputs) {
+    for (const key of Object.keys(context.actionInputs)) {
+      if (
+        isSafeRecordKey(key) &&
+        Object.hasOwn(context.actionInputs, key) &&
+        isFinitePrimitive(context.actionInputs[key])
+      ) {
+        values[key] = context.actionInputs[key];
+      }
+    }
+  }
+
+  const hiddenKeys = new Set<string>();
+  const memo = new Map<string, boolean>();
+  for (const [key, field] of fieldsByKey) {
+    if (!isAddonFieldVisible(field, values, fieldsByKey, undefined, memo)) {
+      hiddenKeys.add(key);
+    }
+  }
+  return hiddenKeys;
+}
+
+function buildOptionalKeySet(
+  context: TaskInterpolationContext,
+  hiddenKeys: ReadonlySet<string>
+): Set<string> {
   const optional = new Set<string>();
   const requiredInputKeys = new Set<string>();
   if (context.inputSchema) {
     for (const field of context.inputSchema) {
-      if (field.required === true) {
+      if (hiddenKeys.has(field.key)) {
+        optional.add(field.key);
+      } else if (field.required === true) {
         requiredInputKeys.add(field.key);
       } else {
         optional.add(field.key);
@@ -223,7 +341,9 @@ function buildOptionalKeySet(context: TaskInterpolationContext): Set<string> {
   }
   if (context.configSchema) {
     for (const field of context.configSchema) {
-      if (
+      if (hiddenKeys.has(field.key) && !FORBIDDEN_KEYS.has(field.key)) {
+        optional.add(field.key);
+      } else if (
         field.required !== true &&
         !FORBIDDEN_KEYS.has(field.key) &&
         !requiredInputKeys.has(field.key)
@@ -232,6 +352,7 @@ function buildOptionalKeySet(context: TaskInterpolationContext): Set<string> {
       }
     }
   }
+  optional.add('sharedModelsDir');
   if (context.optionalKeys) {
     for (const key of context.optionalKeys) {
       optional.add(key);
@@ -242,7 +363,8 @@ function buildOptionalKeySet(context: TaskInterpolationContext): Set<string> {
 
 function resolvePlaceholderValue(
   key: string,
-  context: TaskInterpolationContext
+  context: TaskInterpolationContext,
+  hiddenKeys: ReadonlySet<string>
 ): { found: boolean; value: string | undefined } {
   if (FORBIDDEN_KEYS.has(key)) {
     throw new AddonError(
@@ -255,6 +377,10 @@ function resolvePlaceholderValue(
       'TASK_INVALID_INPUT',
       `Secret/credential placeholder "${key}" is forbidden in task CLI arguments`
     );
+  }
+
+  if (hiddenKeys.has(key)) {
+    return { found: false, value: undefined };
   }
 
   // Strict precedence: builtIns > actionInputs > addonSettings > configSchema.default (all via Object.hasOwn)
@@ -293,7 +419,8 @@ export function interpolateTaskArgs(
   template: readonly string[],
   context: TaskInterpolationContext
 ): string[] {
-  const optionalKeys = buildOptionalKeySet(context);
+  const hiddenKeys = computeHiddenKeys(context);
+  const optionalKeys = buildOptionalKeySet(context, hiddenKeys);
   const result: string[] = [];
 
   for (let i = 0; i < template.length; i++) {
@@ -309,7 +436,7 @@ export function interpolateTaskArgs(
     while ((match = PLACEHOLDER_REGEX.exec(rawToken)) !== null) {
       out += rawToken.slice(lastIndex, match.index);
       const key = match[1];
-      const { found, value } = resolvePlaceholderValue(key, context);
+      const { found, value } = resolvePlaceholderValue(key, context, hiddenKeys);
 
       if (value === undefined || value === '') {
         if (optionalKeys.has(key)) {

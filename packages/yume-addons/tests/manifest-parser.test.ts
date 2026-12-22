@@ -2105,4 +2105,239 @@ describe('Epic 37 capability-based manifests, itemsSchema, directorySwap, pinned
     assert.equal(l1, l2);
     assert.notEqual(l1, l3);
   });
+
+  it('validates visibleWhen and optionLabels on configSchema and actions[].inputSchema and preserves legacy manifests', () => {
+    const legacy = parseAddonManifest(
+      makeCapabilityManifest({
+        configSchema: [
+          {
+            key: 'mode',
+            type: 'select',
+            label: 'Mode',
+            options: ['fast', 'deep'],
+            default: 'fast',
+          },
+        ],
+        actions: [
+          {
+            id: 'run',
+            label: 'Run',
+            argsTemplate: ['--mode', '{{mode}}'],
+            inputSchema: [
+              {
+                key: 'target',
+                type: 'string',
+                label: 'Target',
+              },
+            ],
+          },
+        ],
+      })
+    );
+    assert.equal(legacy.configSchema?.[0].visibleWhen, undefined);
+    assert.equal(legacy.configSchema?.[0].optionLabels, undefined);
+    assert.equal(legacy.actions?.[0].inputSchema?.[0].visibleWhen, undefined);
+    assert.equal(legacy.actions?.[0].inputSchema?.[0].optionLabels, undefined);
+
+    const valid = parseAddonManifest(
+      makeCapabilityManifest({
+        configSchema: [
+          {
+            key: 'mode',
+            type: 'select',
+            label: 'Mode',
+            options: ['gtx', 'ollama', 'openai'],
+            optionLabels: {
+              gtx: 'Google GTX',
+              ollama: 'Ollama (Local LLM)',
+            },
+            default: 'gtx',
+          },
+          {
+            key: 'baseUrl',
+            type: 'string',
+            label: 'Base URL',
+            visibleWhen: { field: 'mode', oneOf: ['ollama', 'openai'] },
+          },
+          {
+            key: 'ollamaTag',
+            type: 'string',
+            label: 'Ollama Tag',
+            visibleWhen: { field: 'mode', equals: 'ollama' },
+          },
+        ],
+        actions: [
+          {
+            id: 'run',
+            label: 'Run',
+            argsTemplate: ['--mode', '{{mode}}'],
+            inputSchema: [
+              {
+                key: 'provider',
+                type: 'select',
+                label: 'Provider',
+                options: ['a', 'b'],
+                optionLabels: { a: 'Alpha' },
+                default: 'a',
+              },
+              {
+                key: 'detail',
+                type: 'string',
+                label: 'Detail',
+                visibleWhen: { field: 'provider', equals: 'b' },
+              },
+            ],
+          },
+        ],
+      })
+    );
+    assert.deepEqual(valid.configSchema?.[0].optionLabels, {
+      gtx: 'Google GTX',
+      ollama: 'Ollama (Local LLM)',
+    });
+    assert.deepEqual(valid.configSchema?.[1].visibleWhen, {
+      field: 'mode',
+      oneOf: ['ollama', 'openai'],
+    });
+    assert.deepEqual(valid.actions?.[0].inputSchema?.[0].optionLabels, { a: 'Alpha' });
+    assert.deepEqual(valid.actions?.[0].inputSchema?.[1].visibleWhen, {
+      field: 'provider',
+      equals: 'b',
+    });
+
+    const invalidCases: readonly { name: string; configSchema?: unknown; inputSchema?: unknown }[] = [
+      {
+        name: 'unknown visibleWhen.field',
+        configSchema: [
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'missing', equals: 'x' } },
+        ],
+      },
+      {
+        name: 'self-referential visibleWhen',
+        configSchema: [
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'a', equals: 'x' } },
+        ],
+      },
+      {
+        name: '2-node cycle in configSchema',
+        configSchema: [
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'b', equals: 'x' } },
+          { key: 'b', type: 'string', label: 'B', visibleWhen: { field: 'a', equals: 'y' } },
+        ],
+      },
+      {
+        name: '2-node cycle in inputSchema',
+        inputSchema: [
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'b', equals: 'x' } },
+          { key: 'b', type: 'string', label: 'B', visibleWhen: { field: 'a', equals: 'y' } },
+        ],
+      },
+      {
+        name: 'both equals and oneOf',
+        configSchema: [
+          { key: 'p', type: 'string', label: 'P' },
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'p', equals: 'x', oneOf: ['x'] } },
+        ],
+      },
+      {
+        name: 'neither equals nor oneOf',
+        configSchema: [
+          { key: 'p', type: 'string', label: 'P' },
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'p' } },
+        ],
+      },
+      {
+        name: 'empty oneOf',
+        configSchema: [
+          { key: 'p', type: 'string', label: 'P' },
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'p', oneOf: [] } },
+        ],
+      },
+      {
+        name: 'forbidden prototype key in visibleWhen.field',
+        configSchema: [
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'constructor', equals: 'x' } },
+        ],
+      },
+      {
+        name: 'non-finite number in visibleWhen.equals',
+        configSchema: [
+          { key: 'p', type: 'number', label: 'P' },
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'p', equals: Number.NaN } },
+        ],
+      },
+      {
+        name: 'null byte in visibleWhen.equals',
+        configSchema: [
+          { key: 'p', type: 'string', label: 'P' },
+          { key: 'a', type: 'string', label: 'A', visibleWhen: { field: 'p', equals: 'a\0b' } },
+        ],
+      },
+      {
+        name: 'non-finite default in actionInputSchema',
+        inputSchema: [{ key: 'n', type: 'number', label: 'N', default: Number.POSITIVE_INFINITY }],
+      },
+      {
+        name: 'null byte default in actionInputSchema',
+        inputSchema: [{ key: 's', type: 'string', label: 'S', default: 'a\0b' }],
+      },
+      {
+        name: 'non-plain-object optionLabels',
+        configSchema: [
+          { key: 'p', type: 'select', label: 'P', options: ['ollama'], optionLabels: ['Ollama'] },
+        ],
+      },
+      {
+        name: 'empty optionLabels value',
+        configSchema: [
+          { key: 'p', type: 'select', label: 'P', options: ['ollama'], optionLabels: { ollama: '' } },
+        ],
+      },
+      {
+        name: 'whitespace optionLabels value',
+        configSchema: [
+          { key: 'p', type: 'select', label: 'P', options: ['ollama'], optionLabels: { ollama: '   ' } },
+        ],
+      },
+      {
+        name: 'null byte optionLabels value',
+        configSchema: [
+          { key: 'p', type: 'select', label: 'P', options: ['ollama'], optionLabels: { ollama: 'a\0b' } },
+        ],
+      },
+      {
+        name: 'non-string optionLabels value',
+        configSchema: [
+          { key: 'p', type: 'select', label: 'P', options: ['ollama'], optionLabels: { ollama: 123 } },
+        ],
+      },
+      {
+        name: 'optionLabels key missing from static options',
+        configSchema: [
+          { key: 'p', type: 'select', label: 'P', options: ['ollama'], optionLabels: { unknown: 'Unknown' } },
+        ],
+      },
+    ];
+
+    for (const tc of invalidCases) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeCapabilityManifest({
+              ...(tc.configSchema !== undefined ? { configSchema: tc.configSchema } : {}),
+              actions: [
+                {
+                  id: 'run',
+                  label: 'Run',
+                  argsTemplate: [],
+                  ...(tc.inputSchema !== undefined ? { inputSchema: tc.inputSchema } : {}),
+                },
+              ],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected "${tc.name}" to fail with MANIFEST_INVALID`
+      );
+    }
+  });
 });

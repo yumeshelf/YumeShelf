@@ -120,6 +120,7 @@ export interface GameSessionTerminatedContext {
 export interface AddonSessionCoordinatorOptions {
   readonly addonsDir: string;
   readonly addonDataDir?: string;
+  readonly sharedModelsDir?: string;
   readonly fs?: IAddonFileSystem;
   readonly installedStore: InstalledAddonStore;
   readonly lifecycleEngine: AddonLifecycleEngine;
@@ -143,6 +144,7 @@ export interface AddonSessionCoordinatorOptions {
 export class AddonSessionCoordinator {
   private readonly normAddonsDir: string;
   private readonly addonDataDir: string;
+  private readonly sharedModelsDir?: string;
   private readonly fs: IAddonFileSystem;
   private readonly installedStore: InstalledAddonStore;
   private readonly lifecycleEngine: AddonLifecycleEngine;
@@ -172,6 +174,7 @@ export class AddonSessionCoordinator {
     this.addonDataDir = options.addonDataDir
       ? options.addonDataDir.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
       : resolveDefaultAddonDataDir(this.normAddonsDir);
+    this.sharedModelsDir = options.sharedModelsDir;
     this.fs = options.fs ?? new NodeAddonFileSystem();
     this.installedStore = options.installedStore;
     this.lifecycleEngine = options.lifecycleEngine;
@@ -961,6 +964,9 @@ export class AddonSessionCoordinator {
         addonDataDir,
         ...(record.externalExecutablePath !== undefined
           ? { externalExe: record.externalExecutablePath }
+          : {}),
+        ...(this.sharedModelsDir !== undefined
+          ? { sharedModelsDir: this.sharedModelsDir }
           : {}),
       },
       actionInputs: validatedInputs,

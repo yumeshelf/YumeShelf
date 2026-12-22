@@ -6,10 +6,13 @@ import {
   createSecretRedactor,
   interpolateTaskArgs,
   isAddonError,
+  isAddonFieldVisible,
   redactSecretValues,
   validateTaskActionInputs,
   type AddonActionInputField,
   type AddonConfigField,
+  type AddonFieldVisibilityRule,
+  type AddonVisibilityField,
 } from '../dist/index.js';
 
 const BUILT_INS = {
@@ -432,5 +435,154 @@ describe('createSecretRedactor and redactSecretValues', () => {
       redactSecretValues('Bearer top-secret-key!', ['top-secret-key!']),
       'Bearer [REDACTED]'
     );
+  });
+});
+
+// Compile-time immutability & strict typing assertions (uncalled, safe under --experimental-strip-types).
+function _typeChecksOnly(): void {
+  const rule: AddonFieldVisibilityRule = { field: 'mode', equals: 'a' };
+  // @ts-expect-error readonly field cannot be reassigned
+  rule.field = 'other';
+  const field: AddonActionInputField = {
+    key: 'mode',
+    type: 'select',
+    label: 'Mode',
+    options: ['a'],
+    optionLabels: { a: 'Alpha' },
+  };
+  // @ts-expect-error readonly optionLabels cannot be mutated
+  field.optionLabels!.a = 'Beta';
+  const visField: AddonVisibilityField = { key: 'mode', visibleWhen: rule };
+  isAddonFieldVisible(visField, { mode: 'a' });
+  // @ts-expect-error values must be a record, not a primitive
+  isAddonFieldVisible(visField, 'bad');
+}
+void _typeChecksOnly;
+
+describe('isAddonFieldVisible, conditional task inputs, and sharedModelsDir', () => {
+  it('evaluates transitive chains, self-references, 2-node cycles, diamond DAGs, and prototype keys safely', () => {
+    const chain: readonly AddonVisibilityField[] = [
+      { key: 'a' },
+      { key: 'b', visibleWhen: { field: 'a', equals: 'on' } },
+      { key: 'c', visibleWhen: { field: 'b', equals: 'yes' } },
+    ];
+    const chainMap = new Map(chain.map((f) => [f.key, f]));
+    // B has matching value 'yes', but A hides B -> C must also be hidden
+    assert.equal(isAddonFieldVisible(chain[2], { a: 'off', b: 'yes' }, chainMap), false);
+    assert.equal(isAddonFieldVisible(chain[2], { a: 'on', b: 'yes' }, chainMap), true);
+
+    // Self-reference
+    const selfField: AddonVisibilityField = { key: 'self', visibleWhen: { field: 'self', equals: 'x' } };
+    assert.equal(isAddonFieldVisible(selfField, { self: 'x' }, new Map([['self', selfField]])), false);
+
+    // 2-node cycle
+    const cycA: AddonVisibilityField = { key: 'a', visibleWhen: { field: 'b', equals: '1' } };
+    const cycB: AddonVisibilityField = { key: 'b', visibleWhen: { field: 'a', equals: '1' } };
+    const cycMap = new Map([['a', cycA], ['b', cycB]]);
+    assert.equal(isAddonFieldVisible(cycA, { a: '1', b: '1' }, cycMap), false);
+
+    // Diamond DAG: root -> left, root -> right, leaf -> left (and right checked separately)
+    const root: AddonVisibilityField = { key: 'root' };
+    const left: AddonVisibilityField = { key: 'left', visibleWhen: { field: 'root', equals: true } };
+    const right: AddonVisibilityField = { key: 'right', visibleWhen: { field: 'root', equals: true } };
+    const leaf: AddonVisibilityField = { key: 'leaf', visibleWhen: { field: 'left', equals: 1 } };
+    const diamondMap = new Map([root, left, right, leaf].map((f) => [f.key, f]));
+    const sharedMemo = new Map<string, boolean>();
+    assert.equal(isAddonFieldVisible(right, { root: true, left: 1 }, diamondMap, undefined, sharedMemo), true);
+    assert.equal(isAddonFieldVisible(leaf, { root: true, left: 1 }, diamondMap, undefined, sharedMemo), true);
+
+    // Prototype / inherited keys
+    assert.equal(isAddonFieldVisible({ key: '__proto__' }, {}), false);
+    assert.equal(isAddonFieldVisible({ key: 'constructor' }, {}), false);
+    assert.equal(isAddonFieldVisible({ key: 'prototype' }, {}), false);
+    assert.equal(
+      isAddonFieldVisible({ key: 'x', visibleWhen: { field: 'toString', equals: 'fn' } }, {}),
+      false
+    );
+  });
+
+  it('skips required checks and omits stale/invalid values for transitively hidden fields in validateTaskActionInputs', () => {
+    const schema: readonly AddonActionInputField[] = [
+      { key: 'a', type: 'select', label: 'A', options: ['off', 'on'], default: 'off' },
+      { key: 'b', type: 'select', label: 'B', options: ['yes', 'no'], default: 'yes', visibleWhen: { field: 'a', equals: 'on' } },
+      { key: 'c', type: 'string', label: 'C', required: true, visibleWhen: { field: 'b', equals: 'yes' } },
+    ];
+    const hiddenResult = validateTaskActionInputs(schema, { a: 'off', c: 12345 as unknown as string });
+    assert.deepEqual(hiddenResult, { a: 'off' });
+
+    const hiddenEmptyReq = validateTaskActionInputs(schema, { a: 'off', c: '' });
+    assert.deepEqual(hiddenEmptyReq, { a: 'off' });
+
+    const visibleResult = validateTaskActionInputs(schema, { a: 'on', c: 'ok' });
+    assert.deepEqual(visibleResult, { a: 'on', b: 'yes', c: 'ok' });
+  });
+
+  it('handles direct interpolateTaskArgs visibility precedence, pruning, prototype safety, and NaN fall-through', () => {
+    const configSchema: readonly AddonConfigField[] = [
+      { key: 'provider', type: 'select', label: 'Provider', options: ['gtx', 'ollama'], default: 'ollama' },
+      { key: 'ollamaModel', type: 'string', label: 'Model', default: 'stale-config-model', required: true, visibleWhen: { field: 'provider', equals: 'ollama' } },
+    ];
+    const inputSchema: readonly AddonActionInputField[] = [
+      { key: 'provider', type: 'select', label: 'Provider', options: ['gtx', 'ollama'], default: 'gtx' },
+      { key: 'ollamaModel', type: 'string', label: 'Model', required: true, visibleWhen: { field: 'provider', equals: 'ollama' } },
+    ];
+    const template = ['--provider', '{{provider}}', '--model', '{{ollamaModel}}'];
+
+    // Direct call without validateTaskActionInputs: inputSchema.default ('gtx') overrides configSchema.default ('ollama')
+    // for visibility, so ollamaModel is hidden and pruned despite required: true and stale actionInputs / configSchema.default.
+    // resolvePlaceholderValue preserves its existing builtIns > actionInputs > addonSettings > configSchema.default contract.
+    const hiddenArgs = interpolateTaskArgs(template, {
+      builtIns: BUILT_INS,
+      configSchema,
+      inputSchema,
+      actionInputs: { ollamaModel: 'stale-model' },
+    });
+    assert.deepEqual(hiddenArgs, ['--provider', 'ollama']);
+
+    // Matching visible control case
+    const visibleArgs = interpolateTaskArgs(template, {
+      builtIns: BUILT_INS,
+      configSchema,
+      inputSchema,
+      actionInputs: { provider: 'ollama', ollamaModel: 'qwen2.5:7b' },
+    });
+    assert.deepEqual(visibleArgs, ['--provider', 'ollama', '--model', 'qwen2.5:7b']);
+
+    // NaN in actionInputs falls through in both computeHiddenKeys (to inputSchema.default 'gtx', hiding ollamaModel)
+    // and resolvePlaceholderValue (to configSchema.default 'ollama')
+    const nanArgs = interpolateTaskArgs(template, {
+      builtIns: BUILT_INS,
+      configSchema,
+      inputSchema,
+      actionInputs: { provider: Number.NaN as unknown as string, ollamaModel: 'ignored' },
+    });
+    assert.deepEqual(nanArgs, ['--provider', 'ollama']);
+
+    // Prototype key safety
+    assert.throws(
+      () =>
+        interpolateTaskArgs(['{{__proto__}}'], {
+          builtIns: BUILT_INS,
+        }),
+      (err: unknown) => isAddonError(err)
+    );
+  });
+
+  it('interpolates {{sharedModelsDir}} when present and prunes cleanly when unset', () => {
+    const template = ['--dir', '{{gameDir}}', '--shared-models-dir', '{{sharedModelsDir}}'];
+    const withShared = interpolateTaskArgs(template, {
+      builtIns: { ...BUILT_INS, sharedModelsDir: '/userdata/translation-models/bergamot' },
+    });
+    assert.deepEqual(withShared, [
+      '--dir',
+      '/games/my-rpg',
+      '--shared-models-dir',
+      '/userdata/translation-models/bergamot',
+    ]);
+
+    const withoutShared = interpolateTaskArgs(template, {
+      builtIns: BUILT_INS,
+    });
+    assert.deepEqual(withoutShared, ['--dir', '/games/my-rpg']);
   });
 });

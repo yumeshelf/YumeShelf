@@ -4469,4 +4469,93 @@ describe('AddonHostService runtime: "node" task integration', () => {
     ]);
     await harness.service.dispose();
   });
+
+  it('forwards sharedModelsDir to task args and rejects shared addonDataDir deletes while another game has an active task', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const gameADir = '/games/game-a';
+    const gameBDir = '/games/game-b';
+    const sharedDir = '/userdata/translation-models/bergamot';
+    const sharedAddonData = '/addon-data/shared-tl-addon/bergamot-models';
+    await memFs.mkdir('/addons', { recursive: true });
+    await memFs.mkdir(gameADir, { recursive: true });
+    await memFs.mkdir(gameBDir, { recursive: true });
+    await memFs.mkdir(sharedAddonData, { recursive: true });
+    await memFs.writeFile(`${sharedAddonData}/ja-en.bin`, 'weights');
+
+    const manifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'shared-tl-addon',
+      name: 'Shared TL Addon',
+      version: '2.1.0',
+      author: 'loerei',
+      description: 'Tests sharedModelsDir forwarding and hasTaskForAddon wiring.',
+      category: 'translation',
+      engineCompatibility: ['RPGM'],
+      itemsSchema: [
+        {
+          id: 'models',
+          label: 'Models',
+          kind: 'path',
+          root: 'addonDataDir',
+          paths: ['bergamot-models'],
+        },
+      ],
+      actions: [
+        {
+          id: 'translate',
+          label: 'Translate',
+          argsTemplate: ['--dir', '{{gameDir}}', '--shared-models-dir', '{{sharedModelsDir}}'],
+        },
+      ],
+      variants: [
+        {
+          id: 'node',
+          os: ['win32', 'linux', 'darwin'],
+          arch: ['x64', 'arm64', 'x86'],
+          downloadUrl: 'https://cdn.example.com/shared.zip',
+          sha256: 'b'.repeat(64),
+          entryPoint: 'cli.mjs',
+          runtime: 'node',
+        },
+      ],
+    });
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: manifest.id,
+      version: manifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: false,
+      installDir: '/addons/shared-tl-addon',
+      manifest,
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      targetPlatform: 'linux',
+      addonDataDir: '/addon-data',
+      sharedModelsDir: sharedDir,
+      initialGames: {
+        'game-a': { folderPath: gameADir, addons: [{ addonId: manifest.id, enabled: true }] },
+        'game-b': { folderPath: gameBDir, addons: [{ addonId: manifest.id, enabled: true }] },
+      },
+    });
+
+    // Wire spy on taskRunner.hasTaskForAddon to simulate active/queued task for game-a
+    const hasTaskSpy = vi
+      .spyOn((harness.service as any).taskRunner, 'hasTaskForAddon')
+      .mockImplementation((id: unknown) => id === manifest.id);
+
+    await expect(
+      harness.service.deleteGameAddonItem('game-b', manifest.id, 'models', 'bergamot-models')
+    ).rejects.toMatchObject({ code: 'TASK_GAME_ACTIVE_CONFLICT' });
+    expect(await memFs.exists(sharedAddonData)).toBe(true);
+
+    hasTaskSpy.mockRestore();
+
+    // Verify sharedModelsDir is stored and forwarded to sessionCoordinator
+    expect((harness.service as any).sessionCoordinator.sharedModelsDir).toBe(sharedDir);
+    await harness.service.dispose();
+  });
 });

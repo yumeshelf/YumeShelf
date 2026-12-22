@@ -119,6 +119,7 @@ export interface AddonHostServiceOptions {
   readonly targetPlatform?: NodeJS.Platform;
   readonly targetArch?: 'x64' | 'arm64' | 'x86';
   readonly legacyTranslatorDirs?: readonly string[];
+  readonly sharedModelsDir?: string;
   readonly inspectExecutable?: (
     exePath: string
   ) => Promise<Pick<GameEngineProfile, 'variant' | 'arch'>>;
@@ -496,6 +497,7 @@ export class AddonHostService {
       lifecycleEngine: this.lifecycleEngine,
       gamePort,
       hasBlockingTaskForGame: (k) => this.taskRunner.hasBlockingTaskForGame(k),
+      hasTaskForAddon: (id) => this.taskRunner.hasTaskForAddon(id),
       isGameLaunching: (k) => this.sessionCoordinator.isGameLaunching(k),
       withGameMutationLock: (k, fn) => this.sessionCoordinator.withGameMutationLock(k, fn),
       targetPlatform: this.targetPlatform,
@@ -505,6 +507,9 @@ export class AddonHostService {
     this.sessionCoordinator = new AddonSessionCoordinator({
       addonsDir: options.addonsDir,
       addonDataDir,
+      ...(options.sharedModelsDir !== undefined
+        ? { sharedModelsDir: options.sharedModelsDir }
+        : {}),
       fs: this.fs,
       installedStore: this.installedStore,
       lifecycleEngine: this.lifecycleEngine,

@@ -1,11 +1,98 @@
 import type {
   AddonCapabilities,
   AddonCleanOnExitGlobalMode,
+  AddonFieldVisibilityRule,
   AddonManifest,
   AddonVariantAsset,
   GameAddonCleanOnExitOverride,
   PinnedMenuEntry,
 } from './types.js';
+
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeRecordKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length > 0 && !FORBIDDEN_RECORD_KEYS.has(key);
+}
+
+export type AddonVisibilityField = {
+  readonly key: string;
+  readonly visibleWhen?: AddonFieldVisibilityRule;
+};
+
+/**
+ * Evaluate declarative conditional visibility (`visibleWhen`) transitively.
+ * Browser-safe (zero runtime imports). Guards against prototype keys, self-references,
+ * and dependency cycles, unwinding `visiting` in a `finally` block so diamond DAGs
+ * resolve cleanly without false cycle hits.
+ */
+export function isAddonFieldVisible(
+  field: AddonVisibilityField,
+  values: Readonly<Record<string, unknown>>,
+  fieldsByKey?: ReadonlyMap<string, AddonVisibilityField>,
+  visiting?: Set<string>,
+  memo?: Map<string, boolean>
+): boolean {
+  if (!isSafeRecordKey(field.key)) {
+    return false;
+  }
+  const rule = field.visibleWhen;
+  if (!rule) {
+    return true;
+  }
+  if (!isSafeRecordKey(rule.field) || rule.field === field.key) {
+    return false;
+  }
+
+  const activeMemo = memo ?? new Map<string, boolean>();
+  if (activeMemo.has(field.key)) {
+    return activeMemo.get(field.key) === true;
+  }
+
+  const activeVisiting = visiting ?? new Set<string>();
+  if (activeVisiting.has(field.key)) {
+    return false;
+  }
+
+  activeVisiting.add(field.key);
+  let visible = false;
+  let hitCycle = false;
+  try {
+    if (fieldsByKey && fieldsByKey.has(rule.field)) {
+      if (activeVisiting.has(rule.field)) {
+        hitCycle = true;
+        return false;
+      }
+      const controller = fieldsByKey.get(rule.field)!;
+      if (!isAddonFieldVisible(controller, values, fieldsByKey, activeVisiting, activeMemo)) {
+        visible = false;
+        activeMemo.set(field.key, false);
+        return false;
+      }
+    }
+
+    if (!Object.hasOwn(values, rule.field)) {
+      visible = false;
+      activeMemo.set(field.key, false);
+      return false;
+    }
+
+    const currentValue = values[rule.field];
+    if (Object.hasOwn(rule, 'equals') && rule.equals !== undefined) {
+      visible = currentValue === rule.equals;
+    } else if (Array.isArray(rule.oneOf)) {
+      visible = rule.oneOf.some((candidate) => currentValue === candidate);
+    } else {
+      visible = false;
+    }
+    activeMemo.set(field.key, visible);
+    return visible;
+  } finally {
+    activeVisiting.delete(field.key);
+    if (hitCycle) {
+      activeMemo.delete(field.key);
+    }
+  }
+}
 
 /**
  * Resolve effective clean-on-exit behavior using 3-tier precedence:

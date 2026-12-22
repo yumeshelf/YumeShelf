@@ -237,4 +237,75 @@ describe('AddonSettingsForm', () => {
       ).ok
     ).toBe(false);
   });
+
+  it('toggles conditional fields transitively, preserves hidden settings on save, and renders optionLabels safely', async () => {
+    const onSaveSettings = vi.fn(async () => true);
+    render(
+      <AddonSettingsForm
+        addonId="cond-addon"
+        gameKey="game-1"
+        configSchema={[
+          {
+            key: 'provider',
+            type: 'select',
+            label: 'Provider',
+            options: ['gtx', 'ollama', 'toString'],
+            optionLabels: {
+              gtx: 'Google GTX',
+              ollama: 'Ollama (Local LLM)',
+            },
+            default: 'ollama',
+          },
+          {
+            key: 'useCustomHost',
+            type: 'boolean',
+            label: 'Use Custom Host',
+            default: true,
+            visibleWhen: { field: 'provider', equals: 'ollama' },
+          },
+          {
+            key: 'ollamaHost',
+            type: 'string',
+            label: 'Ollama Host',
+            default: 'http://127.0.0.1:11434',
+            visibleWhen: { field: 'useCustomHost', equals: true },
+          },
+        ]}
+        initialSettings={{
+          provider: 'ollama',
+          useCustomHost: true,
+          ollamaHost: 'http://127.0.0.1:11435',
+        }}
+        strings={strings}
+        onSaveSettings={onSaveSettings}
+      />
+    );
+
+    const providerSelect = screen.getByLabelText('Provider') as HTMLSelectElement;
+    expect(providerSelect.querySelector('option[value="ollama"]')).toHaveTextContent(
+      'Ollama (Local LLM)'
+    );
+    // Inherited Object.prototype key with no own optionLabels entry renders literal string
+    expect(providerSelect.querySelector('option[value="toString"]')).toHaveTextContent('toString');
+    expect(screen.getByLabelText('Use Custom Host')).toBeInTheDocument();
+    expect(screen.getByLabelText('Ollama Host')).toBeInTheDocument();
+
+    // Switch provider to 'gtx' -> hides both useCustomHost and transitively ollamaHost
+    fireEvent.change(providerSelect, { target: { value: 'gtx' } });
+    expect(screen.queryByLabelText('Use Custom Host')).toBeNull();
+    expect(screen.queryByLabelText('Ollama Host')).toBeNull();
+
+    // Save -> hidden persisted settings are preserved, canonical value 'gtx' is saved
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: strings.addons_settings_save }));
+      await Promise.resolve();
+    });
+    expect(onSaveSettings).toHaveBeenCalledWith({
+      settings: {
+        provider: 'gtx',
+        useCustomHost: true,
+        ollamaHost: 'http://127.0.0.1:11435',
+      },
+    });
+  });
 });

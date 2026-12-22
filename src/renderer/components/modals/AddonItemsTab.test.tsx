@@ -23,6 +23,7 @@ function makeSnapshot(opts?: {
   hasPersistedDeployment?: boolean;
   items?: readonly { id: string; label: string; sizeBytes?: number; fileCount?: number; isActive?: boolean }[];
   extraCategory?: boolean;
+  description?: string;
 }): GameAddonItemsSnapshot {
   const items = opts?.items ?? [
     { id: 'en', label: 'English', sizeBytes: 1024, fileCount: 3, isActive: true },
@@ -33,6 +34,7 @@ function makeSnapshot(opts?: {
       categoryId: 'translations',
       label: 'Translations',
       kind: 'directory-pattern',
+      ...(opts?.description !== undefined ? { description: opts.description } : {}),
       items: items.map((item) => ({
         id: item.id,
         label: item.label,
@@ -354,5 +356,49 @@ describe('AddonItemsTab', () => {
     });
 
     expect(document.activeElement).toBe(cacheTab);
+  });
+
+  it('renders activeCategory.description above item list and inside item-delete confirmation modal, and omits when absent', () => {
+    const { rerender } = render(
+      <AddonItemsTab
+        state={{
+          status: 'ready',
+          snapshot: makeSnapshot(),
+          mutatingKey: null,
+          mutationError: null,
+        }}
+        isGameRunning={false}
+        strings={strings}
+        onDeleteItem={vi.fn()}
+        onCleanDeployed={vi.fn()}
+        onRetry={vi.fn()}
+        onDismissMutationError={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('addon-items-category-description-translations')).toBeNull();
+
+    rerender(
+      <AddonItemsTab
+        state={{
+          status: 'ready',
+          snapshot: makeSnapshot({ description: 'Shared across games using this add-on.' }),
+          mutatingKey: null,
+          mutationError: null,
+        }}
+        isGameRunning={false}
+        strings={strings}
+        onDeleteItem={vi.fn()}
+        onCleanDeployed={vi.fn()}
+        onRetry={vi.fn()}
+        onDismissMutationError={vi.fn()}
+      />
+    );
+    expect(
+      screen.getByTestId('addon-items-category-description-translations')
+    ).toHaveTextContent('Shared across games using this add-on.');
+
+    fireEvent.click(screen.getByTestId('addon-item-delete-translations-en'));
+    const allNotices = screen.getAllByText('Shared across games using this add-on.');
+    expect(allNotices).toHaveLength(2);
   });
 });

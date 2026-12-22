@@ -304,6 +304,15 @@ export function AddonItemsTab({
             })}
           </div>
 
+          {activeCategory?.description && (
+            <p
+              className="addons-row-notice"
+              data-testid={`addon-items-category-description-${activeCategory.categoryId}`}
+            >
+              {activeCategory.description}
+            </p>
+          )}
+
           {activeCategory && activeCategory.items.length === 0 ? (
             <div
               ref={categoryEmptyRef}
@@ -407,6 +416,9 @@ export function AddonItemsTab({
                   })
                 : strings.addons_items_clean_confirm_message}
             </p>
+            {confirmDialog.kind === 'item-delete' && activeCategory?.description && (
+              <p className="addons-row-notice">{activeCategory.description}</p>
+            )}
           </Modal.Body>
           <Modal.Footer>
             <button

@@ -603,4 +603,155 @@ describe('ManagedItemsService', () => {
     await service.revertAllPersistedForAddon(manifest.id);
     assert.deepEqual(lockOrder, ['alias-a', 'alias-b']);
   });
+
+  it('guards shared addonDataDir deletes with hasTaskForAddon, handles intra-delete TOCTOU, and fails closed on colliding raw paths', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const addonsDir = '/addons';
+    const addonDataDir = '/addon-data';
+    const gameADir = '/games/game-a';
+    const gameBDir = '/games/game-b';
+    const gameBHash = computeGameDirHash(gameBDir, 'linux');
+    const addonId = 'shared-model-addon';
+
+    const manifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: addonId,
+      name: 'Shared Model Addon',
+      version: '2.1.0',
+      author: 'loerei',
+      description: 'Tests shared addonDataDir delete guard.',
+      category: 'translation',
+      engineCompatibility: ['RPGM'],
+      variants: [
+        {
+          id: 'node',
+          os: ['linux'],
+          arch: ['x64'],
+          downloadUrl: 'https://example.com/addon.zip',
+          sha256: 'a'.repeat(64),
+          entryPoint: 'index.mjs',
+          runtime: 'node',
+        },
+      ],
+      actions: [{ id: 'run', label: 'Run', argsTemplate: ['--dir', '{{gameDir}}'] }],
+      itemsSchema: [
+        {
+          id: 'models',
+          label: 'Models',
+          kind: 'path',
+          root: 'addonDataDir',
+          paths: ['bergamot-models'],
+        },
+        {
+          id: 'cache',
+          label: 'Cache',
+          kind: 'path',
+          root: 'addonDataDir',
+          paths: ['cache/{{gameHash}}'],
+        },
+        {
+          id: 'game-local',
+          label: 'Game Local',
+          kind: 'path',
+          root: 'gameDir',
+          paths: ['local-output'],
+        },
+        {
+          id: 'colliding-cache',
+          label: 'Colliding Cache',
+          kind: 'path',
+          root: 'addonDataDir',
+          paths: ['colliding/{{gameHash}}', `colliding/${gameBHash}`],
+        },
+      ],
+    });
+
+    const installedStore = new InstalledAddonStore(`${addonsDir}/installed.json`, fs);
+    await fs.mkdir(addonsDir, { recursive: true });
+    await installedStore.upsert(makeInstalledRecord(addonsDir, manifest));
+
+    const sharedPath = `${addonDataDir}/${addonId}/bergamot-models`;
+    const gameACache = `${addonDataDir}/${addonId}/cache/${computeGameDirHash(gameADir, 'linux')}`;
+    const gameBCache = `${addonDataDir}/${addonId}/cache/${gameBHash}`;
+    const gameBLocal = `${gameBDir}/local-output`;
+    const collidingPath = `${addonDataDir}/${addonId}/colliding/${gameBHash}`;
+
+    await fs.mkdir(sharedPath, { recursive: true });
+    await fs.writeFile(`${sharedPath}/ja-en.bin`, 'model');
+    await fs.mkdir(gameACache, { recursive: true });
+    await fs.writeFile(`${gameACache}/a.json`, '{}');
+    await fs.mkdir(gameBCache, { recursive: true });
+    await fs.writeFile(`${gameBCache}/b.json`, '{}');
+    await fs.mkdir(gameBLocal, { recursive: true });
+    await fs.writeFile(`${gameBLocal}/out.txt`, 'ok');
+    await fs.mkdir(collidingPath, { recursive: true });
+    await fs.writeFile(`${collidingPath}/c.json`, '{}');
+
+    let addonTaskActive = true;
+    const service = new ManagedItemsService({
+      fs,
+      addonDataDir,
+      installedStore,
+      lifecycleEngine: new AddonLifecycleEngine(fs, { targetPlatform: 'linux' }),
+      gamePort: {
+        getGameRecord: async (k) => ({ folderPath: k === 'game-a' ? gameADir : gameBDir }),
+        listAllGameFolderPaths: async () => [gameADir, gameBDir],
+        isGameActive: () => false,
+      },
+      hasBlockingTaskForGame: () => false,
+      hasTaskForAddon: (id) => id === addonId && addonTaskActive,
+      targetPlatform: 'linux',
+    });
+
+    // (a) Deleting shared addonDataDir path while task active/queued rejects with TASK_GAME_ACTIVE_CONFLICT
+    await assert.rejects(
+      () => service.deleteItem('game-b', addonId, 'models', 'bergamot-models'),
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+    assert.equal(await fs.exists(sharedPath), true);
+
+    // (c) Deleting per-game cache/{{gameHash}} from Game B succeeds while addon task is active
+    const cacheDel = await service.deleteItem('game-b', addonId, 'cache', `cache/${gameBHash}`);
+    assert.equal(cacheDel.deleted, true);
+    assert.equal(await fs.exists(gameBCache), false);
+    assert.equal(await fs.exists(gameACache), true);
+    assert.equal(await fs.exists(sharedPath), true);
+
+    // (d) Deleting root: 'gameDir' path with no {{gameHash}} remains allowed
+    const localDel = await service.deleteItem('game-b', addonId, 'game-local', 'local-output');
+    assert.equal(localDel.deleted, true);
+    assert.equal(await fs.exists(gameBLocal), false);
+
+    // (f) Colliding raw category.paths entry fails closed with TASK_GAME_ACTIVE_CONFLICT
+    await assert.rejects(
+      () => service.deleteItem('game-b', addonId, 'colliding-cache', `colliding/${gameBHash}`),
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+    assert.equal(await fs.exists(collidingPath), true);
+
+    // (e) Intra-deleteItem async TOCTOU re-check before fs.rm
+    addonTaskActive = false;
+    const origRealpath = fs.realpath.bind(fs);
+    let flipped = false;
+    fs.realpath = async (p: string) => {
+      const resolved = await origRealpath(p);
+      if (!flipped && p.endsWith('bergamot-models')) {
+        flipped = true;
+        addonTaskActive = true;
+      }
+      return resolved;
+    };
+    await assert.rejects(
+      () => service.deleteItem('game-b', addonId, 'models', 'bergamot-models'),
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+    assert.equal(await fs.exists(sharedPath), true);
+    fs.realpath = origRealpath;
+
+    // (b) Deleting shared path when hasTaskForAddon returns false succeeds
+    addonTaskActive = false;
+    const sharedDel = await service.deleteItem('game-b', addonId, 'models', 'bergamot-models');
+    assert.equal(sharedDel.deleted, true);
+    assert.equal(await fs.exists(sharedPath), false);
+  });
 });
