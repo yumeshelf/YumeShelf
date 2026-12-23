@@ -1,68 +1,63 @@
-import * as path from 'node:path';
-import * as fs from 'node:fs/promises';
-import * as fsSync from 'node:fs';
+import {
+    I18nError,
+    LanguagePackManager,
+    parseLanguageCode,
+    type I18nErrorCode,
+    type I18nLogger,
+    type LanguageCode,
+    type LanguageManifest,
+    type LanguagePack,
+    type LanguagePackMeta,
+    type LanguagePackRequestOptions,
+    type LanguagePackUpdateCandidate,
+    type LanguagePackUpdateSummary,
+    type LanguageState,
+    type ManifestPack,
+} from '@yumeshelf/i18n';
+import { NodeI18nFileSystem } from '@yumeshelf/i18n/node';
+import { DANGEROUS_RECORD_KEYS } from '../../shared/object-guards';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { compareNumericVersions } from '../../shared/version-utils';
 import {
-    ensureDir,
-    readJsonFile
-} from '../core/shared-io';
-import {
-    sha256Hex,
-    isNetworkLikeError,
     downloadBuffer,
-    type HttpDownloadOptions
+    isNetworkLikeError,
+    sha256Hex,
+    type HttpDownloadOptions,
 } from '../core/http-download';
 
+export type {
+    LanguageManifest,
+    LanguagePack,
+    LanguagePackMeta,
+    LanguagePackRequestOptions,
+    LanguagePackUpdateCandidate,
+    LanguagePackUpdateSummary,
+    LanguageState,
+    ManifestPack,
+};
+
 const LANGUAGE_PACK_REPO_URL = 'https://github.com/yumeshelf/YumeShelf/blob/main/TRANSLATION.md';
-const LANGUAGE_PACK_MANIFEST_URL = 'https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/manifest.json';
+const LANGUAGE_PACK_MANIFEST_URL =
+    'https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/manifest.json';
 const LANGUAGE_PACK_TIMEOUT_MS = 8000;
-const LOCALE_REQUIRED_STRING_KEYS = ['title', 'settings', 'lang', 'welcome', 'welcome_desc', 'placeholders'];
 
-export interface LanguagePackMeta {
-    code: string;
-    bcp47: string | null;
-    englishName: string;
-    nativeName: string;
-    packVersion: string;
-    minAppVersion: string | null;
-    reviewedForAppVersion: string | null;
-    aliases: string[];
-    keywords: string[];
-    source: 'built-in' | 'downloaded' | 'remote';
-}
-
-export interface LanguagePack extends LanguagePackMeta {
-    strings: Record<string, any>;
-}
-
-export interface ManifestPack {
-    code: string;
-    bcp47: string | null;
-    englishName: string;
-    nativeName: string;
-    packVersion: string;
-    minAppVersion: string | null;
-    reviewedForAppVersion: string | null;
-    aliases: string[];
-    keywords: string[];
-    downloadUrl: string;
-    sha256: string;
-}
-
-export interface LanguageManifest {
-    schemaVersion: number;
-    generatedAt: string | null;
-    packs: ManifestPack[];
-}
-
-export interface LanguageState {
-    repoUrl: string;
-    manifestUrl: string;
-    appVersion: string;
-    builtIn: LanguagePackMeta[];
-    installed: LanguagePackMeta[];
-    locales: Record<string, any>;
-}
+const LOCAL_FS_ERROR_CODES = new Set([
+    'EACCES',
+    'EPERM',
+    'ENOSPC',
+    'EROFS',
+    'EISDIR',
+    'ENOTDIR',
+    'ENOENT',
+    'EIO',
+    'EBUSY',
+    'EXDEV',
+    'ELOOP',
+    'EMFILE',
+    'ENFILE',
+    'ENAMETOOLONG',
+    'EEXIST',
+]);
 
 export interface AppInterface {
     getVersion(): string;
@@ -83,384 +78,352 @@ export interface LanguagePackServicesOptions {
     downloadBuffer?: (urlString: string, options?: HttpDownloadOptions) => Promise<Buffer>;
 }
 
-function normalizeLanguageCode(code: any): string {
-    return String(code || '').trim().toLowerCase();
+export interface HostLanguageManifestFetchResult {
+    ok: boolean;
+    offline: boolean;
+    source: 'local' | 'remote' | 'cache' | 'none';
+    manifest: LanguageManifest | null;
+    error: string | null;
 }
 
-function isPlainObject(value: any): boolean {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
+export interface HostInstallLanguagePackResult {
+    ok: boolean;
+    installedCode?: string;
+    error?: string;
+    reason?: string;
+    state?: LanguageState | null;
+    offline?: boolean;
 }
 
-async function writeJsonFile(filePath: string, data: any): Promise<void> {
-    await ensureDir(path.dirname(filePath));
-    await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8');
-}
+export type HostLanguagePackUpdateFailure = Partial<LanguagePackUpdateSummary> & {
+    readonly offline: boolean;
+    readonly error: string;
+    readonly reason: string;
+};
 
-function normalizeLocalePack(raw: any, options: { installed?: boolean; builtIn?: boolean; sourceLabel?: string } = {}): LanguagePack {
-    const { installed = false, builtIn = false, sourceLabel = 'locale pack' } = options;
-    if (!isPlainObject(raw)) throw new Error(`${sourceLabel} is not a JSON object.`);
-
-    const code = normalizeLanguageCode(raw.code);
-    if (!code) throw new Error(`${sourceLabel} is missing a language code.`);
-    if (!raw.englishName || !raw.nativeName) throw new Error(`${sourceLabel} is missing language names.`);
-    if (!isPlainObject(raw.strings)) throw new Error(`${sourceLabel} is missing the strings object.`);
-
-    const missingKeys = LOCALE_REQUIRED_STRING_KEYS.filter((key) => {
-        if (key === 'placeholders') return !Array.isArray(raw.strings.placeholders) || raw.strings.placeholders.length === 0;
-        return typeof raw.strings[key] !== 'string' || raw.strings[key].trim().length === 0;
-    });
-    if (missingKeys.length > 0) {
-        throw new Error(`${sourceLabel} is missing required keys: ${missingKeys.join(', ')}`);
-    }
-
-    let source: 'built-in' | 'downloaded' | 'remote' = 'remote';
-    if (builtIn) {
-        source = 'built-in';
-    } else if (installed) {
-        source = 'downloaded';
-    }
-
-    return {
-        code,
-        bcp47: raw.bcp47 ? String(raw.bcp47) : null,
-        englishName: String(raw.englishName),
-        nativeName: String(raw.nativeName),
-        packVersion: String(raw.packVersion || raw.version || '1.0.0'),
-        minAppVersion: raw.minAppVersion ? String(raw.minAppVersion) : null,
-        reviewedForAppVersion: raw.reviewedForAppVersion ? String(raw.reviewedForAppVersion) : null,
-        aliases: Array.isArray(raw.aliases) ? raw.aliases.map(String).filter(Boolean) : [],
-        keywords: Array.isArray(raw.keywords) ? raw.keywords.map(String).filter(Boolean) : [],
-        source,
-        strings: raw.strings
-    };
-}
-
-function normalizeManifest(raw: any): LanguageManifest {
-    if (!isPlainObject(raw)) throw new Error('Manifest payload is not a JSON object.');
-    if (!Array.isArray(raw.packs)) throw new Error('Manifest is missing the packs array.');
-
-    const packs = raw.packs.map((entry: any, index: number) => {
-        if (!isPlainObject(entry)) throw new Error(`Manifest pack #${index + 1} is invalid.`);
-        const code = normalizeLanguageCode(entry.code);
-        if (!code) throw new Error(`Manifest pack #${index + 1} is missing a code.`);
-        if (!entry.englishName || !entry.nativeName) throw new Error(`Manifest pack '${code}' is missing names.`);
-        if (!entry.downloadUrl || !entry.sha256) throw new Error(`Manifest pack '${code}' is missing download metadata.`);
-
-        return {
-            code,
-            bcp47: entry.bcp47 ? String(entry.bcp47) : null,
-            englishName: String(entry.englishName),
-            nativeName: String(entry.nativeName),
-            packVersion: String(entry.packVersion || entry.version || '1.0.0'),
-            minAppVersion: entry.minAppVersion ? String(entry.minAppVersion) : null,
-            reviewedForAppVersion: entry.reviewedForAppVersion ? String(entry.reviewedForAppVersion) : null,
-            aliases: Array.isArray(entry.aliases) ? entry.aliases.map(String).filter(Boolean) : [],
-            keywords: Array.isArray(entry.keywords) ? entry.keywords.map(String).filter(Boolean) : [],
-            downloadUrl: String(entry.downloadUrl),
-            sha256: String(entry.sha256).toLowerCase()
-        };
-    });
-
-    return {
-        schemaVersion: Number(raw.schemaVersion || 1),
-        generatedAt: raw.generatedAt ? String(raw.generatedAt) : null,
-        packs
-    };
-}
-
-function summarizeLanguagePackUpdate(installedPack: LanguagePackMeta, manifestEntry: ManifestPack) {
-    return {
-        code: installedPack.code,
-        englishName: manifestEntry.englishName,
-        nativeName: manifestEntry.nativeName,
-        currentPackVersion: installedPack.packVersion,
-        nextPackVersion: manifestEntry.packVersion,
-        minAppVersion: manifestEntry.minAppVersion,
-        reviewedForAppVersion: manifestEntry.reviewedForAppVersion
-    };
+export interface HostApplyLanguagePackUpdatesResult {
+    installed: LanguagePackUpdateSummary[];
+    failed: HostLanguagePackUpdateFailure[];
+    state: LanguageState | null;
 }
 
 export interface LanguagePackServices {
-    applyLanguagePackUpdates(candidates: any[], options?: any): Promise<{ installed: any[]; failed: any[]; state: LanguageState | null }>;
+    applyLanguagePackUpdates(
+        candidates: readonly LanguagePackUpdateCandidate[],
+        options?: LanguagePackRequestOptions
+    ): Promise<HostApplyLanguagePackUpdatesResult>;
     buildLanguageState(): Promise<LanguageState>;
-    fetchLanguageManifest(): Promise<{ ok: boolean; offline: boolean; source: string; manifest: LanguageManifest | null; error: string | null }>;
-    getLanguagePackUpdateCandidates(languageState: LanguageState | null | undefined, manifest: LanguageManifest | null | undefined): any[];
-    installLanguagePack(code: string): Promise<{ ok: boolean; installedCode?: string; error?: string; reason?: string; state?: LanguageState | null; offline?: boolean }>;
+    fetchLanguageManifest(
+        options?: LanguagePackRequestOptions
+    ): Promise<HostLanguageManifestFetchResult>;
+    getLanguagePackUpdateCandidates(
+        languageState: LanguageState | null | undefined,
+        manifest: LanguageManifest | null | undefined
+    ): LanguagePackUpdateCandidate[];
+    installLanguagePack(
+        code: string,
+        options?: LanguagePackRequestOptions
+    ): Promise<HostInstallLanguagePackResult>;
     isNetworkLikeError: typeof isNetworkLikeError;
     repoUrl: string;
 }
 
-async function loadLocaleDirectory(dirPath: string, options: { installed?: boolean; builtIn?: boolean } = {}): Promise<LanguagePack[]> {
-    const results: LanguagePack[] = [];
-    try {
-        const entries = await fs.readdir(dirPath, { withFileTypes: true });
-        for (const entry of entries) {
-            if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== '.json') continue;
-            const filePath = path.join(dirPath, entry.name);
-            const raw = await readJsonFile(filePath);
-            if (!raw) continue;
-            try {
-                results.push(normalizeLocalePack(raw, {
-                    ...options,
-                    sourceLabel: filePath
-                }));
-            } catch (error: any) {
-                console.warn(`[MAIN][I18N] Skipping locale file ${filePath}: ${String(error?.message || error)}`);
-            }
-        }
-    } catch {
-        return [];
+function toSafeErrorMessage(err: unknown): string {
+    return sanitizeUserPaths(err instanceof Error ? err.message : err);
+}
+
+function getErrorCode(err: unknown): string | undefined {
+    if (typeof err !== 'object' || err === null || !('code' in err)) {
+        return undefined;
     }
-    return results;
+    const rawCode = (err as { code?: unknown }).code;
+    return typeof rawCode === 'string' && rawCode.length > 0
+        ? sanitizeUserPaths(rawCode)
+        : undefined;
+}
+
+function isOfflineNonI18nError(err: unknown): boolean {
+    const code =
+        typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code).toUpperCase()
+            : '';
+    if (LOCAL_FS_ERROR_CODES.has(code)) {
+        return false;
+    }
+    return isNetworkLikeError(err);
+}
+
+function mapI18nErrorCodeToReason(code: I18nErrorCode, offline: boolean): string {
+    switch (code) {
+        case 'INVALID_LANGUAGE_CODE':
+            return 'invalid-code';
+        case 'MIN_APP_VERSION_UNMET':
+            return 'not-compatible';
+        case 'CHECKSUM_MISMATCH':
+            return 'checksum';
+        case 'INVALID_PACK_PAYLOAD':
+            return 'schema';
+        case 'INVALID_MANIFEST':
+            return 'manifest';
+        case 'PACK_NOT_FOUND':
+            return 'not-found';
+        case 'NETWORK_ERROR':
+            return offline ? 'offline' : 'download';
+        default: {
+            const exhaustive: never = code;
+            return exhaustive;
+        }
+    }
+}
+
+function sanitizeLogValue(value: unknown, seen: WeakSet<object>): unknown {
+    if (typeof value === 'string') {
+        return sanitizeUserPaths(value);
+    }
+    if (value instanceof Error) {
+        return extractSanitizedCauseChain(value);
+    }
+    if (Array.isArray(value)) {
+        if (seen.has(value)) return '[Circular]';
+        seen.add(value);
+        try {
+            return value.map((item) => sanitizeLogValue(item, seen));
+        } finally {
+            seen.delete(value);
+        }
+    }
+    if (value !== null && typeof value === 'object') {
+        if (seen.has(value)) return '[Circular]';
+        seen.add(value);
+        try {
+            const sanitized: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(value)) {
+                if (DANGEROUS_RECORD_KEYS.has(k)) continue;
+                if (k === 'error' || v instanceof Error) {
+                    sanitized[k === 'error' ? 'errorChain' : k] = extractSanitizedCauseChain(v);
+                } else {
+                    sanitized[k] = sanitizeLogValue(v, seen);
+                }
+            }
+            return sanitized;
+        } finally {
+            seen.delete(value);
+        }
+    }
+    return value;
+}
+
+function sanitizeLogMeta(
+    meta?: Readonly<Record<string, unknown>>
+): Record<string, unknown> | undefined {
+    if (!meta) return undefined;
+    const seen = new WeakSet<object>([meta]);
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(meta)) {
+        if (DANGEROUS_RECORD_KEYS.has(key)) continue;
+        if (key === 'error' || value instanceof Error) {
+            out[key === 'error' ? 'errorChain' : key] = extractSanitizedCauseChain(value);
+        } else {
+            out[key] = sanitizeLogValue(value, seen);
+        }
+    }
+    return out;
 }
 
 export function createLanguagePackServices({
     app,
     paths,
-    downloadBuffer: downloadBufferImpl = downloadBuffer
+    downloadBuffer: downloadBufferImpl = downloadBuffer,
 }: LanguagePackServicesOptions): LanguagePackServices {
-    async function buildLanguageState(): Promise<LanguageState> {
-        const builtInPacks = await loadLocaleDirectory(paths.builtInLocalesDir, { builtIn: true });
-        const installedPacks = await loadLocaleDirectory(paths.userLocalesDir, { installed: true });
-        const localPacks = paths.localLanguagePacksDir
-            ? await loadLocaleDirectory(paths.localLanguagePacksDir, { installed: true })
-            : [];
-        const localPacksByCode = new Map(localPacks.map((p) => [p.code, p]));
-        const locales: Record<string, any> = {};
-        const seenCodes = new Set<string>();
-
-        for (const pack of builtInPacks) {
-            locales[pack.code] = pack.strings;
-            seenCodes.add(pack.code);
-        }
-
-        const installed: LanguagePack[] = [];
-        for (const pack of installedPacks) {
-            if (seenCodes.has(pack.code)) continue;
-            const localOverlay = localPacksByCode.get(pack.code);
-            const mergedStrings = localOverlay
-                ? { ...localOverlay.strings, ...pack.strings, ...localOverlay.strings }
-                : pack.strings;
-            installed.push({ ...pack, strings: mergedStrings });
-            locales[pack.code] = mergedStrings;
-            seenCodes.add(pack.code);
-        }
-
-        return {
-            repoUrl: LANGUAGE_PACK_REPO_URL,
-            manifestUrl: LANGUAGE_PACK_MANIFEST_URL,
-            appVersion: app.getVersion(),
-            builtIn: builtInPacks.map(({ strings, ...meta }) => meta),
-            installed: installed.map(({ strings, ...meta }) => meta),
-            locales
-        };
-    }
-
-    async function readCachedLanguageManifest(): Promise<LanguageManifest | null> {
-        const raw = await readJsonFile(paths.languagePackManifestCacheFile);
-        if (!raw) return null;
-        try {
-            return normalizeManifest(raw);
-        } catch (error: any) {
-            console.warn(`[MAIN][I18N] Ignoring invalid cached manifest: ${String(error?.message || error)}`);
-            return null;
-        }
-    }
-
-    async function fetchLanguageManifest(): Promise<{ ok: boolean; offline: boolean; source: string; manifest: LanguageManifest | null; error: string | null }> {
-        if (paths.isDev && paths.localLanguagePackManifestFile) {
-            const localManifest = await readJsonFile(paths.localLanguagePackManifestFile);
-            if (localManifest) {
-                try {
-                    const manifest = normalizeManifest(localManifest);
-                    return { ok: true, offline: false, source: 'local', manifest, error: null };
-                } catch (error: any) {
-                    console.warn(`[MAIN][I18N] Invalid local dev manifest: ${String(error?.message || error)}`);
-                }
+    const logger: I18nLogger = {
+        warn: (message, meta) => {
+            const safeMsg = `[MAIN][I18N] ${sanitizeUserPaths(message)}`;
+            const safeMeta = sanitizeLogMeta(meta);
+            if (safeMeta !== undefined) {
+                console.warn(safeMsg, safeMeta);
+            } else {
+                console.warn(safeMsg);
             }
-        }
+        },
+    };
 
+    const manager = new LanguagePackManager({
+        appVersion: app.getVersion(),
+        isDev: paths.isDev,
+        builtInLocalesDir: paths.builtInLocalesDir,
+        userLocalesDir: paths.userLocalesDir,
+        manifestCacheFile: paths.languagePackManifestCacheFile,
+        localManifestFile: paths.localLanguagePackManifestFile,
+        localLanguagePacksDir: paths.localLanguagePacksDir,
+        repoUrl: LANGUAGE_PACK_REPO_URL,
+        manifestUrl: LANGUAGE_PACK_MANIFEST_URL,
+        defaultTimeoutMs: LANGUAGE_PACK_TIMEOUT_MS,
+        fs: new NodeI18nFileSystem(),
+        downloadBytes: async (url, reqOptions) =>
+            downloadBufferImpl(url, {
+                timeoutMs: reqOptions.timeoutMs,
+                signal: reqOptions.signal,
+                userAgentVersion: app.getVersion(),
+                ...(reqOptions.maxBytes !== undefined ? { maxBytes: reqOptions.maxBytes } : {}),
+            }),
+        sha256Hex: (bytes) =>
+            sha256Hex(
+                Buffer.isBuffer(bytes)
+                    ? bytes
+                    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+            ),
+        isNetworkLikeError: isOfflineNonI18nError,
+        compareVersions: compareNumericVersions,
+        logger,
+    });
+
+    async function buildLanguageState(): Promise<LanguageState> {
+        return manager.buildLanguageState();
+    }
+
+    async function fetchLanguageManifest(
+        options?: LanguagePackRequestOptions
+    ): Promise<HostLanguageManifestFetchResult> {
         try {
-            const buffer = await downloadBufferImpl(LANGUAGE_PACK_MANIFEST_URL, {
-                timeoutMs: LANGUAGE_PACK_TIMEOUT_MS,
-                userAgentVersion: app.getVersion()
-            });
-            const raw = JSON.parse(buffer.toString('utf8'));
-            const manifest = normalizeManifest(raw);
-            await writeJsonFile(paths.languagePackManifestCacheFile, raw);
-            return { ok: true, offline: false, source: 'remote', manifest, error: null };
-        } catch (error: any) {
-            const cached = await readCachedLanguageManifest();
-            if (cached) {
+            const result = await manager.fetchLanguageManifest(options);
+            return result.error !== null
+                ? { ...result, error: sanitizeUserPaths(result.error) }
+                : result;
+        } catch (err: unknown) {
+            if (options?.signal?.aborted) {
                 return {
-                    ok: true,
-                    offline: true,
-                    source: 'cache',
-                    manifest: cached,
-                    error: String(error?.message || error)
+                    ok: false,
+                    offline: false,
+                    source: 'none',
+                    manifest: null,
+                    error: toSafeErrorMessage(err),
                 };
             }
-
+            if (err instanceof I18nError) {
+                return {
+                    ok: false,
+                    offline: Boolean(err.offline),
+                    source: 'none',
+                    manifest: null,
+                    error: toSafeErrorMessage(err),
+                };
+            }
+            const errCode = getErrorCode(err);
+            logger.warn?.('Unexpected error fetching language manifest:', {
+                ...(errCode ? { errCode } : {}),
+                errorChain: extractSanitizedCauseChain(err),
+            });
             return {
                 ok: false,
-                offline: isNetworkLikeError(error),
+                offline: isOfflineNonI18nError(err),
                 source: 'none',
                 manifest: null,
-                error: String(error?.message || error)
+                error: toSafeErrorMessage(err),
             };
         }
     }
 
-    async function installLanguagePackFromManifestEntry(entry: ManifestPack, options: any = {}): Promise<{ ok: boolean; installedCode?: string; error?: string; reason?: string; offline?: boolean }> {
-        const normalizedCode = normalizeLanguageCode(entry?.code);
-        const downloadTimeoutMs = Number(options.downloadTimeoutMs) > 0 ? Number(options.downloadTimeoutMs) : LANGUAGE_PACK_TIMEOUT_MS;
-        if (!normalizedCode) {
-            return { ok: false, error: 'Missing language pack code.', reason: 'invalid-code' };
-        }
-
-        const minVersion = entry.minAppVersion || null;
-        if (minVersion && compareNumericVersions(app.getVersion(), minVersion) < 0) {
-            return {
-                ok: false,
-                error: `Language pack '${normalizedCode}' requires YumeShelf ${minVersion} or newer.`,
-                reason: 'not-compatible'
-            };
-        }
-
+    async function installLanguagePack(
+        code: string,
+        options?: LanguagePackRequestOptions
+    ): Promise<HostInstallLanguagePackResult> {
+        let validatedCode: LanguageCode | undefined;
         try {
-            let buffer: Buffer | undefined;
-            if (paths.isDev && paths.localLanguagePacksDir) {
-                const localPackPath = path.join(paths.localLanguagePacksDir, `${normalizedCode}.json`);
-                if (fsSync.existsSync(localPackPath)) {
-                    buffer = await fs.readFile(localPackPath);
-                }
-            }
-            if (!buffer) {
-                buffer = await downloadBufferImpl(entry.downloadUrl, {
-                    timeoutMs: downloadTimeoutMs,
-                    userAgentVersion: app.getVersion()
-                });
-            }
-
-            const digest = sha256Hex(buffer);
-            if (digest !== entry.sha256) {
-                return {
-                    ok: false,
-                    error: `Checksum verification failed for '${normalizedCode}'.`,
-                    reason: 'checksum'
-                };
-            }
-
-            const raw = JSON.parse(buffer.toString('utf8'));
-            const pack = normalizeLocalePack(raw, { installed: true, sourceLabel: `downloaded pack '${normalizedCode}'` });
-            if (pack.code !== normalizedCode) {
-                return {
-                    ok: false,
-                    error: `Downloaded pack code '${pack.code}' does not match '${normalizedCode}'.`,
-                    reason: 'schema'
-                };
-            }
-            if (pack.minAppVersion && compareNumericVersions(app.getVersion(), pack.minAppVersion) < 0) {
-                return {
-                    ok: false,
-                    error: `Language pack '${normalizedCode}' requires YumeShelf ${pack.minAppVersion} or newer.`,
-                    reason: 'not-compatible'
-                };
-            }
-
-            await ensureDir(paths.userLocalesDir);
-            await fs.writeFile(path.join(paths.userLocalesDir, `${normalizedCode}.json`), JSON.stringify(raw, null, 2), 'utf8');
-
+            validatedCode = parseLanguageCode(code);
+            const result = await manager.installLanguagePack(validatedCode, options);
             return {
                 ok: true,
-                installedCode: normalizedCode
+                installedCode: result.installedCode,
+                state: result.state,
             };
-        } catch (error: any) {
-            return {
-                ok: false,
-                offline: isNetworkLikeError(error),
-                error: String(error?.message || error),
-                reason: isNetworkLikeError(error) ? 'offline' : 'download'
-            };
-        }
-    }
-
-    async function applyLanguagePackUpdates(candidates: any[], options: any = {}): Promise<{ installed: any[]; failed: any[]; state: LanguageState | null }> {
-        const installed: any[] = [];
-        const failed: any[] = [];
-
-        for (const candidate of candidates) {
-            const result = await installLanguagePackFromManifestEntry(candidate.manifestEntry, options);
-            if (result.ok) {
-                installed.push(candidate.summary);
-                continue;
-            }
-
-            failed.push({
-                ...candidate.summary,
-                offline: !!result.offline,
-                error: result.error || null,
-                reason: result.reason || 'download'
-            });
-        }
-
-        return {
-            installed,
-            failed,
-            state: installed.length > 0 ? await buildLanguageState() : null
-        };
-    }
-
-    async function installLanguagePack(code: string): Promise<{ ok: boolean; installedCode?: string; error?: string; reason?: string; state?: LanguageState | null; offline?: boolean }> {
-        const normalizedCode = normalizeLanguageCode(code);
-        if (!normalizedCode) {
-            return { ok: false, error: 'Missing language pack code.', reason: 'invalid-code' };
-        }
-
-        const manifestResult = await fetchLanguageManifest();
-        if (!manifestResult.ok || !manifestResult.manifest) {
-            return {
-                ok: false,
-                offline: manifestResult.offline,
-                error: manifestResult.offline ? 'You are offline.' : (manifestResult.error || 'Unable to load language packs.'),
-                reason: manifestResult.offline ? 'offline' : 'manifest'
-            };
-        }
-
-        const entry = manifestResult.manifest.packs.find(pack => pack.code === normalizedCode);
-        if (!entry) {
-            return { ok: false, error: `Language pack '${normalizedCode}' was not found.`, reason: 'not-found' };
-        }
-
-        const installResult = await installLanguagePackFromManifestEntry(entry);
-        if (!installResult.ok) {
-            return installResult;
-        }
-
-        return {
-            ...installResult,
-            state: await buildLanguageState()
-        };
-    }
-
-    function getLanguagePackUpdateCandidates(languageState: LanguageState | null | undefined, manifest: LanguageManifest | null | undefined): any[] {
-        if (!languageState || !Array.isArray(languageState.installed) || !manifest || !Array.isArray(manifest.packs)) {
-            return [];
-        }
-
-        const manifestByCode = new Map<string, ManifestPack>(manifest.packs.map(pack => [pack.code, pack]));
-        return languageState.installed
-            .map((installedPack) => {
-                const manifestEntry = manifestByCode.get(installedPack.code);
-                if (!manifestEntry) return null;
-                if (manifestEntry.minAppVersion && compareNumericVersions(app.getVersion(), manifestEntry.minAppVersion) < 0) return null;
-                if (compareNumericVersions(manifestEntry.packVersion, installedPack.packVersion) <= 0) return null;
+        } catch (err: unknown) {
+            if (options?.signal?.aborted) {
                 return {
-                    manifestEntry,
-                    summary: summarizeLanguagePackUpdate(installedPack, manifestEntry)
+                    ok: false,
+                    reason: 'download',
+                    error: toSafeErrorMessage(err),
+                    offline: false,
                 };
-            })
-            .filter((candidate): candidate is any => !!candidate);
+            }
+            if (err instanceof I18nError) {
+                const offline = Boolean(err.offline);
+                return {
+                    ok: false,
+                    reason: mapI18nErrorCodeToReason(err.code, offline),
+                    error: toSafeErrorMessage(err),
+                    offline,
+                };
+            }
+            const errCode = getErrorCode(err);
+            logger.warn?.('Unexpected error installing language pack:', {
+                ...(validatedCode ? { code: validatedCode } : {}),
+                ...(errCode ? { errCode } : {}),
+                errorChain: extractSanitizedCauseChain(err),
+            });
+            const offline = isOfflineNonI18nError(err);
+            return {
+                ok: false,
+                reason: offline ? 'offline' : 'download',
+                error: toSafeErrorMessage(err),
+                offline,
+            };
+        }
+    }
+
+    async function applyLanguagePackUpdates(
+        candidates: readonly LanguagePackUpdateCandidate[],
+        options?: LanguagePackRequestOptions
+    ): Promise<HostApplyLanguagePackUpdatesResult> {
+        try {
+            const result = await manager.applyLanguagePackUpdates(candidates, options);
+            const failed: HostLanguagePackUpdateFailure[] = result.failed.map((failure) => {
+                const { code: errorCode, languageCode, offline, error, ...summaryFields } = failure;
+                return {
+                    ...summaryFields,
+                    code: languageCode,
+                    offline: Boolean(offline),
+                    error: sanitizeUserPaths(error),
+                    reason: mapI18nErrorCodeToReason(errorCode, Boolean(offline)),
+                };
+            });
+            return {
+                installed: result.installed,
+                failed,
+                state: result.state,
+            };
+        } catch (err: unknown) {
+            if (options?.signal?.aborted) {
+                return {
+                    installed: [],
+                    failed: [],
+                    state: null,
+                };
+            }
+            const errCode = getErrorCode(err);
+            const offline = isOfflineNonI18nError(err);
+            logger.warn?.('Unexpected error applying language pack updates:', {
+                ...(errCode ? { errCode } : {}),
+                errorChain: extractSanitizedCauseChain(err),
+            });
+            return {
+                installed: [],
+                failed: [
+                    {
+                        offline,
+                        error: toSafeErrorMessage(err),
+                        reason: offline ? 'offline' : 'download',
+                    },
+                ],
+                state: null,
+            };
+        }
+    }
+
+    function getLanguagePackUpdateCandidates(
+        languageState: LanguageState | null | undefined,
+        manifest: LanguageManifest | null | undefined
+    ): LanguagePackUpdateCandidate[] {
+        return manager.getLanguagePackUpdateCandidates(languageState, manifest);
     }
 
     return {
@@ -470,6 +433,6 @@ export function createLanguagePackServices({
         getLanguagePackUpdateCandidates,
         installLanguagePack,
         isNetworkLikeError,
-        repoUrl: LANGUAGE_PACK_REPO_URL
+        repoUrl: manager.repoUrl,
     };
 }

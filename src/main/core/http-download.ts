@@ -59,12 +59,25 @@ function safeLowerString(value: unknown): string {
   }
 }
 
+const NON_NETWORK_ERROR_PREFIXES = [
+  'refused https to http redirect downgrade',
+  'unsupported download protocol:',
+  'http ',
+  'too many redirects',
+  'invalid download url',
+  'invalid redirect url',
+  'download exceeded maximum allowed size',
+];
+
 export function isNetworkLikeError(error: unknown): boolean {
   const errObj = typeof error === 'object' && error !== null
     ? (error as { message?: unknown; code?: unknown })
     : null;
   const msg = safeLowerString(errObj?.message ?? error);
   const code = safeLowerString(errObj?.code);
+  if (NON_NETWORK_ERROR_PREFIXES.some((prefix) => msg.startsWith(prefix))) {
+    return false;
+  }
   return [
     'econnreset',
     'econnrefused',
