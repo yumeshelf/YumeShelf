@@ -151,6 +151,20 @@ describe('http-download', () => {
       expect(isNetworkLikeError(null)).toBe(false);
       expect(isNetworkLikeError(undefined)).toBe(false);
     });
+
+    it.each([
+      'Refused HTTPS to HTTP redirect downgrade to http://network.example/offline/timed out',
+      'Unsupported download protocol: ftp://network.example/offline',
+      'HTTP 404 while downloading https://example.com/offline/network/manifest.json',
+      'HTTP 503 while downloading https://example.com/Timed Out/manifest.json',
+      'Too many redirects while downloading https://network.example/offline',
+      'Invalid download URL: https://network.example/offline',
+      'Invalid redirect URL: https://network.example/offline',
+      'Download exceeded maximum allowed size for https://network.example/offline',
+      'REFUSED HTTPS TO HTTP REDIRECT DOWNGRADE to http://NETWORK.example/OFFLINE',
+    ])('short-circuits deterministic non-network refusal prefix: %s', (message) => {
+      expect(isNetworkLikeError(new Error(message))).toBe(false);
+    });
   });
 
   describe('ingress validation, protocol/redirect security, redaction & sanitization matrices', () => {

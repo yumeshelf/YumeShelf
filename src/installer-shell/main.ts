@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
+import { matchLocaleCandidate, mergeLocaleStrings } from '@yumeshelf/i18n';
 import {
     app,
     BrowserWindow,
@@ -60,28 +61,6 @@ function safeLog(
     } catch {
         // Non-blocking diagnostic sink: standalone NSIS-spawned main.ts has no safe-console.ts wrapper
     }
-}
-
-function normalizeLocaleCode(value: string): string {
-    return String(value || '')
-        .trim()
-        .replaceAll('_', '-')
-        .toLowerCase();
-}
-
-function matchLocale(locales: readonly LoadedLocale[], requestedCode: string): LoadedLocale | null {
-    const normalizedRequestedCode = normalizeLocaleCode(requestedCode);
-    const normalizedBaseCode = normalizedRequestedCode.split('-')[0];
-    return (
-        locales.find((locale) => {
-            const candidates = new Set(
-                [locale.code, ...locale.aliases]
-                    .map(normalizeLocaleCode)
-                    .filter(Boolean)
-            );
-            return candidates.has(normalizedRequestedCode) || candidates.has(normalizedBaseCode);
-        }) || null
-    );
 }
 
 async function readLocaleFile(
@@ -178,15 +157,25 @@ function buildLocaleStrings(
     locales: readonly LoadedLocale[],
     localeCode: string
 ): { localeCode: string; strings: Record<string, string> } {
-    const fallbackLocale = { code: 'en', strings: {} as Record<string, string> };
-    const englishLocale = matchLocale(locales, 'en') || locales[0] || fallbackLocale;
-    const selectedLocale = matchLocale(locales, localeCode) || englishLocale;
+    const fallbackLocale: LoadedLocale = {
+        aliases: [],
+        code: 'en',
+        englishName: 'English',
+        nativeName: 'English',
+        strings: {},
+    };
+    const englishLocale = matchLocaleCandidate(locales, 'en') || locales[0] || fallbackLocale;
+    const selectedLocale = matchLocaleCandidate(locales, localeCode) || englishLocale;
+    const merged = mergeLocaleStrings(englishLocale.strings, selectedLocale.strings);
+    const strings: Record<string, string> = {};
+    for (const [key, value] of Object.entries(merged)) {
+        if (isSafeRecordKey(key) && typeof value === 'string') {
+            strings[key] = value;
+        }
+    }
     return {
         localeCode: selectedLocale.code || 'en',
-        strings: {
-            ...englishLocale.strings,
-            ...selectedLocale.strings,
-        },
+        strings,
     };
 }
 

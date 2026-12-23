@@ -45,6 +45,8 @@ export default defineConfig({
       '@yumeshelf/addons/capabilities': path.resolve(__dirname, 'packages/yume-addons/src/capabilities.ts'),
       '@yumeshelf/addons': path.resolve(__dirname, 'packages/yume-addons/src/index.ts'),
       '@yumeshelf/playtime': path.resolve(__dirname, 'packages/yume-playtime/src/index.ts'),
+      '@yumeshelf/i18n/node': path.resolve(__dirname, 'packages/yume-i18n/src/node.ts'),
+      '@yumeshelf/i18n': path.resolve(__dirname, 'packages/yume-i18n/src/index.ts'),
     },
   },
 });

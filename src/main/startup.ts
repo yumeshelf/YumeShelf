@@ -1,3 +1,5 @@
+import { sanitizeUserPaths } from '../shared/path-sanitizer';
+
 export interface StartupServicesOptions {
     app: any;
     checkForAppUpdate: () => Promise<any>;
@@ -6,9 +8,12 @@ export interface StartupServicesOptions {
     preparePlaytimeSessions: () => Promise<any>;
     overlayPlaytimeSessions: (games: any[]) => any[];
     logAppUpdateDebug: (message: string) => Promise<void> | void;
-    applyLanguagePackUpdates: (candidates: any[], options: any) => Promise<any>;
+    applyLanguagePackUpdates: (
+        candidates: any[],
+        options?: { timeoutMs?: number; signal?: AbortSignal }
+    ) => Promise<any>;
     buildLanguageState: () => Promise<any>;
-    fetchLanguageManifest: () => Promise<any>;
+    fetchLanguageManifest: (options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<any>;
     getLanguagePackUpdateCandidates: (state: any, manifest: any) => any[];
     getCategoryTree: () => Promise<any[]>;
     loadGamesForConfig: (config: any) => Promise<any[]>;
@@ -212,19 +217,23 @@ export function createStartupServices({
         // 2. Language Pack Background Check
         if (languagePackUpdatesMode !== 'off' && typeof fetchLanguageManifest === 'function') {
             try {
-                const manifestResult: any = await fetchLanguageManifest();
+                const manifestResult: any = await fetchLanguageManifest({
+                    timeoutMs: startupNetworkTimeoutMs
+                });
                 if (manifestResult?.ok && manifestResult.manifest && typeof getLanguagePackUpdateCandidates === 'function') {
                     const currentLangState = typeof buildLanguageState === 'function' ? await buildLanguageState() : null;
                     if (currentLangState) {
                         const candidates = getLanguagePackUpdateCandidates(currentLangState, manifestResult.manifest);
                         if (languagePackUpdatesMode === 'automatic' && candidates.length > 0 && !manifestResult.offline && typeof applyLanguagePackUpdates === 'function') {
-                            await applyLanguagePackUpdates(candidates, { downloadTimeoutMs: startupNetworkTimeoutMs });
+                            await applyLanguagePackUpdates(candidates, { timeoutMs: startupNetworkTimeoutMs });
                         }
                     }
                 }
             } catch (error) {
                 if (typeof logAppUpdateDebug === 'function') {
-                    await logAppUpdateDebug(`triggerBackgroundChecks language-pack error=${String((error as any)?.stack || error || '')}`);
+                    await logAppUpdateDebug(
+                        `triggerBackgroundChecks language-pack error=${sanitizeUserPaths(String((error as { stack?: unknown } | null)?.stack || error || ''))}`
+                    );
                 }
             }
         }

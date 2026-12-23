@@ -613,6 +613,7 @@ describe('createInstallerShellRuntime integration wiring', () => {
       localeCode: string;
       localeOptions: Array<{ code: string }>;
       localeMaps: Record<string, Record<string, string>>;
+      strings: Record<string, unknown>;
     };
 
     expect(bootstrap.localeCode).toBe('ja');
@@ -620,6 +621,10 @@ describe('createInstallerShellRuntime integration wiring', () => {
     expect(Object.prototype.hasOwnProperty.call(bootstrap.localeMaps, '__proto__')).toBe(false);
     expect(bootstrap.localeMaps.en).toEqual({ title: 'Safe Title' });
     expect(bootstrap.localeMaps.ja).toEqual({ title: '安全' });
+    expect(bootstrap.strings).toEqual({ title: '安全' });
+    expect(Object.hasOwn(bootstrap.strings, 'placeholders')).toBe(false);
+    expect(Object.hasOwn(bootstrap.strings, 'no_results')).toBe(false);
+    expect(Object.values(bootstrap.strings).every((v) => typeof v === 'string')).toBe(true);
     expect(Object.prototype.hasOwnProperty.call(bootstrap.localeMaps.en, '__proto__')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(bootstrap.localeMaps.en, 'constructor')).toBe(false);
     expect('polluted' in {}).toBe(false);
