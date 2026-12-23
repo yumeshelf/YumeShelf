@@ -17,7 +17,9 @@
       "@yumeshelf/translator/bergamot": ["./packages/yume-translator/dist/bergamot/index.d.ts"],
       "@yumeshelf/addons/capabilities": ["./packages/yume-addons/dist/capabilities.d.ts"],
       "@yumeshelf/addons": ["./packages/yume-addons/dist/index.d.ts"],
-      "@yumeshelf/playtime": ["./packages/yume-playtime/dist/index.d.ts"]
+      "@yumeshelf/playtime": ["./packages/yume-playtime/dist/index.d.ts"],
+      "@yumeshelf/i18n/node": ["./packages/yume-i18n/dist/node.d.ts"],
+      "@yumeshelf/i18n": ["./packages/yume-i18n/dist/index.d.ts"]
     }
   },
   "include": [
@@ -41,6 +43,9 @@
     },
     {
       "path": "./packages/yume-playtime"
+    },
+    {
+      "path": "./packages/yume-i18n"
     }
   ]
 }

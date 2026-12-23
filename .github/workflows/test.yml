@@ -86,6 +86,15 @@ jobs:
       - name: Run Playtime Unit Tests
         run: pnpm --filter @yumeshelf/playtime run test:run
 
+      - name: Build i18n Package
+        run: pnpm --filter @yumeshelf/i18n build
+
+      - name: Typecheck i18n Package
+        run: pnpm --filter @yumeshelf/i18n typecheck
+
+      - name: Run i18n Unit Tests
+        run: pnpm --filter @yumeshelf/i18n run test:run
+
       - name: Run Typecheck
         run: pnpm run typecheck
 

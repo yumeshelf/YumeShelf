@@ -24,7 +24,9 @@
       "@yumeshelf/translator": ["./packages/yume-translator/src/index.ts"],
       "@yumeshelf/addons/capabilities": ["./packages/yume-addons/src/capabilities.ts"],
       "@yumeshelf/addons": ["./packages/yume-addons/src/index.ts"],
-      "@yumeshelf/playtime": ["./packages/yume-playtime/src/index.ts"]
+      "@yumeshelf/playtime": ["./packages/yume-playtime/src/index.ts"],
+      "@yumeshelf/i18n/node": ["./packages/yume-i18n/src/node.ts"],
+      "@yumeshelf/i18n": ["./packages/yume-i18n/src/index.ts"]
     }
   },
   "include": ["src/**/*", "packages/*/src/**/*", "vitest.setup.*.ts", "vite.config.ts", "vitest.config.ts"],

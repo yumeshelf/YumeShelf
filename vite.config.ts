@@ -32,12 +32,14 @@ export default defineConfig({
                                 normalized.includes('packages/yume-engine/src/') ||
                                 normalized.includes('packages/yume-translator/src/') ||
                                 normalized.includes('packages/yume-addons/src/') ||
-                                normalized.includes('packages/yume-playtime/src/')
+                                normalized.includes('packages/yume-playtime/src/') ||
+                                normalized === 'packages/yume-i18n/src/node.ts' ||
+                                normalized.endsWith('/packages/yume-i18n/src/node.ts')
                             );
                         });
                         if (offendingModules.length > 0) {
                             throw new Error(
-                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons/playtime modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, @yumeshelf/playtime, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
+                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons/playtime/@yumeshelf/i18n/node modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, @yumeshelf/playtime, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }'), and @yumeshelf/i18n/node is prohibited in renderer bundles.`
                             );
                         }
                     }
@@ -54,7 +56,9 @@ export default defineConfig({
             '@yumeshelf/translator': resolve(__dirname, 'packages/yume-translator/src/index.ts'),
             '@yumeshelf/addons/capabilities': resolve(__dirname, 'packages/yume-addons/src/capabilities.ts'),
             '@yumeshelf/addons': resolve(__dirname, 'packages/yume-addons/src/index.ts'),
-            '@yumeshelf/playtime': resolve(__dirname, 'packages/yume-playtime/src/index.ts')
+            '@yumeshelf/playtime': resolve(__dirname, 'packages/yume-playtime/src/index.ts'),
+            '@yumeshelf/i18n/node': resolve(__dirname, 'packages/yume-i18n/src/node.ts'),
+            '@yumeshelf/i18n': resolve(__dirname, 'packages/yume-i18n/src/index.ts')
         }
     },
     build: {
