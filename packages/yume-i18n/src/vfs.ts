@@ -86,6 +86,14 @@ function normalizeCrossPlatformPath(input: string): string {
  * Internal helper exported for sibling package modules only.
  */
 export function dirnameCrossPlatform(filePath: string): string {
+  const posix = filePath.replace(/\\/g, '/');
+  const hasRoot =
+    posix.startsWith('/') || WINDOWS_DRIVE_RE.test(posix) || UNC_PREFIX_RE.test(posix);
+  if (!hasRoot) {
+    const trimmed = posix.length > 1 && posix.endsWith('/') ? posix.slice(0, -1) : posix;
+    const lastSlash = trimmed.lastIndexOf('/');
+    return lastSlash === -1 ? '.' : trimmed.slice(0, lastSlash);
+  }
   const normalized = normalizeCrossPlatformPath(filePath);
   const { root, rest } = splitPathRoot(normalized);
   if (rest === '') {

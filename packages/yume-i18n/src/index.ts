@@ -17,3 +17,25 @@ export type {
   I18nWriteFileOptions,
   II18nFileSystem,
 } from './vfs.ts';
+
+export { compareVersions } from './version.ts';
+
+export { NOOP_LOGGER } from './types.ts';
+export type {
+  ApplyLanguagePackUpdatesResult,
+  I18nLogger,
+  LanguageManifest,
+  LanguageManifestFetchResult,
+  LanguagePack,
+  LanguagePackManagerOptions,
+  LanguagePackMeta,
+  LanguagePackRequestOptions,
+  LanguagePackSource,
+  LanguagePackUpdateCandidate,
+  LanguagePackUpdateFailure,
+  LanguagePackUpdateSummary,
+  LanguageState,
+  ManifestPack,
+} from './types.ts';
+
+export { LanguagePackManager } from './language-pack-manager.ts';
