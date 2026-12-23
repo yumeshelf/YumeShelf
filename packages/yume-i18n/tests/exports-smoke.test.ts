@@ -8,10 +8,13 @@ const require = createRequire(import.meta.url);
 
 const EXPECTED_ROOT_EXPORTS: ReadonlyArray<readonly [string, string]> = [
   ['I18nError', 'function'],
+  ['NOOP_LOGGER', 'object'],
   ['parseLanguageCode', 'function'],
   ['normalizeLanguageCode', 'function'],
   ['matchLocaleCandidate', 'function'],
   ['mergeLocaleStrings', 'function'],
+  ['compareVersions', 'function'],
+  ['LanguagePackManager', 'function'],
   ['InMemoryI18nFileSystem', 'function'],
   ['MAX_LANGUAGE_CODE_LENGTH', 'number'],
   ['MAX_NORMALIZED_LOCALE_DISPLAY_LENGTH', 'number'],
@@ -41,6 +44,8 @@ describe('@yumeshelf/i18n exports smoke & browser purity', () => {
         false,
         `${label} root export must not expose NodeI18nFileSystem`
       );
+      const cmp = mod.compareVersions as (a: string, b: string) => number;
+      assert.equal(cmp('1.3', '1.3.0'), 0, `${label} compareVersions('1.3', '1.3.0') must equal 0`);
     }
 
     const esmParse = esmMod.parseLanguageCode as (raw: unknown) => string;
