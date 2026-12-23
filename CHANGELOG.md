@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.5.1] - 2026-12-23 — released
+
+### What Changed
+- Fixed downloaded language-pack updates being overridden by stale local files.
+- Language-pack manifest checks now follow the startup network timeout instead of blocking longer.
+- Hardened language-pack downloads against invalid language codes, non-HTTPS URLs, and bad checksums.
+- Language-pack installs now save atomically to avoid corrupted files on unexpected exit.
+
+### For the Nerds
+- [i18n] Extracted UI localization, locale code validation, fallback string merging, manifest validation, and language-pack lifecycle logic into `@yumeshelf/i18n` (`packages/yume-i18n/`), with a browser-safe root entrypoint and `./node` subpath (`NodeI18nFileSystem`).
+- [i18n] Added strict `parseLanguageCode` ingress validation, pre-decode payload byte ceilings, UTF-16 BOM / null-byte / fatal UTF-8 checks, 64-char hex `sha256`, credential-free `https:` URL checks, prototype-key stripping, and `isDev`-gated overlay precedence.
+- [i18n] Rewrote `src/main/language-packs/service.ts` as a thin host adapter with `LOCAL_FS_ERROR_CODES` guarding, `sanitizeUserPaths` error redaction, and `AbortSignal` handling; cut over `src/installer-shell/main.ts` and `src/renderer/i18n/locale-strings.ts` (bounded `WeakMap` memoization) to `@yumeshelf/i18n`.
+- [ipc/startup] Enforced fail-closed `assertAllowedSenderFrame` and `parseLanguageCode` validation on translation IPC handlers, added `NON_NETWORK_ERROR_PREFIXES` short-circuiting in `http-download.ts`, and standardized timeout options to `{ timeoutMs, signal }` (propagating `3500ms` during startup checks).
+
+---
+
 ## [3.5.0] - 2026-12-22 — released
 
 ### What Changed
