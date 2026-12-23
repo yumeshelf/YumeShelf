@@ -1,5 +1,12 @@
+import {
+  matchLocaleCandidate,
+  mergeLocaleStrings,
+  normalizeLanguageCode,
+  type LocaleStringsRecord,
+} from '@yumeshelf/i18n';
 import { useEffect, useState } from 'react';
 import enLocale from '../../locales/builtins/en.json';
+import { isPlainObject, isSafeRecordKey } from '../../shared/object-guards';
 import type { UiStorageAdapter } from '../state/ui-runtime-state';
 
 export const LANGUAGE_CHANGED_EVENT = 'yumeshelf:language-changed';
@@ -17,6 +24,7 @@ export interface LanguagePackMeta {
   readonly code: string;
   readonly nativeName?: string;
   readonly englishName?: string;
+  readonly aliases?: readonly string[];
   readonly source?: 'built-in' | 'installed' | string;
   readonly strings?: Record<string, unknown>;
 }
@@ -68,10 +76,14 @@ function ensureGlobalListenersAttached(): void {
   });
 }
 
+const MAX_RESOLVED_LANG_CACHE_PER_STATE = 16;
+let resolvedStringsCache = new WeakMap<LanguageStatePayload, Map<string, LocaleStrings>>();
+
 export function resetLocaleCacheForTests(): void {
   cachedLanguageState = null;
   inflightFetch = null;
   lastKnownLang = null;
+  resolvedStringsCache = new WeakMap();
 }
 
 export function formatLanguageLabel(meta?: LanguagePackMeta | null): string {
@@ -133,55 +145,97 @@ export function getStoredLanguage(storage?: Pick<UiStorageAdapter, 'getItem'> | 
   return 'en';
 }
 
+function findPackStrings(
+  state: LanguageStatePayload,
+  normalized: string
+): LocaleStringsRecord | undefined {
+  const candidates: Array<{
+    readonly code: string;
+    readonly aliases?: readonly string[];
+    readonly strings?: Record<string, unknown>;
+  }> = [...(state.builtIn ?? []), ...(state.installed ?? [])];
+
+  if (state.locales && typeof state.locales === 'object') {
+    const knownCodes = new Set(candidates.map((c) => normalizeLanguageCode(c.code)));
+    for (const key of Object.keys(state.locales)) {
+      if (!isSafeRecordKey(key)) continue;
+      const normKey = normalizeLanguageCode(key);
+      if (normKey && !knownCodes.has(normKey)) {
+        candidates.push({ code: key });
+        knownCodes.add(normKey);
+      }
+    }
+  }
+
+  const matched = matchLocaleCandidate(candidates, normalized);
+  if (!matched || !isSafeRecordKey(matched.code)) {
+    return undefined;
+  }
+
+  if (state.locales && typeof state.locales === 'object') {
+    if (Object.hasOwn(state.locales, matched.code)) {
+      const fromLocales = state.locales[matched.code];
+      if (isPlainObject(fromLocales)) {
+        return fromLocales;
+      }
+    }
+    const matchedNorm = normalizeLanguageCode(matched.code);
+    const fallbackKey = Object.keys(state.locales).find(
+      (k) => isSafeRecordKey(k) && normalizeLanguageCode(k) === matchedNorm
+    );
+    if (fallbackKey) {
+      const fromLocales = state.locales[fallbackKey];
+      if (isPlainObject(fromLocales)) {
+        return fromLocales;
+      }
+    }
+  }
+
+  return isPlainObject(matched.strings) ? matched.strings : undefined;
+}
+
 export function resolveStringsFromState(
   lang: string,
   state: LanguageStatePayload | null
 ): LocaleStrings {
-  const normalized = (lang || 'en').trim().toLowerCase();
-  const enFromState = state?.locales?.en as Partial<LocaleStrings> | undefined;
-  const base: LocaleStrings = enFromState
-    ? ({ ...DEFAULT_EN_STRINGS, ...enFromState } as LocaleStrings)
-    : DEFAULT_EN_STRINGS;
-
-  if (!state || normalized === 'en') {
-    return base;
+  const normalized = normalizeLanguageCode(lang) || 'en';
+  if (!state) {
+    return DEFAULT_EN_STRINGS;
   }
 
-  let packStrings = state.locales?.[normalized] as Partial<LocaleStrings> | undefined;
-  if (!packStrings && state.locales) {
-    const matchedKey = Object.keys(state.locales).find(
-      (k) => k.trim().toLowerCase() === normalized
-    );
-    if (matchedKey) {
-      packStrings = state.locales[matchedKey] as Partial<LocaleStrings>;
-    }
-  }
-  if (!packStrings) {
-    const allPacks = [...(state.installed ?? []), ...(state.builtIn ?? [])];
-    const matchedPack = allPacks.find(
-      (p) => typeof p.code === 'string' && p.code.trim().toLowerCase() === normalized
-    );
-    if (matchedPack?.strings) {
-      packStrings = matchedPack.strings as Partial<LocaleStrings>;
-    }
+  let langCache = resolvedStringsCache.get(state);
+  const cached = langCache?.get(normalized);
+  if (cached) {
+    return cached;
   }
 
-  if (!packStrings) {
-    return base;
+  const enFromState =
+    state.locales && Object.hasOwn(state.locales, 'en') && isPlainObject(state.locales.en)
+      ? (state.locales.en as LocaleStringsRecord)
+      : undefined;
+  let resolved: LocaleStrings;
+  if (normalized === 'en') {
+    resolved = enFromState
+      ? (mergeLocaleStrings(DEFAULT_EN_STRINGS, enFromState) as LocaleStrings)
+      : DEFAULT_EN_STRINGS;
+  } else {
+    const packStrings = findPackStrings(state, normalized);
+    resolved = packStrings
+      ? (mergeLocaleStrings(DEFAULT_EN_STRINGS, enFromState, packStrings) as LocaleStrings)
+      : enFromState
+        ? (mergeLocaleStrings(DEFAULT_EN_STRINGS, enFromState) as LocaleStrings)
+        : DEFAULT_EN_STRINGS;
   }
 
-  return {
-    ...base,
-    ...packStrings,
-    placeholders:
-      Array.isArray(packStrings.placeholders) && packStrings.placeholders.length > 0
-        ? packStrings.placeholders
-        : base.placeholders,
-    no_results:
-      typeof packStrings.no_results === 'string' && packStrings.no_results
-        ? packStrings.no_results
-        : base.no_results,
-  };
+  if (!langCache) {
+    langCache = new Map();
+    resolvedStringsCache.set(state, langCache);
+  }
+  if (langCache.size >= MAX_RESOLVED_LANG_CACHE_PER_STATE) {
+    langCache.clear();
+  }
+  langCache.set(normalized, resolved);
+  return resolved;
 }
 
 export function fetchLanguageState(
