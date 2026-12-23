@@ -895,3 +895,83 @@ test('Test 17: pickExpectedSha512 extracts sha512 for .exe, .dmg, and .zip artif
     assert.equal(pickExpectedSha512(fallbackInfo), 'root-hash-999');
 });
 
+// Test 18: triggerBackgroundChecks forwards { timeoutMs: 3500 } to fetchLanguageManifest and applyLanguagePackUpdates
+test('Test 18: triggerBackgroundChecks forwards timeoutMs (not downloadTimeoutMs) to language pack checks', async () => {
+    const fetchCalls = [];
+    const applyCalls = [];
+    const candidates = [{ code: 'ja' }];
+
+    const services = createStartupServices({
+        app: { getVersion: () => '2.0.5' },
+        checkForAppUpdate: async () => {},
+        consumePostUpdateMarker: async () => null,
+        prepareDeferredInstallOnLaunch: async () => ({ pending: false }),
+        preparePlaytimeSessions: async () => {},
+        overlayPlaytimeSessions: (games) => games,
+        logAppUpdateDebug: async () => {},
+        applyLanguagePackUpdates: async (passedCandidates, options) => {
+            applyCalls.push({ passedCandidates, options });
+            return { installed: [], failed: [], state: null };
+        },
+        buildLanguageState: async () => ({ appVersion: '2.0.5', installed: [] }),
+        fetchLanguageManifest: async (options) => {
+            fetchCalls.push(options);
+            return { ok: true, offline: false, manifest: { packs: [] } };
+        },
+        getLanguagePackUpdateCandidates: () => candidates,
+        getCategoryTree: async () => [],
+        loadGamesForConfig: async () => [],
+        resolveLibraryConfig: async () => ({ libraryPath: 'D:\\Games' }),
+        startupNetworkTimeoutMs: 3500
+    });
+
+    await services.triggerBackgroundChecks({
+        appUpdatesMode: 'off',
+        languagePackUpdatesMode: 'automatic'
+    });
+
+    assert.equal(fetchCalls.length, 1);
+    assert.deepEqual(fetchCalls[0], { timeoutMs: 3500 });
+    assert.equal(applyCalls.length, 1);
+    assert.equal(applyCalls[0].passedCandidates, candidates);
+    assert.deepEqual(applyCalls[0].options, { timeoutMs: 3500 });
+    assert.equal('downloadTimeoutMs' in applyCalls[0].options, false);
+});
+
+// Test 19: triggerBackgroundChecks sanitizes user paths in language-pack error logs
+test('Test 19: triggerBackgroundChecks sanitizes user paths in language-pack background error log', async () => {
+    const errorLogs = [];
+    const services = createStartupServices({
+        app: { getVersion: () => '2.0.5' },
+        checkForAppUpdate: async () => {},
+        consumePostUpdateMarker: async () => null,
+        prepareDeferredInstallOnLaunch: async () => ({ pending: false }),
+        preparePlaytimeSessions: async () => {},
+        overlayPlaytimeSessions: (games) => games,
+        logAppUpdateDebug: async (msg) => {
+            errorLogs.push(msg);
+        },
+        applyLanguagePackUpdates: async () => ({}),
+        buildLanguageState: async () => {
+            throw new Error("EACCES: open '/home/alice/.config/YumeShelf/ja.json'");
+        },
+        fetchLanguageManifest: async () => ({ ok: true, offline: false, manifest: { packs: [] } }),
+        getLanguagePackUpdateCandidates: () => [],
+        getCategoryTree: async () => [],
+        loadGamesForConfig: async () => [],
+        resolveLibraryConfig: async () => ({ libraryPath: 'D:\\Games' }),
+        startupNetworkTimeoutMs: 3500
+    });
+
+    await services.triggerBackgroundChecks({
+        appUpdatesMode: 'off',
+        languagePackUpdatesMode: 'automatic'
+    });
+
+    const langErrorLog = errorLogs.find((msg) => msg.includes('triggerBackgroundChecks language-pack error='));
+    assert.ok(langErrorLog, 'Expected language-pack error log entry');
+    assert.ok(langErrorLog.includes('<USER_DIR>'), `Expected <USER_DIR> in log: ${langErrorLog}`);
+    assert.equal(langErrorLog.includes('/home/alice'), false);
+    assert.equal(langErrorLog.includes('alice'), false);
+});
+
