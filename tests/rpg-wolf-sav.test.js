@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { SaveCodecError, YumeEngine } = require('@yumeshelf/engine');
-const { SaveDataEngine } = require('../dist/main/save-editor/engine.js');
+const { SaveWorkspaceEngine, createNodeWritableFileSystem } = require('@yumeshelf/engine');
 const strategy = {
     match: (fileName, rawData, jsonData, options) =>
         YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'wolf-sav',
@@ -222,10 +222,12 @@ test('Wolf RPG Save Format - Metadata cache extracts custom names and invalidate
     fs.writeFileSync(path.join(saveDir, 'SaveData02.sav'), validWolfSave);
     fs.writeFileSync(path.join(saveDir, 'SaveData03.sav'), validWolfSave);
 
-    const engine = new SaveDataEngine({
+    const engine = new SaveWorkspaceEngine({
         async getGamePaths() {
             return { exeDir: tempDir, saveDir, dataDir: basicDataDir, langDataDir: null };
         },
+        customMappingDir: path.join(tempDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     });
 
     // 1. Cold extraction

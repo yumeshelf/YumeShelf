@@ -2,10 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type * as fs from 'node:fs';
 import * as path from 'node:path';
 
-vi.mock('electron', () => ({
-  app: undefined,
-}));
-
 import { createSaveEditorService } from './index';
 import { FileTranslationCache } from './translation-cache';
 

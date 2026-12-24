@@ -14,6 +14,7 @@
 
 const fs = require('node:fs');
 const fsPromises = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { execSync } = require('node:child_process');
 
@@ -42,8 +43,7 @@ if (SHOULD_REBUILD || !fs.existsSync(distMainPath)) {
 
 // Require real production modules from dist/
 const { collectGameCandidates, dedupeCandidates } = require(path.join(distMainPath, 'library-state', 'scanner.js'));
-const { resolveGameSaveFolder } = require('@yumeshelf/engine');
-const { SaveDataEngine } = require(path.join(distMainPath, 'save-editor', 'engine.js'));
+const { resolveGameSaveFolder, SaveWorkspaceEngine, createNodeWritableFileSystem } = require('@yumeshelf/engine');
 
 async function simulate() {
     const startTime = Date.now();
@@ -79,7 +79,7 @@ async function simulate() {
     let currentExeDir = null;
     let currentEngine = null;
 
-    const saveDataEngine = new SaveDataEngine({
+    const saveDataEngine = new SaveWorkspaceEngine({
         getGamePaths: async () => {
             const parentOfSave = currentSaveDir ? path.dirname(currentSaveDir) : currentExeDir;
             const candidateDataDirs = [
@@ -104,7 +104,8 @@ async function simulate() {
                 engine: currentEngine || undefined
             };
         },
-        loadMetadata: async () => ({})
+        customMappingDir: path.join(os.tmpdir(), 'yumeshelf-sim-mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     });
 
     const results = [];

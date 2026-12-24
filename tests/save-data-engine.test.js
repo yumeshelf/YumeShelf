@@ -4,8 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 
-const distEngine = path.resolve(__dirname, '../dist/main/save-editor/engine');
-const { SaveDataEngine } = require(distEngine);
+const { SaveWorkspaceEngine, createNodeWritableFileSystem } = require('@yumeshelf/engine');
+const defaultCustomMappingDir = () => path.join(os.tmpdir(), 'yumeshelf-test-mappings');
 
 test('SaveDataEngine - Deep Seam Contract & Format Routing', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf_engine_test_'));
@@ -23,12 +23,11 @@ test('SaveDataEngine - Deep Seam Contract & Format Routing', async () => {
                 langDataDir: null
             };
         },
-        async loadMetadata() {
-            return { variables: ['Var0', 'Gold'], switches: [] };
-        }
+        customMappingDir: path.join(tmpDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     };
 
-    const engine = new SaveDataEngine(mockConfig);
+    const engine = new SaveWorkspaceEngine(mockConfig);
 
     // 1. Create a sample pure JSON save file
     const sampleSaveName = 'test_save.json';
@@ -75,19 +74,16 @@ test('SaveDataEngine - customFormats routing uses injected strategy', async () =
                 langDataDir: null
             };
         },
-        async loadMetadata() {
-            return { variables: [], switches: [] };
-        }
+        customMappingDir: path.join(tmpDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     };
 
     let decodeCalled = 0;
     let encodeCalled = 0;
 
     const customFormat = {
-        id: 'custom-bin',
-        label: 'Custom Binary',
         match(filename) {
-            return filename === 'test_custom.bin';
+            return filename === 'test_custom.json';
         },
         async decode(...args) {
             decodeCalled += 1;
@@ -103,9 +99,14 @@ test('SaveDataEngine - customFormats routing uses injected strategy', async () =
         }
     };
 
-    const engine = new SaveDataEngine(mockConfig, [customFormat]);
+    const engine = new SaveWorkspaceEngine({
+        ...mockConfig,
+        strategyOverrides: {
+            'pure-json': customFormat,
+        },
+    });
 
-    const customSaveName = 'test_custom.bin';
+    const customSaveName = 'test_custom.json';
     await fs.writeFile(path.join(saveDir, customSaveName), 'dummy-binary-data', 'utf8');
 
     const files = await engine.listSaveFiles('game:test');
@@ -132,10 +133,11 @@ test('SaveDataEngine - Negative tests for unsupported save formats', async () =>
         async getGamePaths(gameKey) {
             return { exeDir: tmpDir, saveDir, dataDir, langDataDir: null };
         },
-        async loadMetadata() { return { variables: [], switches: [] }; }
+        customMappingDir: path.join(tmpDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     };
 
-    const engine = new SaveDataEngine(mockConfig);
+    const engine = new SaveWorkspaceEngine(mockConfig);
 
     const unknownSaveName = 'unknown.unsupported_ext';
     await fs.writeFile(path.join(saveDir, unknownSaveName), 'some random data', 'utf8');
@@ -162,18 +164,20 @@ test('SaveDataEngine - Handles null paths and non-existent saveDir gracefully', 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf_engine_missing_dir_'));
     const saveDir = path.join(tmpDir, 'nonexistent_save_dir');
 
-    const nullPathsEngine = new SaveDataEngine({
+    const nullPathsEngine = new SaveWorkspaceEngine({
         async getGamePaths() { return null; },
-        async loadMetadata() { return { variables: [], switches: [] }; }
+        customMappingDir: defaultCustomMappingDir(),
+        fileSystem: createNodeWritableFileSystem(),
     });
     const nullPathFiles = await nullPathsEngine.listSaveFiles('game:test');
     assert.deepEqual(nullPathFiles, [], 'listSaveFiles must return empty array when getGamePaths returns null');
 
-    const missingDirEngine = new SaveDataEngine({
+    const missingDirEngine = new SaveWorkspaceEngine({
         async getGamePaths() {
             return { exeDir: tmpDir, saveDir, dataDir: tmpDir, langDataDir: null };
         },
-        async loadMetadata() { return { variables: [], switches: [] }; }
+        customMappingDir: path.join(tmpDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     });
     const missingDirFiles = await missingDirEngine.listSaveFiles('game:test');
     assert.deepEqual(missingDirFiles, [], 'listSaveFiles must return empty array when saveDir does not exist');
@@ -192,10 +196,11 @@ test('SaveDataEngine - renameSave handles success, collision, overwrite, format 
         async getGamePaths(gameKey) {
             return { exeDir: tmpDir, saveDir, dataDir, langDataDir: null };
         },
-        async loadMetadata() { return { variables: [], switches: [] }; }
+        customMappingDir: path.join(tmpDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     };
 
-    const engine = new SaveDataEngine(mockConfig);
+    const engine = new SaveWorkspaceEngine(mockConfig);
 
     const originalFile = 'save01.json';
     const backupDir = path.join(saveDir, '.yumeshelf-backups');
@@ -264,10 +269,11 @@ test('SaveDataEngine - deleteSave deletes save and backup files safely', async (
         async getGamePaths(gameKey) {
             return { exeDir: tmpDir, saveDir, dataDir, langDataDir: null };
         },
-        async loadMetadata() { return { variables: [], switches: [] }; }
+        customMappingDir: path.join(tmpDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
     };
 
-    const engine = new SaveDataEngine(mockConfig);
+    const engine = new SaveWorkspaceEngine(mockConfig);
 
     const targetFile = 'to_delete.json';
     const backupDir = path.join(saveDir, '.yumeshelf-backups');
