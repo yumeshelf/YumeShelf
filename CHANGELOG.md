@@ -6,6 +6,26 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.5.2] - 2026-12-24 — released
+
+### What Changed
+- Auto-updates now delete old downloaded installers and leftover temp files from `app-update-cache`.
+- Fixed update progress bars being shifted left and added smooth progress and overlay animations.
+- Update available notifications now appear once instead of duplicating.
+- Linux builds now report manual updates instead of Windows NSIS self-update.
+- macOS updates now report manual install required with checksum and path checks instead of a no-op mount.
+- Hardened update downloads to require HTTPS, valid SHA-512 checksums, and safe filenames.
+
+### For the Nerds
+- [updates] Added `VerifiedArtifactDownloader`, extended `core/http-download.ts` with `requireHttps`, `emitUnknownTotalProgress`, pre-rename `verifyDigest`, and credential-free URL error/log helpers, and migrated `nsis-updater/download.ts` and `MacUpdaterStrategyAdapter` onto deterministic DI seams.
+- [updates] Decoupled pure INI serialization in `src/shared/installer-contract.ts` from atomic file I/O (`src/main/core/installer-contract-io.ts`), switched `src/main.ts` to prerelease-safe `compareAppReleaseVersions`, migrated updater state/markers to atomic `schemaVersion: 1` writes, eliminated `any` across updater modules, consolidated `release-utils.ts`, and sanitized URLs and user paths across updater logs and errors.
+- [updates] Wired `launchInstallerAndQuit()` to write `install-handoff.ini` (`deleteSetupFile: true`) before spawning NSIS and added startup `pruneUpdateCacheDir()` cleanup in `prepareDeferredInstallOnLaunch()` (skipping active referenced `installerPath`/`artifactPath`, symlinks, JSON state files, and logs).
+- [updates] Hardened `install-handoff.ts` for case-sensitive POSIX paths with `lstat`, installer path validation, rotating log writes, and `sanitizeUserPaths`; fixed `darwin` (`supportsInPlaceApply: false`, isolated `mac-staged-update.json`) and `linux` (`manual-installer-required`) runtime strategies; removed `cache-inputs.ts` dead code.
+- [ui] Fixed `.loading-progress-bar` `-34%` left offset and added `280ms ease-out` width transition in `UpdateNotificationCard` and `UpdatesReviewModal`, smoothed `UpdateInstallOverlay` indeterminate keyframes in `boot.css`, and added `prefers-reduced-motion` handling.
+- [scripts] Removed stale `package-lock.json` snapshot reference from `scripts/build-test-version.js`.
+
+---
+
 ## [3.5.1] - 2026-12-23 — released
 
 ### What Changed
