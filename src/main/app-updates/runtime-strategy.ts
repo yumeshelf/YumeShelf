@@ -28,9 +28,13 @@ export function readPortableEnvironment(): PortableEnvironment {
     };
 }
 
-export function resolveRuntimeUpdateStrategy(app: any, isFakeVersionRun: () => boolean): RuntimeUpdateStrategy {
+export function resolveRuntimeUpdateStrategy(
+    app: { isPackaged: boolean },
+    isFakeVersionRun: () => boolean,
+    targetPlatform: NodeJS.Platform = process.platform
+): RuntimeUpdateStrategy {
     if (app.isPackaged) {
-        if (process.platform === 'darwin') {
+        if (targetPlatform === 'darwin') {
             return {
                 artifactKind: 'mac-dmg',
                 channel: 'mac',
