@@ -4,6 +4,7 @@ import { ensureDir } from './core/shared-io';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
     compareAppReleaseVersions,
+    sanitizeHttpsReleaseUrl,
     type AppUpdateSummary,
     type AppUpdateSummaryInput,
     type DeferredInstallPrepareResult,
@@ -163,7 +164,7 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
     };
 
     async function openAppUpdateDownloadPage(): Promise<{ ok: boolean; releaseUrl: string }> {
-        const releaseUrl = context.latestKnownUpdate?.releaseUrl || APP_UPDATE_RELEASE_PAGE_URL;
+        const releaseUrl = sanitizeHttpsReleaseUrl(context.latestKnownUpdate?.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL);
         await openExternalUrl(releaseUrl);
         return { ok: true, releaseUrl };
     }

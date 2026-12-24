@@ -199,7 +199,7 @@ export function normalizeRelease(raw: unknown, fallbackReleasePageUrl: string): 
     return {
         assets,
         body: normalizeReleaseNotesForReview(String(r.body || r.releaseNotes || '')),
-        htmlUrl: String(r.html_url || r.url || fallbackReleasePageUrl).trim(),
+        htmlUrl: sanitizeHttpsReleaseUrl(r.html_url || r.url, fallbackReleasePageUrl),
         name: String(r.name || '').trim(),
         publishedAt: r.published_at ? String(r.published_at) : null,
         tagName,
@@ -273,7 +273,7 @@ export function formatDefaultAppUpdateSummary(
         downloadReady: !!update?.downloadReady,
         releaseName: String(update?.releaseName || ''),
         releaseNotes: String(update?.releaseNotes || ''),
-        releaseUrl: String(update?.releaseUrl || defaultReleaseUrl || ''),
+        releaseUrl: sanitizeHttpsReleaseUrl(update?.releaseUrl, defaultReleaseUrl || undefined),
         selfApplicable: !!update?.selfApplicable,
         version: String(update?.version || '')
     };

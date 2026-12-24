@@ -1,6 +1,11 @@
 import { resolveRuntimeUpdateStrategy, type RuntimeUpdateStrategy } from './runtime-strategy';
 import { isFakeVersionRun, type NsisUpdaterService } from '../nsis-updater';
-import { APP_UPDATE_RELEASE_PAGE_URL, type AppUpdateSummary, type AppUpdateSummaryInput } from './release-utils';
+import {
+    APP_UPDATE_RELEASE_PAGE_URL,
+    sanitizeHttpsReleaseUrl,
+    type AppUpdateSummary,
+    type AppUpdateSummaryInput
+} from './release-utils';
 import { isNetworkLikeError } from '../core/http-download';
 import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
 import type { AppUpdateCheckResult, AppUpdaterStrategy } from './updater-strategy';
@@ -63,7 +68,7 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
                 fallbackReason: update.fallbackReason || null,
                 releaseName: update.releaseName || '',
                 releaseNotes: update.releaseNotes || '',
-                releaseUrl: update.releaseUrl || APP_UPDATE_RELEASE_PAGE_URL,
+                releaseUrl: sanitizeHttpsReleaseUrl(update.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL),
                 selfApplicable: !!update.selfApplicable,
                 source: update.provider === 'github' ? 'github' : runtimeStrategy.channel,
                 version: update.version || null

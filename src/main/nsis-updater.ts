@@ -3,11 +3,12 @@ import * as https from 'node:https';
 import { NsisUpdater } from 'electron-updater';
 import type { downloadFile, DownloadFileFs } from './core/http-download';
 import type { PlatformInput } from '../shared/path-subsumption';
-import type {
-    AppUpdateSummary,
-    AppUpdateSummaryInput,
-    DeferredInstallPrepareResult,
-    DeferredInstallRunResult
+import {
+    sanitizeHttpsReleaseUrl,
+    type AppUpdateSummary,
+    type AppUpdateSummaryInput,
+    type DeferredInstallPrepareResult,
+    type DeferredInstallRunResult
 } from './app-updates/release-utils';
 import type { AppUpdateStatusPayload } from '../shared/types/ipc';
 import type { CheckUpdateResult } from './nsis-updater/check';
@@ -141,7 +142,7 @@ export function createNsisUpdaterService({
             downloadReady: toBoolean(s.downloadReady),
             releaseName: normalizeText(s.releaseName, ''),
             releaseNotes: normalizeText(s.releaseNotes, ''),
-            releaseUrl: normalizeText(s.releaseUrl, releasePageUrl),
+            releaseUrl: sanitizeHttpsReleaseUrl(s.releaseUrl, releasePageUrl),
             selfApplicable: toBoolean(s.selfApplicable),
             version: normalizeText(s.version, '')
         };

@@ -5,6 +5,7 @@ import {
     formatStackedReleaseNotes,
     getReleaseDisplayName,
     normalizeReleaseNotesForReview,
+    sanitizeHttpsReleaseUrl,
     shouldIncludePrereleaseReleases,
     type AppUpdateSummary,
     type AppUpdateSummaryInput
@@ -76,7 +77,7 @@ export function summarizeAppUpdate(context: AppUpdateStrategyHolder, update: App
         downloadReady: !!update?.downloadReady,
         releaseName: update?.releaseName ? String(update.releaseName) : '',
         releaseNotes: normalizeReleaseNotesForReview(update?.releaseNotes || ''),
-        releaseUrl: update?.releaseUrl ? String(update.releaseUrl) : APP_UPDATE_RELEASE_PAGE_URL,
+        releaseUrl: sanitizeHttpsReleaseUrl(update?.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL),
         selfApplicable: !!update?.selfApplicable,
         version: update?.version ? String(update.version) : ''
     });
@@ -97,7 +98,7 @@ export async function enrichUpdateInfo(
         fallbackReason: update?.fallbackReason ? String(update.fallbackReason) : null,
         releaseName: update?.releaseName ? String(update.releaseName) : '',
         releaseNotes: normalizeReleaseNotesForReview(update?.releaseNotes || ''),
-        releaseUrl: update?.releaseUrl ? String(update.releaseUrl) : APP_UPDATE_RELEASE_PAGE_URL,
+        releaseUrl: sanitizeHttpsReleaseUrl(update?.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL),
         selfApplicable: !!update?.selfApplicable,
         source: update?.source ? String(update.source) : runtimeStrategy.channel,
         version: update?.version ? String(update.version) : null
@@ -117,7 +118,7 @@ export async function enrichUpdateInfo(
             if (newerReleases.length > 0) {
                 enriched.releaseName = getReleaseDisplayName(newerReleases[0]);
                 enriched.releaseNotes = formatStackedReleaseNotes(newerReleases);
-                enriched.releaseUrl = newerReleases[0].htmlUrl || enriched.releaseUrl;
+                enriched.releaseUrl = sanitizeHttpsReleaseUrl(newerReleases[0].htmlUrl, enriched.releaseUrl);
             }
         } catch (error: unknown) {
             const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;

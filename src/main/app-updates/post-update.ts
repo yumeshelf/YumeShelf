@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
+    sanitizeHttpsReleaseUrl,
     shouldIncludePrereleaseReleases,
     getReleaseDisplayName,
     formatStackedReleaseNotes,
@@ -86,7 +87,7 @@ export function setupPostUpdateMarker({
             installedAt: record.installedAt ? String(record.installedAt) : null,
             releaseName: record.releaseName ? String(record.releaseName) : '',
             releaseNotes: normalizeReleaseNotesForReview(String(record.releaseNotes || '')),
-            releaseUrl: record.releaseUrl ? String(record.releaseUrl) : APP_UPDATE_RELEASE_PAGE_URL,
+            releaseUrl: sanitizeHttpsReleaseUrl(record.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL),
             selfApplicable: true,
             version: rawVersion ? String(rawVersion) : ''
         };
@@ -110,13 +111,13 @@ export function setupPostUpdateMarker({
             if (newReleases.length > 0) {
                 notice.releaseName = getReleaseDisplayName(newReleases[0]);
                 notice.releaseNotes = formatStackedReleaseNotes(newReleases);
-                notice.releaseUrl = newReleases[0].htmlUrl || notice.releaseUrl;
+                notice.releaseUrl = sanitizeHttpsReleaseUrl(newReleases[0].htmlUrl, notice.releaseUrl);
             } else {
                 const latestRelease = await resolver.resolveLatestRelease({ includePrerelease });
                 if (latestRelease?.version === notice.version) {
                     notice.releaseName = getReleaseDisplayName(latestRelease);
                     notice.releaseNotes = formatStackedReleaseNotes([latestRelease]);
-                    notice.releaseUrl = latestRelease.htmlUrl || notice.releaseUrl;
+                    notice.releaseUrl = sanitizeHttpsReleaseUrl(latestRelease.htmlUrl, notice.releaseUrl);
                 }
             }
         } catch (error: unknown) {
