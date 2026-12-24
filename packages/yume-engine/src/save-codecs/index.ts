@@ -23,7 +23,6 @@ import { sliceUtf8Safe } from './utf8-utils.js';
 import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
 import { UnrealGvasSaveCodec, GVAS_WIRE_META } from './unreal-gvas.js';
 import {
-  isDangerousKey,
   sanitizeDeep,
   createSafeDict,
   safeJsonParse,
@@ -31,6 +30,7 @@ import {
   normalizeScalarValue,
   inferScalarTargetType,
 } from './sanitize.js';
+import { parseSaveUpdateKey } from './update-key.js';
 import type {
   CanonicalSaveStrategy,
   JsonSchemaDeltaEntry,
@@ -57,6 +57,22 @@ import { applyUnityUtageDelta } from './schema/unity-utage.js';
 
 export * from './errors.js';
 export * from './sanitize.js';
+export {
+  parseSaveUpdateKey,
+  isValidSaveUpdateKey,
+  type ParsedSaveUpdateKey,
+} from './update-key.js';
+export {
+  loadRpgMakerMvMzMetadata,
+  type RpgMakerMvMzMetadataPaths,
+  type RpgMakerMvMzMetadataOptions,
+} from './rpg-maker-mvmz-metadata.js';
+export {
+  loadWolfRpgMetadataWithSource,
+  type WolfRpgMetadataPaths,
+  type WolfRpgMetadataOptions,
+  type WolfRpgMetadataWithSource,
+} from './wolf-rpg-metadata.js';
 export * from './lz-string.js';
 export * from './pure-json.js';
 export * from './keyed-json.js';
@@ -985,29 +1001,20 @@ export async function applySaveUpdates(
   const jsonDeltaEntries: JsonSchemaDeltaEntry[] = [];
 
   for (const [qualifiedKey, rawVal] of Object.entries(updates)) {
-    const colonIdx = qualifiedKey.indexOf(':');
-    if (colonIdx === -1) {
-      safeLog(options?.logger, 'warn', '[applySaveUpdates] Skipping malformed qualified key without delimiter', {
-        qualifiedKey,
-      });
+    const parsedKey = parseSaveUpdateKey(qualifiedKey);
+    if (!parsedKey) {
+      safeLog(
+        options?.logger,
+        'warn',
+        qualifiedKey.indexOf(':') === -1
+          ? '[applySaveUpdates] Skipping malformed qualified key without delimiter'
+          : '[applySaveUpdates] Invalid or dangerous qualified update key rejected',
+        { qualifiedKey }
+      );
       continue;
     }
 
-    const tabId = qualifiedKey.slice(0, colonIdx);
-    const key = qualifiedKey.slice(colonIdx + 1);
-
-    if (
-      !tabId ||
-      !key ||
-      isDangerousKey(tabId) ||
-      isDangerousKey(key) ||
-      key.split(/[.:/\\[\]]/).some((seg) => isDangerousKey(seg))
-    ) {
-      safeLog(options?.logger, 'warn', '[applySaveUpdates] Prototype pollution attempt or dangerous key rejected', {
-        qualifiedKey,
-      });
-      continue;
-    }
+    const { tabId, fieldKey: key } = parsedKey;
 
     switch (effectiveStrategy) {
       case 'wolf-sav': {

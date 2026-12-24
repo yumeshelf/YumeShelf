@@ -33,10 +33,13 @@ import type {
   SaveEngineFamily,
   SaveFieldDto,
   SaveFieldScalar,
+  SaveFormatOverride,
   SaveMetadataDto,
   SaveSchemaOptions,
   SaveTabDto,
   SaveUpdatesPayload,
+  SaveWorkspaceGamePaths,
+  SaveWorkspaceLoadOptions,
   SetSaveTabLabelFn,
   ShorthandSaveStrategy,
   SupportedSaveStrategy,
@@ -94,6 +97,16 @@ import {
   type RpgMakerRgssMetadataPaths,
   type RpgMakerRgssMetadataOptions,
   type RpgMakerRgssMetadataWithSource,
+  loadRpgMakerMvMzMetadata,
+  type RpgMakerMvMzMetadataPaths,
+  type RpgMakerMvMzMetadataOptions,
+  loadWolfRpgMetadataWithSource,
+  type WolfRpgMetadataPaths,
+  type WolfRpgMetadataOptions,
+  type WolfRpgMetadataWithSource,
+  parseSaveUpdateKey,
+  isValidSaveUpdateKey,
+  type ParsedSaveUpdateKey,
   STRATEGY_CANONICAL_MAP,
   safeLog,
   resolveMetadataLabel,
@@ -144,7 +157,10 @@ export type {
   SaveSchemaOptions,
   SaveCodecOptions,
   SaveEngineFamily,
+  SaveFormatOverride,
   SaveUpdatesPayload,
+  SaveWorkspaceGamePaths,
+  SaveWorkspaceLoadOptions,
   EngineLogger,
   AddSaveFieldFn,
   SetSaveTabLabelFn,
@@ -183,6 +199,10 @@ export {
   profileToEngineType,
   mapStrategyToEngineType,
   resolveGameSaveFolder,
+  parseSaveUpdateKey,
+  isValidSaveUpdateKey,
+  loadRpgMakerMvMzMetadata,
+  loadWolfRpgMetadataWithSource,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';
@@ -500,6 +520,22 @@ export class YumeEngine {
     options?: RpgMakerRgssMetadataOptions
   ): Promise<RpgMakerRgssMetadataWithSource> {
     return loadRpgMakerRgssMetadataWithSource(paths, fs, options);
+  }
+
+  static async loadRpgMakerMvMzMetadata(
+    paths: RpgMakerMvMzMetadataPaths,
+    fs?: IFileSystem,
+    options?: RpgMakerMvMzMetadataOptions
+  ): Promise<SaveMetadataDto> {
+    return loadRpgMakerMvMzMetadata(paths, fs, options);
+  }
+
+  static async loadWolfRpgMetadataWithSource(
+    paths: WolfRpgMetadataPaths,
+    fs?: IFileSystem,
+    options?: WolfRpgMetadataOptions
+  ): Promise<WolfRpgMetadataWithSource> {
+    return loadWolfRpgMetadataWithSource(paths, fs, options);
   }
 
   static readonly ENGINE_RULES_VERSION = ENGINE_RULES_VERSION;

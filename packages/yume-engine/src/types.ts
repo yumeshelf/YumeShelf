@@ -233,14 +233,18 @@ export type AddSaveFieldFn = (
 
 /**
  * Registers a human-readable display label for a tab ID.
- * Tab IDs emitted for host Electron Save Editor IPC MUST conform to `/^[a-zA-Z0-9_-]+$/`
- * (matching engine `VALID_TAB_ID_REGEX` and IPC `QUALIFIED_KEY_REGEX`).
+ * Schema-extraction `VALID_TAB_ID_REGEX = /^[a-zA-Z0-9_-]+$/` in
+ * `packages/yume-engine/src/save-codecs/schema/generic-json.ts` and `unity-es3.ts`
+ * remains intentionally stricter separately from `parseSaveUpdateKey`.
  */
 export type SetSaveTabLabelFn = (tabId: string, label: string) => void;
 
 export interface JsonDialectExtractContext {
   readonly addField: AddSaveFieldFn;
-  /** Tab IDs emitted for host Electron Save Editor IPC MUST conform to `/^[a-zA-Z0-9_-]+$/`. */
+  /**
+   * Schema-extraction `VALID_TAB_ID_REGEX = /^[a-zA-Z0-9_-]+$/` remains
+   * intentionally stricter separately from `parseSaveUpdateKey`.
+   */
   readonly setTabLabel: SetSaveTabLabelFn;
   /** When returning true, dialects MUST throw SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED') rather than returning partial fields. */
   readonly shouldCancel?: () => boolean;
@@ -351,6 +355,48 @@ export interface SaveCodecOptions {
     dataDir?: string;
     langDataDir?: string;
   };
+}
+
+export interface SaveWorkspaceGamePaths {
+  readonly exeDir: string;
+  readonly saveDir: string;
+  readonly dataDir: string;
+  readonly langDataDir: string | null;
+  readonly engine?: string;
+  readonly exePath?: string;
+}
+
+export type SaveWorkspaceLoadOptions = SaveCodecOptions & {
+  readonly manualPassword?: string;
+  readonly maxDecompressedBytes?: number;
+  readonly resolveEs3Candidates?: (signal?: AbortSignal) => Promise<string[]>;
+  readonly onEs3CandidateMatched?: (password: string) => void;
+  readonly shouldCancel?: () => boolean;
+};
+
+export interface SaveFormatOverride {
+  readonly match?: (
+    fileName: string,
+    rawData?: Buffer,
+    jsonData?: unknown,
+    options?: SaveCodecOptions
+  ) => boolean;
+  decode(
+    rawData: Buffer,
+    paths: SaveWorkspaceGamePaths,
+    fileName: string
+  ): Promise<unknown>;
+  encode(
+    jsonData: unknown,
+    paths: SaveWorkspaceGamePaths,
+    fileName: string
+  ): Promise<Buffer>;
+  metadata?(
+    jsonData: unknown,
+    paths: SaveWorkspaceGamePaths,
+    fileName: string,
+    options?: SaveWorkspaceLoadOptions
+  ): Promise<SaveMetadataDto>;
 }
 
 export type CanonicalSaveStrategy =
