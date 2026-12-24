@@ -325,7 +325,7 @@ describe('Headless Save Resolvers (YumeEngine.resolveSaveDirectory)', () => {
 
   it('resolves RenPy save folder inside Wine prefix', async () => {
     const fs = new MockFileSystemProvider({
-      winePrefixRoots: ['/home/gamer/.wine/drive_c'],
+      winePrefixRoots: ['/home/gamer/.wine'],
       wineAppDataPaths: ['/home/gamer/.wine/drive_c/users/gamer/AppData/Roaming'],
     });
     fs.writeFile('/home/gamer/.wine/drive_c/users/gamer/AppData/Roaming/RenPy/FateStayNight-55555/quick-1.save', 'wine save');
