@@ -42,7 +42,7 @@ if (SHOULD_REBUILD || !fs.existsSync(distMainPath)) {
 
 // Require real production modules from dist/
 const { collectGameCandidates, dedupeCandidates } = require(path.join(distMainPath, 'library-state', 'scanner.js'));
-const { resolveSaveFolder } = require(path.join(distMainPath, 'save-folder-resolver', 'index.js'));
+const { resolveGameSaveFolder } = require('@yumeshelf/engine');
 const { SaveDataEngine } = require(path.join(distMainPath, 'save-editor', 'engine.js'));
 
 async function simulate() {
@@ -241,7 +241,7 @@ async function simulate() {
         const gameName = path.basename(gameFolder);
 
         // Step 2: Resolve Save Directory
-        const resolution = await resolveSaveFolder(exePath, null);
+        const resolution = await resolveGameSaveFolder(exePath, { saveFolderOverride: null });
         const resolvedPath = resolution.path;
         const engine = resolution.engine || 'unknown';
         const confidence = resolution.confidence || 'none';
