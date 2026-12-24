@@ -5,8 +5,8 @@ export interface PortableEnvironment {
     portableDir: string;
 }
 
-export type UpdateChannel = 'nsis' | 'mac' | 'development' | 'portable-legacy';
-export type UpdateArtifactKind = 'nsis-installer' | 'mac-dmg' | 'mac-zip' | 'portable-exe';
+export type UpdateChannel = 'nsis' | 'mac' | 'manual' | 'development' | 'portable-legacy';
+export type UpdateArtifactKind = 'nsis-installer' | 'mac-dmg' | 'mac-zip' | 'linux-package' | 'portable-exe';
 
 export interface RuntimeUpdateStrategy {
     artifactKind: UpdateArtifactKind;
@@ -39,8 +39,17 @@ export function resolveRuntimeUpdateStrategy(
                 artifactKind: 'mac-dmg',
                 channel: 'mac',
                 manualFallbackReason: null,
-                supportsInPlaceApply: true,
+                supportsInPlaceApply: false,
                 supportsUpdater: true
+            };
+        }
+        if (targetPlatform === 'linux') {
+            return {
+                artifactKind: 'linux-package',
+                channel: 'manual',
+                manualFallbackReason: 'manual-installer-required',
+                supportsInPlaceApply: false,
+                supportsUpdater: false
             };
         }
         return {
