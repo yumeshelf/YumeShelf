@@ -7,25 +7,56 @@ import {
     normalizePathForPlatform,
     type PlatformInput
 } from '../../shared/path-subsumption';
+import type { NsisUpdater } from 'electron-updater';
+import type { AppUpdateSummary } from '../app-updates/release-utils';
+import type { UpdaterRuntimeInfo } from './runtime';
+import type { NsisUpdateInfoLike } from './update-info';
 import { quarantineCorruptFile, writeAtomicJson } from '../core/shared-io';
 
+export interface FeedOverride {
+    channel: string;
+    provider: string;
+    release?: {
+        version?: string;
+        tagName?: string;
+        htmlUrl?: string;
+        name?: string;
+        body?: string;
+        publishedAt?: string | null;
+    };
+    url: string;
+}
+
+export interface NsisUpdaterWithRuntime extends NsisUpdater {
+    __yumeshelfRuntime?: UpdaterRuntimeInfo;
+}
+
+export interface DownloadUpdateActionResult {
+    ok: boolean;
+    reason?: string;
+    error?: string;
+    alreadyReady?: boolean;
+    installerPath?: string;
+    update?: AppUpdateSummary;
+}
+
 export interface UpdaterState {
-    updater: any;
-    latestUpdateInfo: any;
-    latestDownloadedEvent: any;
-    activeDownloadPromise: any;
-    updaterFeedKey: any;
+    updater: NsisUpdaterWithRuntime | null;
+    latestUpdateInfo: NsisUpdateInfoLike | null;
+    latestDownloadedEvent: unknown;
+    activeDownloadPromise: Promise<DownloadUpdateActionResult> | null;
+    updaterFeedKey: string | null;
 }
 
 export interface UpdaterStateFiles {
     clearDeferredInstallState: () => Promise<void>;
     clearDownloadedState: () => Promise<void>;
-    getValidatedDeferredInstallState: () => Promise<any>;
-    getValidatedDownloadedStateForVersion: (version: string) => Promise<any>;
-    readDeferredInstallState: () => Promise<any>;
-    readDownloadedState: () => Promise<any>;
-    writeDeferredInstallState: (state: any) => Promise<void>;
-    writeDownloadedState: (state: any) => Promise<void>;
+    getValidatedDeferredInstallState: () => Promise<DownloadedState | null>;
+    getValidatedDownloadedStateForVersion: (version: string) => Promise<DownloadedState | null>;
+    readDeferredInstallState: () => Promise<DownloadedState | null>;
+    readDownloadedState: () => Promise<DownloadedState | null>;
+    writeDeferredInstallState: (state: DownloadedState) => Promise<void>;
+    writeDownloadedState: (state: DownloadedState) => Promise<void>;
 }
 
 export interface DownloadedState {
@@ -40,8 +71,8 @@ export interface DownloadedState {
 }
 
 export interface StateFilesConfig {
-    appendUpdateLog: (message: string) => any;
-    normalizeDownloadedState: (raw: any) => DownloadedState | null;
+    appendUpdateLog: (message: string) => Promise<void> | void;
+    normalizeDownloadedState: (raw: unknown) => DownloadedState | null;
     readFile?: (filePath: string, encoding: BufferEncoding) => Promise<string>;
     targetPlatform?: PlatformInput;
     updateCacheDir: string;

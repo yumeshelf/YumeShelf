@@ -4,15 +4,35 @@ import { pickExpectedSha512 } from '../app-updates/release-utils';
 import { normalizeText } from './runtime';
 import type { DownloadedState } from './state-files';
 
-export function pickReleaseName(updateInfo: any): string {
+export interface UpdateInfoFileEntry {
+    url?: string;
+    name?: string;
+    path?: string;
+    sha512?: string;
+}
+
+export interface UpdateInfoReleaseNoteEntry {
+    note?: string | null;
+}
+
+export interface NsisUpdateInfoLike {
+    version?: string | null;
+    releaseName?: string | null;
+    releaseDate?: string | null;
+    releaseNotes?: string | Array<string | UpdateInfoReleaseNoteEntry> | null;
+    files?: UpdateInfoFileEntry[];
+    sha512?: string | null;
+}
+
+export function pickReleaseName(updateInfo: NsisUpdateInfoLike | null | undefined): string {
     return normalizeText(updateInfo?.releaseName || updateInfo?.version || '', '');
 }
 
-export function pickReleaseNotes(updateInfo: any): string {
+export function pickReleaseNotes(updateInfo: NsisUpdateInfoLike | null | undefined): string {
     const raw = updateInfo?.releaseNotes;
     if (Array.isArray(raw)) {
         return raw
-            .map((entry) => normalizeText(entry?.note || entry))
+            .map((entry) => normalizeText(typeof entry === 'object' && entry !== null ? entry.note || entry : entry))
             .filter(Boolean)
             .join('\n\n---\n\n');
     }
@@ -29,7 +49,11 @@ export async function sha512FileBase64(filePath: string): Promise<string> {
     });
 }
 
-export function buildDownloadedState(updateInfo: any, installerPath: string, releaseUrl: string): DownloadedState {
+export function buildDownloadedState(
+    updateInfo: NsisUpdateInfoLike | null | undefined,
+    installerPath: string,
+    releaseUrl: string
+): DownloadedState {
     return {
         schemaVersion: 1 as const,
         downloadedAt: new Date().toISOString(),
@@ -42,19 +66,20 @@ export function buildDownloadedState(updateInfo: any, installerPath: string, rel
     };
 }
 
-export function normalizeDownloadedState(raw: any): DownloadedState | null {
+export function normalizeDownloadedState(raw: unknown): DownloadedState | null {
     if (!raw || typeof raw !== 'object') return null;
-    const schemaVersion = raw.schemaVersion === undefined ? 1 : raw.schemaVersion;
+    const record = raw as Record<string, unknown>;
+    const schemaVersion = record.schemaVersion === undefined ? 1 : record.schemaVersion;
     if (schemaVersion !== 1) return null;
-    if (!raw.version || !raw.installerPath) return null;
+    if (!record.version || !record.installerPath) return null;
     return {
         schemaVersion: 1 as const,
-        downloadedAt: normalizeText(raw.downloadedAt, null),
-        expectedSha512: normalizeText(raw.expectedSha512, null),
-        installerPath: String(raw.installerPath),
-        releaseName: normalizeText(raw.releaseName, ''),
-        releaseNotes: normalizeText(raw.releaseNotes, ''),
-        releaseUrl: normalizeText(raw.releaseUrl, ''),
-        version: String(raw.version)
+        downloadedAt: normalizeText(record.downloadedAt, null),
+        expectedSha512: normalizeText(record.expectedSha512, null),
+        installerPath: String(record.installerPath),
+        releaseName: normalizeText(record.releaseName, ''),
+        releaseNotes: normalizeText(record.releaseNotes, ''),
+        releaseUrl: normalizeText(record.releaseUrl, ''),
+        version: String(record.version)
     };
 }

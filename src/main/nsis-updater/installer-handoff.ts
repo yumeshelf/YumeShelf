@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
+import type { AppUpdateSummary } from '../app-updates/release-utils';
+import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
 import { writeAtomicJson, type AtomicWriteOptions } from '../core/shared-io';
 import { normalizeText } from './runtime';
-import { pickReleaseName, pickReleaseNotes } from './update-info';
+import { pickReleaseName, pickReleaseNotes, type NsisUpdateInfoLike } from './update-info';
 
 export interface PostUpdateMarkerMetadata {
     schemaVersion: 1;
@@ -13,12 +15,25 @@ export interface PostUpdateMarkerMetadata {
     toVersion: string;
 }
 
+export interface ReleaseMetadataOverride {
+    releaseName?: string;
+    releaseNotes?: string;
+    releaseUrl?: string;
+    version?: string;
+    fromVersion?: string;
+}
+
+export interface LaunchInstallerResult {
+    launched: boolean;
+    pid: number | null;
+}
+
 export interface InstallerHandoffConfig {
-    app: any;
-    appendUpdateLog: (message: string) => any;
+    app: Pick<Electron.App, 'getVersion' | 'quit'>;
+    appendUpdateLog: (message: string) => Promise<void> | void;
     atomicWriteOptions?: AtomicWriteOptions;
     delay: (ms: number) => Promise<void>;
-    emitStatus: (payload: any) => void;
+    emitStatus: (payload: AppUpdateStatusPayload) => void;
     getAllWindows?: () => Array<{ isDestroyed(): boolean; hide(): void }>;
     postUpdateMarkerFile: string;
     releasePageUrl: string;
@@ -29,8 +44,21 @@ export interface LaunchInstallerOptions {
     logPrefix: string;
     onAfterLaunch?: () => Promise<void> | void;
     onBeforeLaunch?: () => Promise<void> | void;
-    readyUpdate: any;
-    statusPatch?: any;
+    readyUpdate: Partial<AppUpdateSummary>;
+    statusPatch?: Record<string, unknown>;
+}
+
+export interface PrepareInstallPhaseOptions {
+    phase: string;
+    update: Partial<AppUpdateSummary>;
+    logMessage?: string;
+}
+
+export interface InstallerHandoff {
+    buildReleaseMetadata: (updateInfo: NsisUpdateInfoLike | null | undefined, override?: ReleaseMetadataOverride) => PostUpdateMarkerMetadata;
+    launchInstallerAndQuit: (options: LaunchInstallerOptions) => Promise<LaunchInstallerResult>;
+    prepareInstallPhase: (options: PrepareInstallPhaseOptions) => Promise<void>;
+    writePostUpdateMarker: (metadata: PostUpdateMarkerMetadata) => Promise<void>;
 }
 
 export function createInstallerHandoff({
@@ -42,7 +70,7 @@ export function createInstallerHandoff({
     getAllWindows,
     postUpdateMarkerFile,
     releasePageUrl
-}: InstallerHandoffConfig) {
+}: InstallerHandoffConfig): InstallerHandoff {
     async function launchInstallerAndQuit({
         installerPath,
         logPrefix,
@@ -50,7 +78,7 @@ export function createInstallerHandoff({
         onBeforeLaunch,
         readyUpdate,
         statusPatch = {}
-    }: LaunchInstallerOptions) {
+    }: LaunchInstallerOptions): Promise<LaunchInstallerResult> {
         if (typeof onBeforeLaunch === 'function') {
             await onBeforeLaunch();
         }
@@ -63,7 +91,7 @@ export function createInstallerHandoff({
                     w.hide();
                 }
             });
-        } catch (hideError) {
+        } catch (hideError: unknown) {
             await appendUpdateLog(`${logPrefix} window-hide-error error=${String(hideError)}`);
         }
 
@@ -72,7 +100,7 @@ export function createInstallerHandoff({
                 detached: true,
                 stdio: 'ignore',
                 windowsHide: true
-            } as any);
+            });
             child.unref();
             if (typeof onAfterLaunch === 'function') {
                 await onAfterLaunch();
@@ -88,21 +116,26 @@ export function createInstallerHandoff({
             setTimeout(() => {
                 try {
                     app.quit();
-                } catch (error) {
-                    void appendUpdateLog(`${logPrefix} quit-failed error=${String((error as any)?.stack || error || '')}`);
+                } catch (error: unknown) {
+                    const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
+                    void appendUpdateLog(`${logPrefix} quit-failed error=${String(errObj?.stack || error || '')}`);
                 }
             }, 80);
             return {
                 launched: true,
                 pid: child.pid || null
             };
-        } catch (error) {
-            await appendUpdateLog(`${logPrefix} launch-failed error=${String((error as any)?.stack || error || '')}`);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
+            await appendUpdateLog(`${logPrefix} launch-failed error=${String(errObj?.stack || error || '')}`);
             throw error;
         }
     }
 
-    function buildReleaseMetadata(updateInfo: any, override: any = {}): PostUpdateMarkerMetadata {
+    function buildReleaseMetadata(
+        updateInfo: NsisUpdateInfoLike | null | undefined,
+        override: ReleaseMetadataOverride = {}
+    ): PostUpdateMarkerMetadata {
         return {
             schemaVersion: 1 as const,
             installedAt: new Date().toISOString(),
@@ -114,17 +147,11 @@ export function createInstallerHandoff({
         };
     }
 
-    async function writePostUpdateMarker(metadata: PostUpdateMarkerMetadata) {
+    async function writePostUpdateMarker(metadata: PostUpdateMarkerMetadata): Promise<void> {
         await writeAtomicJson(postUpdateMarkerFile, metadata, atomicWriteOptions);
     }
 
-    interface PrepareOptions {
-        phase: string;
-        update: any;
-        logMessage?: string;
-    }
-
-    async function prepareInstallPhase({ phase, update, logMessage }: PrepareOptions) {
+    async function prepareInstallPhase({ phase, update, logMessage }: PrepareInstallPhaseOptions): Promise<void> {
         emitStatus({ phase, update });
         if (logMessage) {
             await appendUpdateLog(logMessage);

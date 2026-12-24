@@ -1,15 +1,19 @@
-import { pickReleaseName, pickReleaseNotes } from './update-info';
-import { UpdaterState, UpdaterStateFiles } from './state-files';
+import { pickReleaseName, pickReleaseNotes, type NsisUpdateInfoLike } from './update-info';
+import type { DownloadedState, FeedOverride, UpdaterState, UpdaterStateFiles } from './state-files';
+import type { UpdaterRuntimeInfo } from './runtime';
 
 export interface CheckForUpdatesContext {
-    app: any;
+    app: { isPackaged: boolean; getVersion(): string };
     compareVersions: (a: string, b: string) => number;
     releasePageUrl: string;
     state: UpdaterState;
     stateFiles: UpdaterStateFiles;
-    resolveRuntime: () => any;
-    configureUpdaterFeed: (runtime: any) => Promise<{ updater: any; feedOverride: any }>;
-    appendUpdateLog: (message: string) => Promise<any> | void;
+    resolveRuntime: () => UpdaterRuntimeInfo;
+    configureUpdaterFeed: (runtime: UpdaterRuntimeInfo) => Promise<{
+        updater: { checkForUpdates(): Promise<{ updateInfo?: NsisUpdateInfoLike | null } | null> };
+        feedOverride: FeedOverride | null;
+    }>;
+    appendUpdateLog: (message: string) => Promise<void> | void;
     VERBOSE_UPDATE_LOG?: boolean;
 }
 
@@ -26,8 +30,8 @@ export interface CheckUpdateResult {
     releaseUrl: string;
     selfApplicable: boolean;
     version: string | null;
-    downloadedState?: any;
-    updateInfo?: any;
+    downloadedState?: DownloadedState | null;
+    updateInfo?: NsisUpdateInfoLike | null;
 }
 
 export async function checkForUpdates(context: CheckForUpdatesContext): Promise<CheckUpdateResult> {

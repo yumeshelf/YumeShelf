@@ -9,23 +9,43 @@ import {
 import { VerifiedArtifactDownloader } from '../app-updates/verified-downloader';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { resolvePlatform, type PlatformInput } from '../../shared/path-subsumption';
-import { buildDownloadedState, pickReleaseName, pickReleaseNotes } from './update-info';
-import { classifyErrorReason } from './runtime';
-import { UpdaterState, UpdaterStateFiles } from './state-files';
+import type { AppUpdateSummary, AppUpdateSummaryInput } from '../app-updates/release-utils';
+import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
+import { buildDownloadedState, pickReleaseName, pickReleaseNotes, type NsisUpdateInfoLike } from './update-info';
+import { classifyErrorReason, type UpdaterRuntimeInfo } from './runtime';
+import type { CheckUpdateResult } from './check';
+import type {
+    DownloadedState,
+    DownloadUpdateActionResult,
+    FeedOverride,
+    UpdaterState,
+    UpdaterStateFiles
+} from './state-files';
+
+export type { DownloadUpdateActionResult };
+
+export interface DownloadReleaseMetadata {
+    releaseName?: string;
+    releaseNotes?: string;
+    releaseUrl?: string;
+}
 
 export interface DownloadUpdateContext {
     releasePageUrl: string;
     updateCacheDir: string;
     state: UpdaterState;
     stateFiles: UpdaterStateFiles;
-    emitStatus: (payload: any) => void;
-    summarizeUpdateState: (payload: any) => any;
+    emitStatus: (payload: AppUpdateStatusPayload) => void;
+    summarizeUpdateState: (payload?: AppUpdateSummaryInput | null) => AppUpdateSummary;
     ensureDir: (dirPath: string) => Promise<void>;
-    configureUpdaterFeed: (runtime: any) => Promise<{ updater: any; feedOverride: any }>;
-    resolveRuntime: () => any;
-    appendUpdateLog: (message: string) => any;
+    configureUpdaterFeed: (runtime: UpdaterRuntimeInfo) => Promise<{
+        updater: { checkForUpdates(): Promise<{ updateInfo?: NsisUpdateInfoLike | null } | null> };
+        feedOverride: FeedOverride | null;
+    }>;
+    resolveRuntime: () => UpdaterRuntimeInfo;
+    appendUpdateLog: (message: string) => Promise<void> | void;
     VERBOSE_UPDATE_LOG?: boolean;
-    checkForUpdates: () => Promise<any>;
+    checkForUpdates: () => Promise<CheckUpdateResult>;
     downloadFileImpl?: typeof downloadFile;
     httpClient?: Pick<typeof http, 'get'>;
     httpsClient?: Pick<typeof https, 'get'>;
@@ -35,7 +55,10 @@ export interface DownloadUpdateContext {
     downloadTimeoutMs?: number;
 }
 
-export async function downloadUpdate(context: DownloadUpdateContext, releaseMetadata: any = {}): Promise<any> {
+export async function downloadUpdate(
+    context: DownloadUpdateContext,
+    releaseMetadata: DownloadReleaseMetadata = {}
+): Promise<DownloadUpdateActionResult> {
     const {
         releasePageUrl,
         updateCacheDir,
@@ -58,7 +81,8 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
 
     const updateState = await context.checkForUpdates();
     if (state.activeDownloadPromise) return state.activeDownloadPromise;
-    if (!updateState.available || !updateState.updateInfo) {
+    const updateInfo = updateState.updateInfo;
+    if (!updateState.available || !updateInfo) {
         return { ok: false, reason: 'no-update' };
     }
 
@@ -82,7 +106,9 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
     }
 
     if (!updateState.downloadReady || !updateState.downloadedState) {
-        const validatedDownloadedState = await getValidatedDownloadedStateForVersion(updateState.updateInfo.version);
+        const validatedDownloadedState = updateInfo.version
+            ? await getValidatedDownloadedStateForVersion(updateInfo.version)
+            : null;
         if (state.activeDownloadPromise) return state.activeDownloadPromise;
         if (validatedDownloadedState) {
             const readyUpdate = summarizeUpdateState({
@@ -121,15 +147,15 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
         const abortController = new AbortController();
 
         try {
-            const version = updateState.updateInfo.version;
-            const files = Array.isArray(updateState.updateInfo.files) ? updateState.updateInfo.files : [];
-            const fileEntry = files.find((entry: any) => {
+            const version = updateInfo.version || '';
+            const files = Array.isArray(updateInfo.files) ? updateInfo.files : [];
+            const fileEntry = files.find((entry) => {
                 const candidate = String(entry?.url || entry?.name || entry?.path || '').toLowerCase();
                 return candidate.endsWith('.exe');
             }) || files[0];
 
             const fileName = fileEntry?.url || fileEntry?.name || fileEntry?.path || `YumeShelf-Setup-${version}.exe`;
-            const rawExpectedSha512 = fileEntry?.sha512 || updateState.updateInfo.sha512 || null;
+            const rawExpectedSha512 = fileEntry?.sha512 || updateInfo.sha512 || null;
 
             // SEC-08: Enforce expectedSha512 must be present up-front
             if (!rawExpectedSha512) {
@@ -213,11 +239,11 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
                 ? Buffer.from(expectedSha512, 'hex').toString('base64')
                 : expectedSha512;
 
-            const downloadedState = buildDownloadedState(
+            const downloadedState: DownloadedState = buildDownloadedState(
                 updateState.updateInfo,
                 installerPath,
                 releaseMetadata.releaseUrl || updateState.releaseUrl
-            ) as any;
+            );
             downloadedState.expectedSha512 = canonicalExpectedSha512;
 
             if (releaseMetadata.releaseName) {
@@ -256,17 +282,24 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
                 installerPath: downloadedState.installerPath,
                 update: readyUpdate
             };
-        } catch (error) {
-            let effectiveError: any = error;
-            if (abortController.signal.aborted && (abortController.signal as any).reason) {
-                effectiveError = (abortController.signal as any).reason;
-            } else if (String((error as any)?.name || '').toLowerCase() === 'aborterror' || String((error as any)?.message || '').toLowerCase().includes('abort')) {
+        } catch (error: unknown) {
+            let effectiveError: unknown = error;
+            const signalReason: unknown = (abortController.signal as { reason?: unknown }).reason;
+            const errObj = typeof error === 'object' && error !== null
+                ? (error as { name?: unknown; message?: unknown; stack?: unknown })
+                : null;
+            if (abortController.signal.aborted && signalReason) {
+                effectiveError = signalReason;
+            } else if (String(errObj?.name || '').toLowerCase() === 'aborterror' || String(errObj?.message || '').toLowerCase().includes('abort')) {
                 effectiveError = new Error('Download timed out or aborted');
             }
             const reason = classifyErrorReason(effectiveError);
-            await appendUpdateLog(`nsis-updater download-failed reason=${reason} error=${sanitizeUserPaths(String((effectiveError as any)?.stack || effectiveError || ''))}`);
+            const effObj = typeof effectiveError === 'object' && effectiveError !== null
+                ? (effectiveError as { stack?: unknown })
+                : null;
+            await appendUpdateLog(`nsis-updater download-failed reason=${reason} error=${sanitizeUserPaths(String(effObj?.stack || effectiveError || ''))}`);
 
-            const sanitizedErrorMessage = sanitizeUserPaths(String((error as any)?.message || error || ''));
+            const sanitizedErrorMessage = sanitizeUserPaths(String(errObj?.message || error || ''));
 
             emitStatus({
                 error: sanitizedErrorMessage,

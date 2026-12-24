@@ -1,5 +1,9 @@
 export const APP_UPDATE_RELEASE_PAGE_URL = 'https://github.com/yumeshelf/YumeShelf/releases/latest';
 
+export interface AppUpdateSummaryInput extends Omit<Partial<AppUpdateSummary>, 'version'> {
+    version?: string | null;
+}
+
 export interface AppUpdateSummary {
     available: boolean;
     canSelfUpdate: boolean;
@@ -248,7 +252,7 @@ export const defaultDeferredInstallLifecycle = {
 };
 
 export function formatDefaultAppUpdateSummary(
-    update: Partial<AppUpdateSummary> | null | undefined,
+    update: AppUpdateSummaryInput | null | undefined,
     defaultReleaseUrl: string = ''
 ): AppUpdateSummary {
     return {
