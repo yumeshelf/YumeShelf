@@ -61,7 +61,16 @@ import {
   mapStoredEngineToCompatibilityInput,
 } from './rules/engine-formatter.js';
 import type { EngineCompatibilityInput } from './rules/compatibility.js';
-import { resolveSaveDirectory, type ResolveSaveOptions } from './save-resolvers/index.js';
+import {
+  resolveSaveDirectory,
+  type ResolveSaveOptions,
+  type GameEngineType,
+  type ResolvedSaveDirectory,
+  type ResolveGameSaveFolderOptions,
+  profileToEngineType,
+  mapStrategyToEngineType,
+  resolveGameSaveFolder,
+} from './save-resolvers/index.js';
 import { NodeFileSystemProvider } from './fs/node-fs-provider.js';
 import { calculateDirectorySize } from './fs/directory-size.js';
 
@@ -147,6 +156,9 @@ export type {
   FungusVariableSlot,
   FungusDecodedVariableKey,
   UnityNonFiniteJsonOptions,
+  GameEngineType,
+  ResolvedSaveDirectory,
+  ResolveGameSaveFolderOptions,
 };
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
@@ -168,6 +180,9 @@ export {
   decodeFungusVariableKey,
   parseUnityJsonWithNonFinite,
   stringifyUnityJsonWithNonFinite,
+  profileToEngineType,
+  mapStrategyToEngineType,
+  resolveGameSaveFolder,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';

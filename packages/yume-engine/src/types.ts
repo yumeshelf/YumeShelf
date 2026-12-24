@@ -60,6 +60,9 @@ export interface IEnvironmentPaths {
   getLocalAppData(): string;
   getDocuments(): string;
   getSavedGames(): string;
+  /**
+   * Returns canonical Wine/Proton prefix root directories (`<prefix>`, never `<prefix>/drive_c`).
+   */
   getWinePrefixes?(exeDir?: string): Promise<string[]> | string[];
   getAppSupportDir(): string;
   getCachesDir(): string;
@@ -70,7 +73,14 @@ export interface IEnvironmentPaths {
   getUserProfilePath(): string;
   getDocumentsPath(): string;
   getSavedGamesPath(): string;
+  /**
+   * Returns canonical Wine/Proton prefix root directories (`<prefix>`, never `<prefix>/drive_c`).
+   */
   getWinePrefixRoots?(exeDir?: string): Promise<string[]> | string[];
+  /**
+   * Resolves `<prefix>/drive_c/users/<user>/AppData/{Roaming,Local,LocalLow}` from canonical `<prefix>` roots
+   * (never `<prefix>/drive_c`), skipping system users (`public`, `default`, `all users`, `default user`).
+   */
   getWineAppDataPaths?(prefix: string, type?: 'Roaming' | 'Local' | 'LocalLow'): Promise<string[]> | string[];
   getXdgDataHome?(): string;
   getXdgConfigHome?(): string;
