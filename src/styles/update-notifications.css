@@ -246,13 +246,15 @@
     margin-top: 2px;
 }
 
-.update-notification-progress-container .loading-progress-bar {
+.update-notification-progress-container .loading-progress-bar,
+.app-update-progress-container .loading-progress-bar {
     left: 0;
     transition: width 280ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .update-notification-progress-container .loading-progress-bar {
+    .update-notification-progress-container .loading-progress-bar,
+    .app-update-progress-container .loading-progress-bar {
         transition: none;
     }
 }
