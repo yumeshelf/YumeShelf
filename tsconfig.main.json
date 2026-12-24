@@ -10,6 +10,7 @@
     "isolatedModules": false,
     "types": ["node"],
     "paths": {
+      "@yumeshelf/engine/save-patch": ["./packages/yume-engine/dist/save-patch/index.d.ts"],
       "@yumeshelf/engine": ["./packages/yume-engine/dist/index.d.ts"],
       "@yumeshelf/engine/types": ["./packages/yume-engine/dist/types.d.ts"],
       "@yumeshelf/translator": ["./packages/yume-translator/dist/index.d.ts"],

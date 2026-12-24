@@ -1,7 +1,11 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/types.ts'],
+  entry: {
+    index: 'src/index.ts',
+    types: 'src/types.ts',
+    'save-patch': 'src/save-patch/index.ts',
+  },
   format: ['esm', 'cjs'],
   dts: false,
   clean: true,

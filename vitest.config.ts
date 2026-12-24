@@ -37,6 +37,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      '@yumeshelf/engine/save-patch': path.resolve(__dirname, 'packages/yume-engine/src/save-patch/index.ts'),
       '@yumeshelf/engine/types': path.resolve(__dirname, 'packages/yume-engine/src/types.ts'),
       '@yumeshelf/engine': path.resolve(__dirname, 'packages/yume-engine/src/index.ts'),
       '@yumeshelf/translator/bergamot': path.resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
