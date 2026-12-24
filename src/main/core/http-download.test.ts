@@ -12,6 +12,8 @@ import {
   DEFAULT_DOWNLOAD_FILE_MAX_BYTES,
   downloadBuffer,
   downloadFile,
+  formatSafeUrlForError,
+  formatSafeUrlForLog,
   isNetworkLikeError,
   sha256Hex,
   type DownloadFileFs,
@@ -164,6 +166,29 @@ describe('http-download', () => {
       'REFUSED HTTPS TO HTTP REDIRECT DOWNGRADE to http://NETWORK.example/OFFLINE',
     ])('short-circuits deterministic non-network refusal prefix: %s', (message) => {
       expect(isNetworkLikeError(new Error(message))).toBe(false);
+    });
+
+    it('treats insecure-transport policy rejections as non-network errors even when URL contains network', () => {
+      expect(
+        isNetworkLikeError(
+          Object.assign(
+            new Error('insecure-transport: HTTPS required for https://network.example/update.yml'),
+            { code: 'INSECURE_TRANSPORT' }
+          )
+        )
+      ).toBe(false);
+    });
+
+    it('redacts URL credentials and query strings in formatSafeUrlForError and formatSafeUrlForLog', () => {
+      const sensitive = 'https://user:s3cr3t@github.com/yumeshelf/YumeShelf/releases/download/v1/app.exe?token=TOPSECRET#frag';
+      expect(formatSafeUrlForError(new URL(sensitive))).toBe(
+        'https://github.com/yumeshelf/YumeShelf/releases/download/v1/app.exe'
+      );
+      expect(formatSafeUrlForLog(sensitive)).toBe(
+        'https://github.com/yumeshelf/YumeShelf/releases/download/v1/app.exe'
+      );
+      expect(formatSafeUrlForLog('not a valid url?token=SECRET')).toBe('[invalid-url]');
+      expect(formatSafeUrlForLog('')).toBe('[invalid-url]');
     });
   });
 
@@ -693,6 +718,80 @@ describe('http-download', () => {
         });
         expect(Buffer.concat(captured).equals(payload)).toBe(true);
         expect(onProgress).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      ['negative', { 'content-length': '-10' }],
+      ['zero', { 'content-length': '0' }],
+      ['omitted', {}],
+    ] as const)('emits onProgress(payload.length, 0) when emitUnknownTotalProgress is true and Content-Length is %s on both downloadBuffer and downloadFile', async (_label, headers) => {
+      const payload = Buffer.from('hello-bytes');
+
+      // downloadBuffer
+      {
+        const onProgress = vi.fn();
+        const httpClient: Pick<typeof http, 'get'> = {
+          get: vi.fn((_u, _o, cb) => {
+            const req = createMockRequest();
+            const res = createMockResponse(200, headers);
+            queueMicrotask(() => {
+              (cb as (r: http.IncomingMessage) => void)(res);
+              res.complete = true;
+              res.end(payload);
+            });
+            return req as unknown as http.ClientRequest;
+          }) as unknown as typeof http.get,
+        };
+        const out = await downloadBuffer('http://127.0.0.1/data', {
+          httpClient,
+          onProgress,
+          emitUnknownTotalProgress: true,
+        });
+        expect(out.equals(payload)).toBe(true);
+        expect(onProgress).toHaveBeenCalledTimes(1);
+        expect(onProgress).toHaveBeenCalledWith(payload.length, 0);
+      }
+
+      // downloadFile
+      {
+        const onProgress = vi.fn();
+        const captured: Buffer[] = [];
+        const httpClient: Pick<typeof http, 'get'> = {
+          get: vi.fn((_u, _o, cb) => {
+            const req = createMockRequest();
+            const res = createMockResponse(200, headers);
+            queueMicrotask(() => {
+              (cb as (r: http.IncomingMessage) => void)(res);
+              res.complete = true;
+              res.end(payload);
+            });
+            return req as unknown as http.ClientRequest;
+          }) as unknown as typeof http.get,
+        };
+        await downloadFile('http://127.0.0.1/data', '/virtual/out.bin', {
+          httpClient,
+          onProgress,
+          emitUnknownTotalProgress: true,
+          fs: {
+            mkdir: vi.fn().mockResolvedValue(undefined),
+            unlink: vi.fn().mockResolvedValue(undefined),
+            createWriteStream: () => {
+              const stream = new Writable({
+                write(chunk, _enc, cb) {
+                  captured.push(Buffer.from(chunk));
+                  cb();
+                },
+              });
+              queueMicrotask(() => stream.emit('open', 1));
+              return stream;
+            },
+          },
+          renameFn: vi.fn().mockResolvedValue(undefined),
+        });
+        expect(Buffer.concat(captured).equals(payload)).toBe(true);
+        expect(onProgress).toHaveBeenCalledTimes(1);
+        expect(onProgress).toHaveBeenCalledWith(payload.length, 0);
       }
     });
   });
@@ -1988,6 +2087,251 @@ describe('http-download', () => {
         expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
         expect(res.destroyed).toBe(true);
         expect(destroySpy).toHaveBeenCalledTimes(1);
+      }
+    });
+  });
+
+  describe('requireHttps, embedded credentials & pre-rename verifyDigest', () => {
+    it.each(['downloadBuffer', 'downloadFile'] as const)(
+      '%s: rejects non-HTTPS initial URLs and embedded credentials with INSECURE_TRANSPORT',
+      async (mode) => {
+        const badUrls = [
+          'http://github.com/yumeshelf/YumeShelf/releases/download/v1/app.exe?token=SECRET_Q',
+          'file:///C:/Users/alice/secret.txt',
+          'ftp://alice:SECRET_FTP@example.com/app.exe',
+          'https://user:SECRET_PASS@github.com/yumeshelf/app.exe?token=SECRET_Q',
+          'https://SECRET_USER@github.com/yumeshelf/app.exe',
+          'https://:SECRET_PASS@github.com/yumeshelf/app.exe',
+        ];
+
+        for (const badUrl of badUrls) {
+          const mkdirSpy = vi.fn().mockResolvedValue(undefined);
+          const getSpy = vi.fn();
+          let caught: (Error & { code?: string }) | undefined;
+          try {
+            if (mode === 'downloadBuffer') {
+              await downloadBuffer(badUrl, {
+                requireHttps: true,
+                httpClient: { get: getSpy as unknown as typeof http.get },
+                httpsClient: { get: getSpy as unknown as typeof https.get },
+              });
+            } else {
+              await downloadFile(badUrl, '/virtual/nested/out.exe', {
+                requireHttps: true,
+                httpClient: { get: getSpy as unknown as typeof http.get },
+                httpsClient: { get: getSpy as unknown as typeof https.get },
+                fs: { mkdir: mkdirSpy },
+              });
+            }
+          } catch (err) {
+            caught = err as Error & { code?: string };
+          }
+          expect(caught).toBeInstanceOf(Error);
+          expect(caught?.code).toBe('INSECURE_TRANSPORT');
+          expect(caught?.message.toLowerCase()).toContain('insecure-transport:');
+          for (const secret of ['SECRET_PASS', 'SECRET_USER', 'SECRET_Q', 'SECRET_FTP', 'alice', 'secret.txt']) {
+            expect(caught?.message).not.toContain(secret);
+          }
+          expect(getSpy).not.toHaveBeenCalled();
+          expect(mkdirSpy).not.toHaveBeenCalled();
+        }
+      }
+    );
+
+    it.each(['downloadBuffer', 'downloadFile'] as const)(
+      '%s: rejects HTTP downgrade and embedded-credential redirect Location headers with INSECURE_TRANSPORT',
+      async (mode) => {
+        const badRedirects = [
+          'http://cdn.example.com/app.exe?token=SECRET_Q',
+          'file:///C:/Users/alice/secret.txt',
+          'ftp://alice:SECRET_FTP@example.com/app.exe',
+          'https://user:SECRET_PASS@cdn.example.com/app.exe?token=SECRET_Q',
+          'https://SECRET_USER@cdn.example.com/app.exe',
+          'https://:SECRET_PASS@cdn.example.com/app.exe',
+        ];
+
+        for (const location of badRedirects) {
+          const openSpy = vi.fn();
+          const renameSpy = vi.fn();
+          const httpsClient: Pick<typeof https, 'get'> = {
+            get: vi.fn((_u, _o, cb) => {
+              const req = createMockRequest();
+              const res = createMockResponse(302, { location });
+              queueMicrotask(() => (cb as (r: http.IncomingMessage) => void)(res));
+              return req as unknown as http.ClientRequest;
+            }) as unknown as typeof https.get,
+          };
+
+          let caught: (Error & { code?: string }) | undefined;
+          try {
+            if (mode === 'downloadBuffer') {
+              await downloadBuffer('https://github.com/yumeshelf/app.exe', {
+                requireHttps: true,
+                httpsClient,
+              });
+            } else {
+              await downloadFile('https://github.com/yumeshelf/app.exe', '/virtual/out.exe', {
+                requireHttps: true,
+                httpsClient,
+                fs: { mkdir: vi.fn().mockResolvedValue(undefined), open: openSpy },
+                renameFn: renameSpy,
+              });
+            }
+          } catch (err) {
+            caught = err as Error & { code?: string };
+          }
+          expect(caught).toBeInstanceOf(Error);
+          expect(caught?.code).toBe('INSECURE_TRANSPORT');
+          expect(caught?.message.toLowerCase()).toContain('insecure-transport:');
+          for (const secret of ['SECRET_PASS', 'SECRET_USER', 'SECRET_Q', 'SECRET_FTP', 'alice', 'secret.txt']) {
+            expect(caught?.message).not.toContain(secret);
+          }
+          expect(httpsClient.get).toHaveBeenCalledTimes(1);
+          expect(openSpy).not.toHaveBeenCalled();
+          expect(renameSpy).not.toHaveBeenCalled();
+        }
+      }
+    );
+
+    it('accepts matching verifyDigest (sha512 base64/upper hex/lower hex and sha256 hex), fsyncs and renames once', async () => {
+      const payload = Buffer.from('YumeShelf-verified-artifact-payload');
+      const sha512Base64 = crypto.createHash('sha512').update(payload).digest('base64');
+      const sha512HexLower = crypto.createHash('sha512').update(payload).digest('hex').toLowerCase();
+      const sha512HexUpper = sha512HexLower.toUpperCase();
+
+      const cases: Array<{ algorithm: 'sha512' | 'sha256'; expected: string }> = [
+        { algorithm: 'sha512', expected: sha512Base64 },
+        { algorithm: 'sha512', expected: sha512HexUpper },
+        { algorithm: 'sha512', expected: sha512HexLower },
+        { algorithm: 'sha256', expected: sha256Hex(payload) },
+      ];
+
+      for (const verifyDigest of cases) {
+        const dir = await tempDirs.create('yumeshelf-verify-ok-');
+        const targetPath = path.join(dir, 'artifact.bin');
+        const syncSpy = vi.fn().mockResolvedValue(undefined);
+        const renameSpy = vi.fn(async (src: string, dest: string) => {
+          await fs.rename(src, dest);
+        });
+        const realOpen = fs.open.bind(fs);
+        const openSpy = vi.fn(async (p: string, flags: string) => {
+          const handle = await realOpen(p, flags);
+          if (flags === 'r+') {
+            const origSync = handle.sync.bind(handle);
+            vi.spyOn(handle, 'sync').mockImplementation(async () => {
+              syncSpy();
+              return origSync();
+            });
+          }
+          return handle as unknown as DownloadFileHandle;
+        });
+
+        const httpsClient: Pick<typeof https, 'get'> = {
+          get: vi.fn((_u, _o, cb) => {
+            const req = createMockRequest();
+            const res = createMockResponse(200, { 'content-length': String(payload.length) });
+            queueMicrotask(() => {
+              (cb as (r: http.IncomingMessage) => void)(res);
+              res.complete = true;
+              res.end(payload);
+            });
+            return req as unknown as http.ClientRequest;
+          }) as unknown as typeof https.get,
+        };
+
+        await downloadFile('https://github.com/yumeshelf/artifact.bin', targetPath, {
+          requireHttps: true,
+          httpsClient,
+          verifyDigest,
+          fs: { open: openSpy },
+          renameFn: renameSpy,
+        });
+
+        expect(syncSpy).toHaveBeenCalledTimes(1);
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+        const written = await fs.readFile(targetPath);
+        expect(written.equals(payload)).toBe(true);
+      }
+    });
+
+    it('rejects 0-byte and corrupt-byte verifyDigest before fsync/rename, unlinks tmp once, and leaves target untouched', async () => {
+      const existingBytes = Buffer.from('existing-good-target');
+      const expectedPayload = Buffer.from('expected-good-payload');
+      const expectedSha512 = crypto.createHash('sha512').update(expectedPayload).digest('base64');
+
+      for (const [label, responseBytes] of [
+        ['empty', Buffer.alloc(0)],
+        ['corrupt', Buffer.from('corrupt-bytes-payload')],
+      ] as const) {
+        const dir = await tempDirs.create(`yumeshelf-verify-fail-${label}-`);
+        const targetPath = path.join(dir, 'target.bin');
+        await fs.writeFile(targetPath, existingBytes);
+
+        const realOpen = fs.open.bind(fs);
+        const realUnlink = fs.unlink.bind(fs);
+        const fsyncOpenSpy = vi.fn();
+        const syncSpy = vi.fn();
+        const unlinkSpy = vi.fn(async (p: string) => realUnlink(p));
+        const renameSpy = vi.fn();
+
+        const openSpy = vi.fn(async (p: string, flags: string) => {
+          if (flags === 'r+') {
+            fsyncOpenSpy(p, flags);
+          }
+          const handle = await realOpen(p, flags);
+          const origSync = handle.sync.bind(handle);
+          vi.spyOn(handle, 'sync').mockImplementation(async () => {
+            syncSpy();
+            return origSync();
+          });
+          return handle as unknown as DownloadFileHandle;
+        });
+
+        const httpsClient: Pick<typeof https, 'get'> = {
+          get: vi.fn((_u, _o, cb) => {
+            const req = createMockRequest();
+            const res = createMockResponse(200, { 'content-length': String(responseBytes.length) });
+            queueMicrotask(() => {
+              (cb as (r: http.IncomingMessage) => void)(res);
+              res.complete = true;
+              res.end(responseBytes);
+            });
+            return req as unknown as http.ClientRequest;
+          }) as unknown as typeof https.get,
+        };
+
+        let caught: (Error & { code?: string }) | undefined;
+        try {
+          await downloadFile('https://github.com/yumeshelf/target.bin', targetPath, {
+            requireHttps: true,
+            httpsClient,
+            verifyDigest: { algorithm: 'sha512', expected: expectedSha512 },
+            fs: { open: openSpy, unlink: unlinkSpy },
+            renameFn: renameSpy,
+          });
+        } catch (err) {
+          caught = err as Error & { code?: string };
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught?.code).toBe('CHECKSUM_MISMATCH');
+        expect(caught?.message.toLowerCase()).toContain('checksum');
+        expect(caught?.message.toLowerCase()).toContain('sha512');
+        expect(caught?.message.toLowerCase()).toContain('integrity mismatch');
+        if (label === 'empty') {
+          expect(caught?.message).toContain('Empty response (0 bytes)');
+        } else {
+          expect(caught?.message).not.toContain('0 bytes');
+        }
+        expect(unlinkSpy).toHaveBeenCalledTimes(1);
+        expect(renameSpy).not.toHaveBeenCalled();
+        expect(fsyncOpenSpy).not.toHaveBeenCalled();
+        expect(syncSpy).not.toHaveBeenCalled();
+
+        const targetAfter = await fs.readFile(targetPath);
+        expect(targetAfter.equals(existingBytes)).toBe(true);
+        const entries = await fs.readdir(dir);
+        expect(entries).toEqual(['target.bin']);
       }
     });
   });

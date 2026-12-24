@@ -39,6 +39,9 @@ export interface HttpDownloadOptions {
   onProgress?: (downloaded: number, total: number) => void;
   httpClient?: Pick<typeof http, 'get'>;
   httpsClient?: Pick<typeof https, 'get'>;
+  requireHttps?: boolean;
+  emitUnknownTotalProgress?: boolean;
+  verifyDigest?: { algorithm: 'sha512' | 'sha256'; expected: string };
 }
 
 export interface DownloadFileOptions extends HttpDownloadOptions {
@@ -60,6 +63,7 @@ function safeLowerString(value: unknown): string {
 }
 
 const NON_NETWORK_ERROR_PREFIXES = [
+  'insecure-transport:',
   'refused https to http redirect downgrade',
   'unsupported download protocol:',
   'http ',
@@ -110,8 +114,32 @@ function toDownloadError(rawErr: unknown): Error {
   }
 }
 
-function formatSafeUrlForError(url: URL): string {
+export function formatSafeUrlForError(url: URL): string {
   return `${url.origin}${url.pathname}`;
+}
+
+export function formatSafeUrlForLog(rawUrl: string): string {
+  try {
+    return formatSafeUrlForError(new URL(rawUrl));
+  } catch {
+    return '[invalid-url]';
+  }
+}
+
+function createInsecureTransportError(message: string): Error & { code: 'INSECURE_TRANSPORT' } {
+  return Object.assign(new Error(`insecure-transport: ${message}`), {
+    code: 'INSECURE_TRANSPORT' as const,
+  });
+}
+
+function assertHttpsWithoutCredentials(url: URL): void {
+  if (url.protocol !== 'https:') {
+    const detail = url.protocol === 'http:' ? formatSafeUrlForError(url) : `protocol ${url.protocol}`;
+    throw createInsecureTransportError(`HTTPS required for ${detail}`);
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw createInsecureTransportError(`Embedded credentials are not allowed for ${formatSafeUrlForError(url)}`);
+  }
 }
 
 function sanitizeMaxRedirects(maxRedirects?: number): number {
@@ -136,12 +164,15 @@ function validateMaxBytes(maxBytes: number | undefined, defaultCeiling: number):
   return maxBytes ?? defaultCeiling;
 }
 
-function parseAndValidateInitialUrl(urlString: string): URL {
+function parseAndValidateInitialUrl(urlString: string, requireHttps?: boolean): URL {
   let initialUrl: URL;
   try {
     initialUrl = new URL(urlString);
   } catch {
     throw new Error('Invalid download URL');
+  }
+  if (requireHttps === true) {
+    assertHttpsWithoutCredentials(initialUrl);
   }
   if (initialUrl.protocol !== 'http:' && initialUrl.protocol !== 'https:') {
     throw new Error(`Unsupported download protocol: ${initialUrl.protocol}`);
@@ -163,7 +194,9 @@ export async function downloadBuffer(
     throw normalizeAbortReason(options.signal.reason);
   }
 
-  const initialUrl = parseAndValidateInitialUrl(urlString);
+  const requireHttps = options?.requireHttps === true;
+  const emitUnknownTotal = options?.emitUnknownTotalProgress === true;
+  const initialUrl = parseAndValidateInitialUrl(urlString, requireHttps);
   const effectiveMaxRedirects = sanitizeMaxRedirects(options?.maxRedirects);
   const effectiveTimeoutMs = sanitizeTimeoutMs(options?.timeoutMs);
   const userAgentVersion = options?.userAgentVersion ?? '0.0.0';
@@ -253,6 +286,15 @@ export async function downloadBuffer(
             return;
           }
 
+          if (requireHttps) {
+            try {
+              assertHttpsWithoutCredentials(redirectedUrl);
+            } catch (err: unknown) {
+              reject(toDownloadError(err));
+              return;
+            }
+          }
+
           if (redirectedUrl.protocol !== 'http:' && redirectedUrl.protocol !== 'https:') {
             reject(new Error(`Unsupported download protocol: ${redirectedUrl.protocol}`));
             return;
@@ -311,9 +353,10 @@ export async function downloadBuffer(
           }
           downloaded += buf.length;
           chunks.push(buf);
-          if (typeof onProgress === 'function' && Number.isFinite(total) && total > 0) {
+          const hasPositiveTotal = Number.isFinite(total) && total > 0;
+          if (typeof onProgress === 'function' && (hasPositiveTotal || emitUnknownTotal)) {
             try {
-              onProgress(downloaded, total);
+              onProgress(downloaded, hasPositiveTotal ? total : 0);
             } catch (err: unknown) {
               failHop(err);
             }
@@ -372,7 +415,10 @@ export async function downloadFile(
     throw new RangeError('targetPath must be a non-empty path without NUL bytes');
   }
 
-  const initialUrl = parseAndValidateInitialUrl(urlString);
+  const requireHttps = options?.requireHttps === true;
+  const emitUnknownTotal = options?.emitUnknownTotalProgress === true;
+  const verifyDigest = options?.verifyDigest;
+  const initialUrl = parseAndValidateInitialUrl(urlString, requireHttps);
   const effectiveMaxRedirects = sanitizeMaxRedirects(options?.maxRedirects);
   const effectiveTimeoutMs = sanitizeTimeoutMs(options?.timeoutMs);
   const userAgentVersion = options?.userAgentVersion ?? '0.0.0';
@@ -509,6 +555,15 @@ export async function downloadFile(
             return;
           }
 
+          if (requireHttps) {
+            try {
+              assertHttpsWithoutCredentials(redirectedUrl);
+            } catch (err: unknown) {
+              reject(toDownloadError(err));
+              return;
+            }
+          }
+
           if (redirectedUrl.protocol !== 'http:' && redirectedUrl.protocol !== 'https:') {
             reject(new Error(`Unsupported download protocol: ${redirectedUrl.protocol}`));
             return;
@@ -591,17 +646,23 @@ export async function downloadFile(
             }
 
             let downloaded = 0;
+            const hasher = verifyDigest ? crypto.createHash(verifyDigest.algorithm) : null;
             const byteLimiter = new Transform({
               transform(chunk: Buffer | string, _enc, callback) {
-                const chunkLength = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+                const chunkBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                const chunkLength = chunkBuf.length;
                 if (downloaded + chunkLength > effectiveMaxBytes) {
                   callback(new Error(`Download exceeded maximum allowed size of ${effectiveMaxBytes} bytes`));
                   return;
                 }
                 downloaded += chunkLength;
-                if (typeof onProgress === 'function' && Number.isFinite(total) && total > 0) {
+                if (hasher) {
+                  hasher.update(chunkBuf);
+                }
+                const hasPositiveTotal = Number.isFinite(total) && total > 0;
+                if (typeof onProgress === 'function' && (hasPositiveTotal || emitUnknownTotal)) {
                   try {
-                    onProgress(downloaded, total);
+                    onProgress(downloaded, hasPositiveTotal ? total : 0);
                   } catch (err: unknown) {
                     callback(toDownloadError(err));
                     return;
@@ -620,6 +681,26 @@ export async function downloadFile(
             }
             if (options?.signal?.aborted) {
               throw normalizeAbortReason(options.signal.reason);
+            }
+
+            if (verifyDigest && hasher) {
+              if (downloaded === 0) {
+                throw Object.assign(
+                  new Error(`Empty response (0 bytes) failed ${verifyDigest.algorithm} checksum integrity mismatch`),
+                  { code: 'CHECKSUM_MISMATCH' }
+                );
+              }
+              const expected = verifyDigest.expected.trim();
+              const computedBase64 = hasher.digest('base64');
+              const computedHex = Buffer.from(computedBase64, 'base64').toString('hex');
+              const matches =
+                expected === computedBase64 || expected.toLowerCase() === computedHex.toLowerCase();
+              if (!matches) {
+                throw Object.assign(
+                  new Error(`Downloaded file failed ${verifyDigest.algorithm} checksum integrity mismatch`),
+                  { code: 'CHECKSUM_MISMATCH' }
+                );
+              }
             }
 
             if (fsyncOpenFn) {
