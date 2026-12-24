@@ -6,7 +6,6 @@ const { resolveInstallerArtifactPath } = require('./release-artifacts');
 const repoRoot = path.resolve(__dirname, '..');
 const syncScriptPath = path.join(__dirname, 'sync-release-metadata.js');
 const packageJsonPath = path.join(repoRoot, 'package.json');
-const packageLockPath = path.join(repoRoot, 'package-lock.json');
 const builtinsDir = path.join(repoRoot, 'src', 'locales', 'builtins');
 const packsDir = path.join(repoRoot, 'language-packs', 'packs');
 const manifestPath = path.join(repoRoot, 'language-packs', 'manifest.json');
@@ -27,7 +26,6 @@ function listSnapshotFiles() {
 
     return [
         packageJsonPath,
-        packageLockPath,
         manifestPath,
         sampleTemplatePath,
         ...builtinFiles,
