@@ -4,7 +4,6 @@ import { resolveUpdaterRuntime, delay, isFakeVersionRun, normalizeText, toBoolea
 import { createStateFiles } from './nsis-updater/state-files';
 import { normalizeDownloadedState, sha512FileBase64 } from './nsis-updater/update-info';
 import { attachUpdaterEventLogging } from './nsis-updater/updater-events';
-import { configureDifferentialDownload } from './nsis-updater/cache-inputs';
 import { setupUpdateFlow } from './nsis-updater/update-flow';
 
 export { isFakeVersionRun };
@@ -161,7 +160,6 @@ export function createNsisUpdaterService({
         }
         attachUpdaterEventLogging({
             appendUpdateLog,
-            emitStatus,
             latestDownloadedEventRef: {
                 get: () => state.latestDownloadedEvent,
                 set: (value: any) => {
@@ -174,8 +172,6 @@ export function createNsisUpdaterService({
                     state.latestUpdateInfo = value;
                 }
             },
-            releasePageUrl,
-            summarizeUpdateState,
             updater: state.updater
         });
 
@@ -208,13 +204,6 @@ export function createNsisUpdaterService({
                 state.updaterFeedKey = desiredFeedKey;
             }
 
-            await configureDifferentialDownload(nsisUpdater, {
-                currentVersion: app.getVersion(),
-                feedOverride,
-                runtime,
-                appendUpdateLog,
-                VERBOSE_UPDATE_LOG
-            });
             if (VERBOSE_UPDATE_LOG) {
                 await appendUpdateLog(`nsis-updater feed-config current=${app.getVersion()} runtime=${runtime.channel} provider=generic url=${feedOverride.url} target=${normalizeText(feedOverride.release?.version, '')} tag=${normalizeText(feedOverride.release?.tagName, '')}`);
             }
@@ -225,13 +214,6 @@ export function createNsisUpdaterService({
         }
 
         state.updaterFeedKey ??= runtime.usesDevConfig ? 'dev-config' : `publish:${runtime.provider}`;
-        await configureDifferentialDownload(nsisUpdater, {
-            currentVersion: app.getVersion(),
-            feedOverride: null,
-            runtime,
-            appendUpdateLog,
-            VERBOSE_UPDATE_LOG
-        });
         if (VERBOSE_UPDATE_LOG) {
             await appendUpdateLog(`nsis-updater feed-config current=${app.getVersion()} runtime=${runtime.channel} provider=${runtime.provider} mode=${runtime.usesDevConfig ? 'dev-config' : 'publish-config'}`);
         }

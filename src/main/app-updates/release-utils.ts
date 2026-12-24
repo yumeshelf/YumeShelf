@@ -1,5 +1,3 @@
-import * as path from 'node:path';
-
 export function extractVersion(tagName: string | null | undefined): string {
     const value = String(tagName || '').trim();
     return value.replace(/^v/i, '');
@@ -70,11 +68,6 @@ export function isPrereleaseVersion(value: string | null | undefined): boolean {
 
 export function shouldIncludePrereleaseReleases(...versions: string[]): boolean {
     return versions.some(version => isPrereleaseVersion(version));
-}
-
-export function firstHexDigest(text: string | null | undefined): string | null {
-    const match = /\b[a-f0-9]{64}\b/i.exec(String(text || ''));
-    return match ? match[0].toLowerCase() : null;
 }
 
 export function readAssetLabel(asset: any): string {
@@ -166,35 +159,4 @@ export function formatStackedReleaseNotes(releases: any[]): string {
             return `## ${getReleaseDisplayName(release)}\n\n${body}`;
         })
         .join('\n\n---\n\n');
-}
-
-export function isPortableExeAsset(asset: any, version: string): boolean {
-    const candidates = [readAssetName(asset), readAssetLabel(asset)].map(value => value.toLowerCase());
-    return candidates.some((value) => value.includes('yumeshelf')
-        && value.includes(version.toLowerCase())
-        && value.endsWith('.exe')
-        && !value.endsWith('.exe.sha256'));
-}
-
-export function isNsisInstallerAsset(asset: any, version: string): boolean {
-    const candidates = [readAssetName(asset), readAssetLabel(asset)].map(value => value.toLowerCase());
-    return candidates.some((value) => value.includes('yumeshelf')
-        && value.includes('setup')
-        && value.includes(version.toLowerCase())
-        && value.endsWith('.exe')
-        && !value.endsWith('.exe.sha256'));
-}
-
-export function isChecksumAsset(asset: any, version: string, artifactKind: string): boolean {
-    const candidates = [readAssetName(asset), readAssetLabel(asset)].map(value => value.toLowerCase());
-    return candidates.some((value) => value.includes('yumeshelf')
-        && (artifactKind !== 'nsis-installer' || value.includes('setup'))
-        && value.includes(version.toLowerCase())
-        && value.endsWith('.exe.sha256'));
-}
-
-export function inferExecutableArtifactKind(filePath: string): string {
-    const fileName = path.basename(String(filePath || '')).toLowerCase();
-    if (!fileName.endsWith('.exe')) return 'unknown';
-    return fileName.includes('setup') ? 'nsis-installer' : 'portable-exe';
 }

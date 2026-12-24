@@ -1,6 +1,3 @@
-import * as fsSync from 'node:fs';
-import * as path from 'node:path';
-
 export interface PortableEnvironment {
     detected: boolean;
     explicitPortableExe: string;
@@ -78,52 +75,5 @@ export function resolveRuntimeUpdateStrategy(app: any, isFakeVersionRun: () => b
         manualFallbackReason: 'not-packaged',
         supportsInPlaceApply: false,
         supportsUpdater: false
-    };
-}
-
-export function probeWritableDir(dirPath: string): { ok: boolean; reason: string | null } {
-    const stamp = `${process.pid}-${Date.now()}`;
-    const sourcePath = path.join(dirPath, `yumeshelf-update-probe-${stamp}.tmp`);
-    const targetPath = path.join(dirPath, `yumeshelf-update-probe-${stamp}.moved.tmp`);
-    try {
-        fsSync.mkdirSync(dirPath, { recursive: true });
-        fsSync.writeFileSync(sourcePath, 'ok');
-        fsSync.renameSync(sourcePath, targetPath);
-        fsSync.unlinkSync(targetPath);
-        return { ok: true, reason: null };
-    } catch (error: any) {
-        return {
-            ok: false,
-            reason: String(error?.code || 'not-writable').toLowerCase()
-        };
-    }
-}
-
-export function resolvePortableExecutablePath(app: any): { exePath: string; dirPath: string; source: string } {
-    const portableEnvironment = readPortableEnvironment();
-    if (portableEnvironment.explicitPortableExe && fsSync.existsSync(portableEnvironment.explicitPortableExe)) {
-        return {
-            exePath: portableEnvironment.explicitPortableExe,
-            dirPath: path.dirname(portableEnvironment.explicitPortableExe),
-            source: 'portable-env-file'
-        };
-    }
-
-    if (portableEnvironment.portableDir && portableEnvironment.portableAppFilename) {
-        const candidatePath = path.join(portableEnvironment.portableDir, `${portableEnvironment.portableAppFilename}.exe`);
-        if (fsSync.existsSync(candidatePath)) {
-            return {
-                exePath: candidatePath,
-                dirPath: portableEnvironment.portableDir,
-                source: 'portable-env-dir'
-            };
-        }
-    }
-
-    const defaultExePath = app.getPath('exe');
-    return {
-        exePath: defaultExePath,
-        dirPath: path.dirname(defaultExePath),
-        source: 'app-exe'
     };
 }
