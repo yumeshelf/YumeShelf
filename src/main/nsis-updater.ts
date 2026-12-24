@@ -115,8 +115,8 @@ export function createNsisUpdaterService({
 
     const stateFiles = createStateFiles({
         appendUpdateLog,
-        ensureDir,
         normalizeDownloadedState,
+        targetPlatform,
         updateCacheDir,
         verifyInstallerHash: sha512FileBase64
     });
@@ -147,7 +147,6 @@ export function createNsisUpdaterService({
         appendUpdateLog,
         delay,
         emitStatus,
-        ensureDir,
         postUpdateMarkerFile,
         releasePageUrl
     });

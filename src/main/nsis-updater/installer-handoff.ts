@@ -1,16 +1,25 @@
-import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import { BrowserWindow } from 'electron';
+import { writeAtomicJson, type AtomicWriteOptions } from '../core/shared-io';
 import { normalizeText } from './runtime';
 import { pickReleaseName, pickReleaseNotes } from './update-info';
+
+export interface PostUpdateMarkerMetadata {
+    schemaVersion: 1;
+    fromVersion: string;
+    installedAt: string;
+    releaseName: string;
+    releaseNotes: string;
+    releaseUrl: string;
+    toVersion: string;
+}
 
 export interface InstallerHandoffConfig {
     app: any;
     appendUpdateLog: (message: string) => any;
+    atomicWriteOptions?: AtomicWriteOptions;
     delay: (ms: number) => Promise<void>;
     emitStatus: (payload: any) => void;
-    ensureDir: (dirPath: string) => Promise<void>;
+    getAllWindows?: () => Array<{ isDestroyed(): boolean; hide(): void }>;
     postUpdateMarkerFile: string;
     releasePageUrl: string;
 }
@@ -27,9 +36,10 @@ export interface LaunchInstallerOptions {
 export function createInstallerHandoff({
     app,
     appendUpdateLog,
+    atomicWriteOptions,
     delay,
     emitStatus,
-    ensureDir,
+    getAllWindows,
     postUpdateMarkerFile,
     releasePageUrl
 }: InstallerHandoffConfig) {
@@ -47,7 +57,8 @@ export function createInstallerHandoff({
 
         // Hide all active windows to avoid visual glitches or frozen white screens during handover
         try {
-            BrowserWindow.getAllWindows().forEach(w => {
+            const windows = (getAllWindows ?? (() => (require('electron') as typeof import('electron')).BrowserWindow.getAllWindows()))();
+            windows.forEach(w => {
                 if (w && !w.isDestroyed()) {
                     w.hide();
                 }
@@ -91,8 +102,9 @@ export function createInstallerHandoff({
         }
     }
 
-    function buildReleaseMetadata(updateInfo: any, override: any = {}) {
+    function buildReleaseMetadata(updateInfo: any, override: any = {}): PostUpdateMarkerMetadata {
         return {
+            schemaVersion: 1 as const,
             installedAt: new Date().toISOString(),
             releaseName: normalizeText(override.releaseName || pickReleaseName(updateInfo), ''),
             releaseNotes: normalizeText(override.releaseNotes || pickReleaseNotes(updateInfo), ''),
@@ -102,9 +114,8 @@ export function createInstallerHandoff({
         };
     }
 
-    async function writePostUpdateMarker(metadata: any) {
-        await ensureDir(path.dirname(postUpdateMarkerFile));
-        await fs.writeFile(postUpdateMarkerFile, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+    async function writePostUpdateMarker(metadata: PostUpdateMarkerMetadata) {
+        await writeAtomicJson(postUpdateMarkerFile, metadata, atomicWriteOptions);
     }
 
     interface PrepareOptions {

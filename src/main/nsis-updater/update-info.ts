@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as fsSync from 'node:fs';
 import { normalizeText } from './runtime';
+import type { DownloadedState } from './state-files';
 
 export function pickReleaseName(updateInfo: any): string {
     return normalizeText(updateInfo?.releaseName || updateInfo?.version || '', '');
@@ -36,8 +37,9 @@ export async function sha512FileBase64(filePath: string): Promise<string> {
     });
 }
 
-export function buildDownloadedState(updateInfo: any, installerPath: string, releaseUrl: string) {
+export function buildDownloadedState(updateInfo: any, installerPath: string, releaseUrl: string): DownloadedState {
     return {
+        schemaVersion: 1 as const,
         downloadedAt: new Date().toISOString(),
         expectedSha512: pickExpectedSha512(updateInfo),
         installerPath: String(installerPath),
@@ -48,10 +50,13 @@ export function buildDownloadedState(updateInfo: any, installerPath: string, rel
     };
 }
 
-export function normalizeDownloadedState(raw: any) {
+export function normalizeDownloadedState(raw: any): DownloadedState | null {
     if (!raw || typeof raw !== 'object') return null;
+    const schemaVersion = raw.schemaVersion === undefined ? 1 : raw.schemaVersion;
+    if (schemaVersion !== 1) return null;
     if (!raw.version || !raw.installerPath) return null;
     return {
+        schemaVersion: 1 as const,
         downloadedAt: normalizeText(raw.downloadedAt, null),
         expectedSha512: normalizeText(raw.expectedSha512, null),
         installerPath: String(raw.installerPath),

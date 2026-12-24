@@ -1,6 +1,13 @@
 import * as fs from 'node:fs/promises';
-import * as fsSync from 'node:fs';
 import * as path from 'node:path';
+import { isPlainObject } from '../../shared/object-guards';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+import {
+    isSubsumedBy,
+    normalizePathForPlatform,
+    type PlatformInput
+} from '../../shared/path-subsumption';
+import { quarantineCorruptFile, writeAtomicJson } from '../core/shared-io';
 
 export interface UpdaterState {
     updater: any;
@@ -22,6 +29,7 @@ export interface UpdaterStateFiles {
 }
 
 export interface DownloadedState {
+    schemaVersion: 1;
     downloadedAt: string | null;
     expectedSha512: string | null;
     installerPath: string;
@@ -33,61 +41,204 @@ export interface DownloadedState {
 
 export interface StateFilesConfig {
     appendUpdateLog: (message: string) => any;
-    ensureDir: (dirPath: string) => Promise<void>;
     normalizeDownloadedState: (raw: any) => DownloadedState | null;
+    readFile?: (filePath: string, encoding: BufferEncoding) => Promise<string>;
+    targetPlatform?: PlatformInput;
     updateCacheDir: string;
     verifyInstallerHash: (filePath: string) => Promise<string>;
 }
 
-async function readJson(filePath: string): Promise<any> {
-    try {
-        return JSON.parse(await fs.readFile(filePath, 'utf8'));
-    } catch {
-        return null;
+function getErrorCode(error: unknown): string {
+    if (typeof error !== 'object' || error === null) return '';
+    return String((error as { code?: unknown }).code ?? '');
+}
+
+function getErrorMessage(error: unknown): string {
+    const chain = extractSanitizedCauseChain(error);
+    if (chain.length > 0 && chain[0]?.message) {
+        return chain[0].message;
     }
+    const errObj = typeof error === 'object' && error !== null
+        ? (error as { message?: unknown })
+        : null;
+    return sanitizeUserPaths(String(errObj?.message ?? error ?? ''));
+}
+
+function isContainedInCacheDir(installerPath: string, cacheDir: string, platform?: PlatformInput): boolean {
+    return (
+        isSubsumedBy(installerPath, cacheDir, platform) &&
+        normalizePathForPlatform(installerPath, platform) !== normalizePathForPlatform(cacheDir, platform)
+    );
 }
 
 export function createStateFiles({
     appendUpdateLog,
-    ensureDir,
     normalizeDownloadedState,
+    readFile,
+    targetPlatform,
     updateCacheDir,
     verifyInstallerHash
 }: StateFilesConfig) {
     const downloadedStateFile = path.join(updateCacheDir, 'nsis-downloaded-state.json');
     const deferredInstallStateFile = path.join(updateCacheDir, 'nsis-deferred-install.json');
+    const readFileFn = readFile ?? ((p: string, enc: BufferEncoding) => fs.readFile(p, enc));
 
-    async function writeJson(filePath: string, value: any): Promise<void> {
-        await ensureDir(path.dirname(filePath));
-        await fs.writeFile(filePath, JSON.stringify(value, null, 2), 'utf8');
+    async function readStateJson(filePath: string): Promise<unknown> {
+        let rawText: string;
+        try {
+            rawText = await readFileFn(filePath, 'utf8');
+        } catch (error: unknown) {
+            const code = getErrorCode(error);
+            if (code === 'ENOENT') {
+                return null;
+            }
+            await appendUpdateLog(
+                `state-file read-failed path=${sanitizeUserPaths(filePath)} code=${code || 'unknown'} error=${getErrorMessage(error)}`
+            );
+            return null;
+        }
+
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(rawText.replace(/^\uFEFF/, ''));
+        } catch (error: unknown) {
+            if (error instanceof SyntaxError) {
+                await appendUpdateLog(
+                    `state-file corrupt-json path=${sanitizeUserPaths(filePath)} error=${getErrorMessage(error)}`
+                );
+                await quarantineCorruptFile(filePath);
+                return null;
+            }
+            const code = getErrorCode(error);
+            await appendUpdateLog(
+                `state-file read-failed path=${sanitizeUserPaths(filePath)} code=${code || 'unknown'} error=${getErrorMessage(error)}`
+            );
+            return null;
+        }
+
+        if (!isPlainObject(parsed)) {
+            await appendUpdateLog(`state-file invalid-root path=${sanitizeUserPaths(filePath)}`);
+            await quarantineCorruptFile(filePath);
+            return null;
+        }
+        return parsed;
+    }
+
+    async function readNormalizedStateFile(
+        filePath: string,
+        logPrefix: 'downloaded-state' | 'deferred-install'
+    ): Promise<DownloadedState | null> {
+        const raw = await readStateJson(filePath);
+        if (!raw) return null;
+        if (isPlainObject(raw) && raw.schemaVersion !== undefined && raw.schemaVersion !== 1) {
+            await appendUpdateLog(
+                `${logPrefix} unsupported-schema-version path=${sanitizeUserPaths(filePath)} version=${String(raw.schemaVersion)}`
+            );
+            return null;
+        }
+        return normalizeDownloadedState(raw);
+    }
+
+    async function removeStateFile(
+        filePath: string,
+        logPrefix: 'downloaded-state' | 'deferred-install'
+    ): Promise<void> {
+        try {
+            await fs.unlink(filePath);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null
+                ? (error as { code?: unknown; message?: unknown })
+                : null;
+            const code = String(errObj?.code ?? '');
+            if (code !== 'ENOENT') {
+                await appendUpdateLog(
+                    `${logPrefix} clear-failed path=${sanitizeUserPaths(filePath)} code=${code || 'unknown'} error=${sanitizeUserPaths(String(errObj?.message ?? error ?? ''))}`
+                );
+            }
+        }
+    }
+
+    async function validateInstallerState(
+        state: DownloadedState,
+        logPrefix: 'downloaded-state' | 'deferred-install',
+        clearState: () => Promise<void>
+    ): Promise<DownloadedState | null> {
+        const safePath = sanitizeUserPaths(state.installerPath);
+        if (!isContainedInCacheDir(state.installerPath, updateCacheDir, targetPlatform)) {
+            await appendUpdateLog(`${logPrefix} stale-path-outside-cache path=${safePath}`);
+            await clearState();
+            return null;
+        }
+        if (!state.expectedSha512) {
+            await appendUpdateLog(`${logPrefix} stale-missing-checksum path=${safePath}`);
+            await clearState();
+            return null;
+        }
+        try {
+            await fs.access(state.installerPath);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null
+                ? (error as { code?: unknown; message?: unknown })
+                : null;
+            const code = String(errObj?.code ?? '');
+            if (code === 'ENOENT') {
+                await appendUpdateLog(`${logPrefix} stale-missing-installer path=${safePath}`);
+            } else {
+                await appendUpdateLog(
+                    `${logPrefix} stale-access-error path=${safePath} code=${code || 'unknown'} error=${sanitizeUserPaths(String(errObj?.message ?? error ?? ''))}`
+                );
+            }
+            await clearState();
+            return null;
+        }
+        let digest: string;
+        try {
+            digest = await verifyInstallerHash(state.installerPath);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null
+                ? (error as { code?: unknown; message?: unknown })
+                : null;
+            const code = String(errObj?.code ?? '');
+            if (code === 'ENOENT') {
+                await appendUpdateLog(`${logPrefix} stale-missing-installer path=${safePath}`);
+            } else {
+                await appendUpdateLog(
+                    `${logPrefix} stale-hash-error path=${safePath} code=${code || 'unknown'} error=${sanitizeUserPaths(String(errObj?.message ?? error ?? ''))}`
+                );
+            }
+            await clearState();
+            return null;
+        }
+        if (digest !== state.expectedSha512) {
+            await appendUpdateLog(`${logPrefix} stale-signature-mismatch path=${safePath}`);
+            await clearState();
+            return null;
+        }
+        return state;
     }
 
     async function readDownloadedState(): Promise<DownloadedState | null> {
-        return normalizeDownloadedState(await readJson(downloadedStateFile));
+        return readNormalizedStateFile(downloadedStateFile, 'downloaded-state');
     }
 
     async function writeDownloadedState(state: DownloadedState): Promise<void> {
-        await writeJson(downloadedStateFile, state);
+        await writeAtomicJson(downloadedStateFile, state);
     }
 
     async function clearDownloadedState(): Promise<void> {
-        try {
-            await fs.unlink(downloadedStateFile);
-        } catch {}
+        await removeStateFile(downloadedStateFile, 'downloaded-state');
     }
 
     async function readDeferredInstallState(): Promise<DownloadedState | null> {
-        return normalizeDownloadedState(await readJson(deferredInstallStateFile));
+        return readNormalizedStateFile(deferredInstallStateFile, 'deferred-install');
     }
 
     async function writeDeferredInstallState(state: DownloadedState): Promise<void> {
-        await writeJson(deferredInstallStateFile, state);
+        await writeAtomicJson(deferredInstallStateFile, state);
     }
 
     async function clearDeferredInstallState(): Promise<void> {
-        try {
-            await fs.unlink(deferredInstallStateFile);
-        } catch {}
+        await removeStateFile(deferredInstallStateFile, 'deferred-install');
     }
 
     async function getValidatedDownloadedStateForVersion(version: string): Promise<DownloadedState | null> {
@@ -97,30 +248,13 @@ export function createStateFiles({
             await clearDownloadedState();
             return null;
         }
-        if (!fsSync.existsSync(state.installerPath)) {
-            await clearDownloadedState();
-            return null;
-        }
-        return state;
+        return validateInstallerState(state, 'downloaded-state', clearDownloadedState);
     }
 
     async function getValidatedDeferredInstallState(): Promise<DownloadedState | null> {
         const state = await readDeferredInstallState();
         if (!state) return null;
-        if (!fsSync.existsSync(state.installerPath)) {
-            await appendUpdateLog(`deferred-install stale-missing-installer path=${state.installerPath}`);
-            await clearDeferredInstallState();
-            return null;
-        }
-        if (state.expectedSha512) {
-            const digest = await verifyInstallerHash(state.installerPath);
-            if (digest !== state.expectedSha512) {
-                await appendUpdateLog(`deferred-install stale-signature-mismatch path=${state.installerPath}`);
-                await clearDeferredInstallState();
-                return null;
-            }
-        }
-        return state;
+        return validateInstallerState(state, 'deferred-install', clearDeferredInstallState);
     }
 
     return {
