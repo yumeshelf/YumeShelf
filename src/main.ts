@@ -10,7 +10,7 @@ import { runStartupProfileMigrationGate } from './main/core/profile-migration';
 import { createCategoryState } from './main/category-state';
 import { applyVersionOverride, registerPrivilegedSchemes, logBootDiagnostics } from './main/core/runtime-bootstrap';
 import { installSafeConsole } from './main/core/safe-console';
-import { compareNumericVersions } from './shared/version-utils';
+import { compareAppReleaseVersions } from './main/app-updates/release-utils';
 import { createIconPipeline } from './main/icon-pipeline/service';
 import { registerMainIpc } from './main/ipc/register';
 import { createInstallHandoffService } from './main/install-handoff';
@@ -78,7 +78,7 @@ const languagePackServices = createLanguagePackServices({
 const appUpdateServices = createAppUpdateServices({
     app,
     broadcastStatus: createStatusBroadcaster('app-update-status'),
-    compareVersions: compareNumericVersions,
+    compareVersions: compareAppReleaseVersions,
     openExternalUrl: (url: string) => shell.openExternal(url),
     startupNetworkTimeoutMs: 3500
 });
