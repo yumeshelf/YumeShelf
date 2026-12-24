@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.5.3] - 2026-12-24 — released
+
+### What Changed
+- Save folder detection now uses one consistent Wine, Proton, and Steam prefix path logic.
+- Save updates now accept special-character tab IDs and reject invalid batches instead of partially saving.
+- Save-mapping reads and legacy migrations now run asynchronously without blocking the app.
+- Hardened save-patch parsing and arithmetic inputs against malformed keys and deeply nested expressions.
+
+### For the Nerds
+- [resolver] Unified Wine, Proton, Steam, and Flatpak prefix discovery in `StandardEnvironmentPaths` with platform-scoped `pathApi`, segment-boundary `/drive_c` extraction (with POSIX and bare Windows drive-letter root guards), and `<prefix>/drive_c/users` filtering; delegated `NodeFileSystemProvider` to it; added `engine-taxonomy.ts` (`resolveGameSaveFolder`) and removed `src/main/save-folder-resolver/`.
+- [save-codecs] Added canonical `parseSaveUpdateKey` / `isValidSaveUpdateKey` (rejecting C0/DEL control characters and prototype-pollution segments) across `applySaveUpdates`, `SaveEditorIpcController`, and `save-patch-dsl`; extracted RPG Maker MV/MZ and Wolf RPG metadata extractors over `IFileSystem` with a single instance-scoped LRU(16) metadata cache; removed 15 pass-through format wrappers (retaining `unity-mono-bin.ts` behind `strategyOverrides` for Epic 30.2) and 3 obsolete manual test scripts.
+- [save-editor] Added read-only-preserving `IWritableFileSystem` and `createNodeWritableFileSystem`, relocated `es3-recovery.ts`, `sweepOrphanedTmpFiles`, async `SaveMappingLoader` (per-`mappingPath` NFC mutex, atomic sibling writes, `safeJsonParse`, containment checks), and `SaveWorkspaceEngine` (single-owner `#private` key caches, finite `exeMtimeMs` checks, runtime `password` stripping, cancellation gates) into `@yumeshelf/engine`; reduced `src/main/save-editor/index.ts` to a zero-`electron` host adapter, hardened `www/language_config.json` path containment and `manualPassword` log redaction, switched `translation-cache.ts` to `../core/resilient-rename`, and removed `src/main/save-editor/{engine,es3-recovery,fs-utils,mapping-manager}.ts`.
+- [save-patch] Extracted browser-safe `@yumeshelf/engine/save-patch` (`save-patch-dsl`, bounded `evaluateArithmeticExpression`, field classifiers) with object-map `tsup` output, updated resolver configs, allowlisted the subpath plus exact `update-key.ts` and `sanitize.ts` matches in `vite.config.ts`, and rewired renderer consumers.
+
+---
+
 ## [3.5.2] - 2026-12-24 — released
 
 ### What Changed
