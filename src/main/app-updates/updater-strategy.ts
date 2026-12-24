@@ -65,7 +65,6 @@ export interface AppUpdaterActionResult {
     installerPath?: string;
     artifactPath?: string;
     update?: AppUpdateSummary;
-    [key: string]: any;
 }
 
 export interface AppUpdaterReleaseMetadata {
@@ -87,7 +86,6 @@ export interface AppUpdaterStrategyOptions {
     feedUrl?: string;
     resolveFeedOverride?: (options: { currentVersion: string; runtime: FeedRuntimeInfo }) => Promise<PackagedFeedOverride | null>;
     compareVersions?: (a: string, b: string) => number;
-    execCommand?: (command: string, args: string[], options?: Record<string, unknown>) => Promise<{ stdout: string; stderr: string; exitCode?: number }>;
     downloadTimeoutMs?: number;
     fetch?: typeof fetch;
     downloadFile?: typeof downloadFile;
