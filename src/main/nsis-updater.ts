@@ -1,28 +1,84 @@
+import * as http from 'node:http';
+import * as https from 'node:https';
 import { NsisUpdater } from 'electron-updater';
-import { createInstallerHandoff } from './nsis-updater/installer-handoff';
-import { resolveUpdaterRuntime, delay, isFakeVersionRun, normalizeText, toBoolean } from './nsis-updater/runtime';
-import { createStateFiles } from './nsis-updater/state-files';
-import { normalizeDownloadedState, sha512FileBase64 } from './nsis-updater/update-info';
+import type { downloadFile, DownloadFileFs } from './core/http-download';
+import type { PlatformInput } from '../shared/path-subsumption';
+import {
+    sanitizeHttpsReleaseUrl,
+    type AppUpdateSummary,
+    type AppUpdateSummaryInput,
+    type DeferredInstallPrepareResult,
+    type DeferredInstallRunResult
+} from './app-updates/release-utils';
+import type { AppUpdateStatusPayload } from '../shared/types/ipc';
+import type { CheckUpdateResult } from './nsis-updater/check';
+import type { DownloadReleaseMetadata } from './nsis-updater/download';
+import type { InstallActionResult, ScheduleInstallResult } from './nsis-updater/install';
+import { createInstallerHandoff, type ReleaseMetadataOverride } from './nsis-updater/installer-handoff';
+import { formatSanitizedErrorForLog } from '../shared/path-sanitizer';
+import {
+    createUpdaterLogger,
+    delay,
+    formatFeedConfigLog,
+    isFakeVersionRun,
+    normalizeText,
+    resolveUpdaterRuntime,
+    toBoolean,
+    type UpdaterRuntimeInfo
+} from './nsis-updater/runtime';
+import {
+    createStateFiles,
+    type DownloadedState,
+    type DownloadUpdateActionResult,
+    type FeedOverride,
+    type NsisUpdaterWithRuntime,
+    type UpdaterState
+} from './nsis-updater/state-files';
+import { normalizeDownloadedState, sha512FileBase64, type NsisUpdateInfoLike } from './nsis-updater/update-info';
 import { attachUpdaterEventLogging } from './nsis-updater/updater-events';
-import { configureDifferentialDownload } from './nsis-updater/cache-inputs';
 import { setupUpdateFlow } from './nsis-updater/update-flow';
 
 export { isFakeVersionRun };
 
 const VERBOSE_UPDATE_LOG = process.env.YUMESHELF_UPDATE_DEBUG === '1';
 
+export interface NsisUpdaterAppLike extends Pick<Electron.App, 'getVersion' | 'quit'> {
+    isPackaged: boolean;
+}
+
 export interface NsisUpdaterServiceConfig {
-    app: any;
-    appendUpdateLog: (message: string) => any;
-    broadcastStatus: (payload: any) => void;
+    app: NsisUpdaterAppLike;
+    appendUpdateLog: (message: string) => Promise<void> | void;
+    broadcastStatus: (payload: AppUpdateStatusPayload) => void;
     compareVersions: (a: string, b: string) => number;
     ensureDir: (dirPath: string) => Promise<void>;
     releasePageUrl: string;
-    resolveFeedOverride?: (options: any) => Promise<any>;
+    resolveFeedOverride?: (options: { currentVersion: string; runtime: UpdaterRuntimeInfo }) => Promise<FeedOverride | null>;
     updateCacheDir: string;
     postUpdateMarkerFile: string;
-    fetch?: typeof fetch;
+    downloadFileImpl?: typeof downloadFile;
+    httpClient?: Pick<typeof http, 'get'>;
+    httpsClient?: Pick<typeof https, 'get'>;
+    downloadFs?: DownloadFileFs;
+    renameFn?: (src: string, dest: string) => Promise<void>;
+    targetPlatform?: PlatformInput;
     downloadTimeoutMs?: number;
+    verboseUpdateLog?: boolean;
+}
+
+export interface NsisUpdaterService {
+    beginDeferredInstallOnLaunch: () => Promise<DeferredInstallRunResult>;
+    checkForUpdates: () => Promise<CheckUpdateResult>;
+    clearDeferredInstallState: () => Promise<void>;
+    createUpdater: () => NsisUpdaterWithRuntime;
+    downloadUpdate: (releaseMetadata?: DownloadReleaseMetadata) => Promise<DownloadUpdateActionResult>;
+    installDownloadedUpdateNow: (releaseMetadata?: ReleaseMetadataOverride) => Promise<InstallActionResult>;
+    prepareDeferredInstallOnLaunch: () => Promise<DeferredInstallPrepareResult>;
+    readDeferredInstallState: () => Promise<DownloadedState | null>;
+    resolveRuntime: () => UpdaterRuntimeInfo;
+    runDeferredInstallOnLaunch: () => Promise<DeferredInstallRunResult>;
+    scheduleInstallOnNextLaunch: (releaseMetadata?: ReleaseMetadataOverride) => Promise<ScheduleInstallResult>;
+    summarizeUpdateState: (updateState?: AppUpdateSummaryInput | null) => AppUpdateSummary;
 }
 
 export function createNsisUpdaterService({
@@ -35,11 +91,18 @@ export function createNsisUpdaterService({
     resolveFeedOverride,
     updateCacheDir,
     postUpdateMarkerFile,
-    fetch,
-    downloadTimeoutMs
-}: NsisUpdaterServiceConfig) {
+    downloadFileImpl,
+    httpClient,
+    httpsClient,
+    downloadFs,
+    renameFn,
+    targetPlatform,
+    downloadTimeoutMs,
+    verboseUpdateLog: verboseUpdateLogOption
+}: NsisUpdaterServiceConfig): NsisUpdaterService {
+    const verboseUpdateLog = verboseUpdateLogOption ?? VERBOSE_UPDATE_LOG;
     // Shared State Contract
-    const state: any = {
+    const state: UpdaterState = {
         updater: null,
         latestUpdateInfo: null,
         latestDownloadedEvent: null,
@@ -47,50 +110,27 @@ export function createNsisUpdaterService({
         updaterFeedKey: null
     };
 
-    function resolveRuntime() {
+    function resolveRuntime(): UpdaterRuntimeInfo {
         return resolveUpdaterRuntime(app, isFakeVersionRun);
     }
 
-    function forward(level: string, message: any) {
-        if (level === 'debug' && !VERBOSE_UPDATE_LOG) return;
-        const text = normalizeText(message, '');
-        if (!text) return;
-        void appendUpdateLog(`nsis-updater:${level} ${text}`);
-    }
-
-    function createUpdaterLogger() {
+    function summarizeUpdateState(updateState: AppUpdateSummaryInput | null = {}): AppUpdateSummary {
+        const s = updateState ?? {};
         return {
-            debug(message: any) {
-                forward('debug', message);
-            },
-            error(message: any) {
-                forward('error', message);
-            },
-            info(message: any) {
-                forward('info', message);
-            },
-            warn(message: any) {
-                forward('warn', message);
-            }
+            available: toBoolean(s.available),
+            canSelfUpdate: toBoolean(s.canSelfUpdate),
+            deferredUntilNextLaunch: toBoolean(s.deferredUntilNextLaunch),
+            downloadable: toBoolean(s.downloadable),
+            downloadReady: toBoolean(s.downloadReady),
+            releaseName: normalizeText(s.releaseName, ''),
+            releaseNotes: normalizeText(s.releaseNotes, ''),
+            releaseUrl: sanitizeHttpsReleaseUrl(s.releaseUrl, releasePageUrl),
+            selfApplicable: toBoolean(s.selfApplicable),
+            version: normalizeText(s.version, '')
         };
     }
 
-    function summarizeUpdateState(updateState: any = {}) {
-        return {
-            available: toBoolean(updateState.available),
-            canSelfUpdate: toBoolean(updateState.canSelfUpdate),
-            deferredUntilNextLaunch: toBoolean(updateState.deferredUntilNextLaunch),
-            downloadable: toBoolean(updateState.downloadable),
-            downloadReady: toBoolean(updateState.downloadReady),
-            releaseName: normalizeText(updateState.releaseName, ''),
-            releaseNotes: normalizeText(updateState.releaseNotes, ''),
-            releaseUrl: normalizeText(updateState.releaseUrl, releasePageUrl),
-            selfApplicable: toBoolean(updateState.selfApplicable),
-            version: normalizeText(updateState.version, '')
-        };
-    }
-
-    function emitStatus(payload: any) {
+    function emitStatus(payload: AppUpdateStatusPayload): void {
         if (typeof broadcastStatus === 'function') {
             broadcastStatus({
                 scope: 'app-update',
@@ -102,8 +142,8 @@ export function createNsisUpdaterService({
 
     const stateFiles = createStateFiles({
         appendUpdateLog,
-        ensureDir,
         normalizeDownloadedState,
+        targetPlatform,
         updateCacheDir,
         verifyInstallerHash: sha512FileBase64
     });
@@ -113,7 +153,7 @@ export function createNsisUpdaterService({
         readDeferredInstallState
     } = stateFiles;
 
-    function summarizeReadyUpdateFromState(stateObj: any, patch: any = {}) {
+    function summarizeReadyUpdateFromState(stateObj: DownloadedState, patch: Partial<AppUpdateSummary> = {}): AppUpdateSummary {
         return summarizeUpdateState({
             available: true,
             canSelfUpdate: true,
@@ -134,57 +174,57 @@ export function createNsisUpdaterService({
         appendUpdateLog,
         delay,
         emitStatus,
-        ensureDir,
         postUpdateMarkerFile,
         releasePageUrl
     });
 
-    function createUpdater() {
+    function createUpdater(): NsisUpdaterWithRuntime {
         if (state.updater) return state.updater;
 
-        state.updater = new NsisUpdater();
-        state.updater.logger = createUpdaterLogger();
-        state.updater.autoDownload = false;
-        state.updater.autoInstallOnAppQuit = false;
-        state.updater.autoRunAppAfterInstall = true;
-        state.updater.allowPrerelease = String(app.getVersion() || '').includes('-');
-        state.updater.disableWebInstaller = true;
+        const updater: NsisUpdaterWithRuntime = new NsisUpdater();
+        state.updater = updater;
+        updater.logger = createUpdaterLogger(appendUpdateLog, verboseUpdateLog);
+        updater.autoDownload = false;
+        updater.autoInstallOnAppQuit = false;
+        updater.autoRunAppAfterInstall = true;
+        updater.allowPrerelease = String(app.getVersion() || '').includes('-');
+        updater.disableWebInstaller = true;
 
         const runtime = resolveUpdaterRuntime(app, isFakeVersionRun);
         if (runtime.usesDevConfig) {
-            state.updater.forceDevUpdateConfig = true;
+            updater.forceDevUpdateConfig = true;
         }
-        state.updater.__yumeshelfRuntime = runtime;
+        updater.__yumeshelfRuntime = runtime;
 
-        if (VERBOSE_UPDATE_LOG) {
-            void appendUpdateLog(`nsis-updater created current=${app.getVersion()} allowPrerelease=${state.updater.allowPrerelease}`);
+        if (verboseUpdateLog) {
+            void appendUpdateLog(`nsis-updater created current=${app.getVersion()} allowPrerelease=${updater.allowPrerelease}`);
         }
         attachUpdaterEventLogging({
             appendUpdateLog,
-            emitStatus,
             latestDownloadedEventRef: {
                 get: () => state.latestDownloadedEvent,
-                set: (value: any) => {
+                set: (value: unknown) => {
                     state.latestDownloadedEvent = value;
                 }
             },
             latestUpdateInfoRef: {
                 get: () => state.latestUpdateInfo,
-                set: (value: any) => {
+                set: (value: NsisUpdateInfoLike | null) => {
                     state.latestUpdateInfo = value;
                 }
             },
-            releasePageUrl,
-            summarizeUpdateState,
-            updater: state.updater
+            updater
         });
 
-        return state.updater;
+        return updater;
     }
 
-    async function configureUpdaterFeed(runtime: any) {
+    async function configureUpdaterFeed(runtime: UpdaterRuntimeInfo): Promise<{
+        feedOverride: FeedOverride | null;
+        updater: NsisUpdaterWithRuntime;
+    }> {
         const nsisUpdater = createUpdater();
-        let feedOverride: any = null;
+        let feedOverride: FeedOverride | null = null;
 
         if (typeof resolveFeedOverride === 'function') {
             try {
@@ -192,8 +232,8 @@ export function createNsisUpdaterService({
                     currentVersion: app.getVersion(),
                     runtime
                 });
-            } catch (error) {
-                await appendUpdateLog(`nsis-updater feed-override-error error=${String((error as any)?.stack || error || '')}`);
+            } catch (error: unknown) {
+                await appendUpdateLog(`nsis-updater feed-override-error error=${formatSanitizedErrorForLog(error)}`);
             }
         }
 
@@ -208,15 +248,14 @@ export function createNsisUpdaterService({
                 state.updaterFeedKey = desiredFeedKey;
             }
 
-            await configureDifferentialDownload(nsisUpdater, {
-                currentVersion: app.getVersion(),
-                feedOverride,
-                runtime,
-                appendUpdateLog,
-                VERBOSE_UPDATE_LOG
-            });
-            if (VERBOSE_UPDATE_LOG) {
-                await appendUpdateLog(`nsis-updater feed-config current=${app.getVersion()} runtime=${runtime.channel} provider=generic url=${feedOverride.url} target=${normalizeText(feedOverride.release?.version, '')} tag=${normalizeText(feedOverride.release?.tagName, '')}`);
+            if (verboseUpdateLog) {
+                await appendUpdateLog(formatFeedConfigLog(
+                    app.getVersion(),
+                    runtime.channel,
+                    feedOverride.url,
+                    feedOverride.release?.version,
+                    feedOverride.release?.tagName
+                ));
             }
             return {
                 feedOverride,
@@ -225,14 +264,7 @@ export function createNsisUpdaterService({
         }
 
         state.updaterFeedKey ??= runtime.usesDevConfig ? 'dev-config' : `publish:${runtime.provider}`;
-        await configureDifferentialDownload(nsisUpdater, {
-            currentVersion: app.getVersion(),
-            feedOverride: null,
-            runtime,
-            appendUpdateLog,
-            VERBOSE_UPDATE_LOG
-        });
-        if (VERBOSE_UPDATE_LOG) {
+        if (verboseUpdateLog) {
             await appendUpdateLog(`nsis-updater feed-config current=${app.getVersion()} runtime=${runtime.channel} provider=${runtime.provider} mode=${runtime.usesDevConfig ? 'dev-config' : 'publish-config'}`);
         }
         return {
@@ -259,8 +291,13 @@ export function createNsisUpdaterService({
         configureUpdaterFeed,
         resolveRuntime,
         appendUpdateLog,
-        VERBOSE_UPDATE_LOG,
-        fetch,
+        VERBOSE_UPDATE_LOG: verboseUpdateLog,
+        downloadFileImpl,
+        httpClient,
+        httpsClient,
+        downloadFs,
+        renameFn,
+        targetPlatform,
         downloadTimeoutMs
     });
 
@@ -268,15 +305,15 @@ export function createNsisUpdaterService({
         return flow.checkForUpdates();
     }
 
-    async function downloadUpdate(releaseMetadata: any = {}) {
+    async function downloadUpdate(releaseMetadata: DownloadReleaseMetadata = {}) {
         return flow.downloadUpdate(releaseMetadata);
     }
 
-    async function installDownloadedUpdateNow(releaseMetadata: any = {}) {
+    async function installDownloadedUpdateNow(releaseMetadata: ReleaseMetadataOverride = {}) {
         return flow.installDownloadedUpdateNow(releaseMetadata);
     }
 
-    async function scheduleInstallOnNextLaunch(releaseMetadata: any = {}) {
+    async function scheduleInstallOnNextLaunch(releaseMetadata: ReleaseMetadataOverride = {}) {
         return flow.scheduleInstallOnNextLaunch(releaseMetadata);
     }
 

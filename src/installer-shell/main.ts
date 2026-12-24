@@ -9,7 +9,7 @@ import {
     type BrowserWindowConstructorOptions,
     type IpcMainInvokeEvent
 } from 'electron';
-import { readInstallerContract, writeInstallerContract } from '../shared/installer-contract';
+import { readInstallerContract, writeInstallerContract } from '../main/core/installer-contract-io';
 import { isPlainObject, isSafeRecordKey } from '../shared/object-guards';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../shared/path-sanitizer';
 import {

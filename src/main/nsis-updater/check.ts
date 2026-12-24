@@ -1,15 +1,20 @@
-import { pickReleaseName, pickReleaseNotes } from './update-info';
-import { UpdaterState, UpdaterStateFiles } from './state-files';
+import { formatSafeUrlForLog } from '../core/http-download';
+import { pickReleaseName, pickReleaseNotes, type NsisUpdateInfoLike } from './update-info';
+import type { DownloadedState, FeedOverride, UpdaterState, UpdaterStateFiles } from './state-files';
+import type { UpdaterRuntimeInfo } from './runtime';
 
 export interface CheckForUpdatesContext {
-    app: any;
+    app: { isPackaged: boolean; getVersion(): string };
     compareVersions: (a: string, b: string) => number;
     releasePageUrl: string;
     state: UpdaterState;
     stateFiles: UpdaterStateFiles;
-    resolveRuntime: () => any;
-    configureUpdaterFeed: (runtime: any) => Promise<{ updater: any; feedOverride: any }>;
-    appendUpdateLog: (message: string) => Promise<any> | void;
+    resolveRuntime: () => UpdaterRuntimeInfo;
+    configureUpdaterFeed: (runtime: UpdaterRuntimeInfo) => Promise<{
+        updater: { checkForUpdates(): Promise<{ updateInfo?: NsisUpdateInfoLike | null } | null> };
+        feedOverride: FeedOverride | null;
+    }>;
+    appendUpdateLog: (message: string) => Promise<void> | void;
     VERBOSE_UPDATE_LOG?: boolean;
 }
 
@@ -26,8 +31,8 @@ export interface CheckUpdateResult {
     releaseUrl: string;
     selfApplicable: boolean;
     version: string | null;
-    downloadedState?: any;
-    updateInfo?: any;
+    downloadedState?: DownloadedState | null;
+    updateInfo?: NsisUpdateInfoLike | null;
 }
 
 export async function checkForUpdates(context: CheckForUpdatesContext): Promise<CheckUpdateResult> {
@@ -72,7 +77,8 @@ export async function checkForUpdates(context: CheckForUpdatesContext): Promise<
     const updateInfo = result?.updateInfo || null;
     
     if (VERBOSE_UPDATE_LOG) {
-        await appendUpdateLog(`nsis-updater check-result current=${app.getVersion()} candidate=${updateInfo?.version || ''} releaseName=${updateInfo?.releaseName || ''} releaseDate=${updateInfo?.releaseDate || ''} feed=${feedOverride?.url || runtime.provider}`);
+        const safeFeed = feedOverride?.url ? formatSafeUrlForLog(feedOverride.url) : runtime.provider;
+        await appendUpdateLog(`nsis-updater check-result current=${app.getVersion()} candidate=${updateInfo?.version || ''} releaseName=${updateInfo?.releaseName || ''} releaseDate=${updateInfo?.releaseDate || ''} feed=${safeFeed}`);
     }
     
     if (!updateInfo?.version || compareVersions(updateInfo.version, app.getVersion()) <= 0) {

@@ -1,34 +1,56 @@
 import * as fs from 'node:fs/promises';
+import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
+import type {
+    AppUpdateSummary,
+    AppUpdateSummaryInput,
+    DeferredInstallPrepareResult,
+    DeferredInstallRunResult
+} from '../app-updates/release-utils';
+import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
+import type { CheckUpdateResult } from './check';
+import type { InstallerHandoff, ReleaseMetadataOverride } from './installer-handoff';
+import type { UpdaterRuntimeInfo } from './runtime';
+import type { DownloadedState, UpdaterStateFiles } from './state-files';
+
+export interface InstallActionResult {
+    ok: boolean;
+    reason?: string;
+    error?: string;
+}
+
+export interface ScheduleInstallResult {
+    ok: boolean;
+    reason?: string;
+    update?: AppUpdateSummary;
+}
 
 export interface InstallContext {
     postUpdateMarkerFile: string;
     releasePageUrl: string;
-    stateFiles: {
-        getValidatedDownloadedStateForVersion: (version: string) => Promise<any>;
-        clearDeferredInstallState: () => Promise<void>;
-        clearDownloadedState: () => Promise<void>;
-        getValidatedDeferredInstallState: () => Promise<any>;
-        writeDeferredInstallState: (state: any) => Promise<void>;
-    };
-    installerHandoff: {
-        buildReleaseMetadata: (updateInfo: any, override: any) => any;
-        launchInstallerAndQuit: (options: any) => Promise<any>;
-        prepareInstallPhase: (options: any) => Promise<void>;
-        writePostUpdateMarker: (metadata: any) => Promise<void>;
-    };
-    summarizeReadyUpdateFromState: (state: any, patch?: any) => any;
-    checkForUpdates: () => Promise<any>;
-    emitStatus: (payload: any) => void;
-    summarizeUpdateState: (payload: any) => any;
+    stateFiles: Pick<
+        UpdaterStateFiles,
+        | 'getValidatedDownloadedStateForVersion'
+        | 'clearDeferredInstallState'
+        | 'clearDownloadedState'
+        | 'getValidatedDeferredInstallState'
+        | 'writeDeferredInstallState'
+    >;
+    installerHandoff: InstallerHandoff;
+    summarizeReadyUpdateFromState: (state: DownloadedState, patch?: Partial<AppUpdateSummary>) => AppUpdateSummary;
+    checkForUpdates: () => Promise<CheckUpdateResult>;
+    emitStatus: (payload: AppUpdateStatusPayload) => void;
+    summarizeUpdateState: (payload?: AppUpdateSummaryInput | null) => AppUpdateSummary;
     VERBOSE_UPDATE_LOG?: boolean;
-    appendUpdateLog: (message: string) => any;
-    app: any;
+    appendUpdateLog: (message: string) => Promise<void> | void;
+    app: { getVersion(): string };
     compareVersions: (a: string, b: string) => number;
-    resolveRuntime: () => any;
-    prepareDeferredInstallOnLaunch: () => Promise<any>;
+    resolveRuntime: () => UpdaterRuntimeInfo;
 }
 
-export async function installDownloadedUpdateNow(context: InstallContext, releaseMetadata: any = {}): Promise<any> {
+export async function installDownloadedUpdateNow(
+    context: InstallContext,
+    releaseMetadata: ReleaseMetadataOverride = {}
+): Promise<InstallActionResult> {
     const {
         postUpdateMarkerFile,
         stateFiles,
@@ -54,7 +76,15 @@ export async function installDownloadedUpdateNow(context: InstallContext, releas
         return { ok: false, reason: 'no-update' };
     }
 
-    const downloadedState = await getValidatedDownloadedStateForVersion(updateState.updateInfo.version);
+    const candidateDownloaded = updateState.downloadedState !== undefined
+        ? updateState.downloadedState
+        : (updateState.updateInfo.version
+            ? await getValidatedDownloadedStateForVersion(updateState.updateInfo.version)
+            : null);
+    const downloadedState =
+        candidateDownloaded && candidateDownloaded.version === updateState.updateInfo.version
+            ? candidateDownloaded
+            : null;
     if (!downloadedState) {
         return { ok: false, reason: 'no-downloaded-update' };
     }
@@ -81,19 +111,23 @@ export async function installDownloadedUpdateNow(context: InstallContext, releas
             readyUpdate
         });
         return { ok: true };
-    } catch (error) {
+    } catch (error: unknown) {
         try {
             await fs.unlink(postUpdateMarkerFile);
         } catch {}
+        const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown }) : null;
         return {
-            error: String((error as any)?.message || error || ''),
+            error: sanitizeUserPaths(String(errObj?.message || error || '')),
             ok: false,
             reason: 'launch-failed'
         };
     }
 }
 
-export async function scheduleInstallOnNextLaunch(context: InstallContext, releaseMetadata: any = {}): Promise<any> {
+export async function scheduleInstallOnNextLaunch(
+    context: InstallContext,
+    releaseMetadata: ReleaseMetadataOverride = {}
+): Promise<ScheduleInstallResult> {
     const {
         releasePageUrl,
         stateFiles,
@@ -113,7 +147,15 @@ export async function scheduleInstallOnNextLaunch(context: InstallContext, relea
         return { ok: false, reason: 'no-update' };
     }
 
-    const downloadedState = await getValidatedDownloadedStateForVersion(updateState.updateInfo.version);
+    const candidateDownloaded = updateState.downloadedState !== undefined
+        ? updateState.downloadedState
+        : (updateState.updateInfo.version
+            ? await getValidatedDownloadedStateForVersion(updateState.updateInfo.version)
+            : null);
+    const downloadedState =
+        candidateDownloaded && candidateDownloaded.version === updateState.updateInfo.version
+            ? candidateDownloaded
+            : null;
     if (!downloadedState) {
         return { ok: false, reason: 'no-downloaded-update' };
     }
@@ -152,7 +194,11 @@ export async function scheduleInstallOnNextLaunch(context: InstallContext, relea
     };
 }
 
-export async function prepareDeferredInstallOnLaunch(context: InstallContext): Promise<any> {
+type ResolvedDeferredInstall =
+    | { pending: true; update: AppUpdateSummary; deferredState: DownloadedState }
+    | { pending: false; reason: string };
+
+async function resolveValidatedDeferredInstall(context: InstallContext): Promise<ResolvedDeferredInstall> {
     const {
         app,
         compareVersions,
@@ -185,13 +231,25 @@ export async function prepareDeferredInstallOnLaunch(context: InstallContext): P
 
     return {
         pending: true,
+        deferredState,
         update: summarizeReadyUpdateFromState(deferredState, {
             deferredUntilNextLaunch: true
         })
     };
 }
 
-export async function beginDeferredInstallOnLaunch(context: InstallContext): Promise<any> {
+export async function prepareDeferredInstallOnLaunch(context: InstallContext): Promise<DeferredInstallPrepareResult> {
+    const resolved = await resolveValidatedDeferredInstall(context);
+    if (!resolved.pending) {
+        return { pending: false, reason: resolved.reason };
+    }
+    return {
+        pending: true,
+        update: resolved.update
+    };
+}
+
+export async function beginDeferredInstallOnLaunch(context: InstallContext): Promise<DeferredInstallRunResult> {
     const {
         app,
         releasePageUrl,
@@ -203,7 +261,6 @@ export async function beginDeferredInstallOnLaunch(context: InstallContext): Pro
     } = context;
 
     const {
-        getValidatedDeferredInstallState,
         clearDeferredInstallState
     } = stateFiles;
 
@@ -213,25 +270,19 @@ export async function beginDeferredInstallOnLaunch(context: InstallContext): Pro
         launchInstallerAndQuit
     } = installerHandoff;
 
-    const prepared = await context.prepareDeferredInstallOnLaunch();
-    if (!prepared.pending || !prepared.update) {
+    const resolved = await resolveValidatedDeferredInstall(context);
+    if (!resolved.pending) {
         return {
             launched: false,
             pending: false,
-            reason: prepared.reason || 'no-deferred-update'
+            reason: resolved.reason
         };
     }
 
-    const deferredState = await getValidatedDeferredInstallState();
-    if (!deferredState) {
-        return {
-            launched: false,
-            pending: false,
-            reason: 'no-deferred-update'
-        };
-    }
+    const { deferredState } = resolved;
 
     await writePostUpdateMarker({
+        schemaVersion: 1 as const,
         fromVersion: app.getVersion(),
         installedAt: new Date().toISOString(),
         releaseName: deferredState.releaseName,
@@ -264,14 +315,15 @@ export async function beginDeferredInstallOnLaunch(context: InstallContext): Pro
             pending: false,
             pid: launchResult.pid || null
         };
-    } catch (error) {
+    } catch (error: unknown) {
         try {
             await fs.unlink(postUpdateMarkerFile);
         } catch {}
         await clearDeferredInstallState();
-        await appendUpdateLog(`deferred-install launch-failed error=${String((error as any)?.stack || error || '')}`);
+        const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown }) : null;
+        await appendUpdateLog(`deferred-install launch-failed error=${formatSanitizedErrorForLog(error)}`);
         return {
-            error: String((error as any)?.message || error || ''),
+            error: sanitizeUserPaths(String(errObj?.message || error || '')),
             launched: false,
             pending: false,
             reason: 'launch-failed'

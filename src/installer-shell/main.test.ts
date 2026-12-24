@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   escapeIniValue,
   parseInstallerContract,
-  readInstallerContract,
   serializeInstallerContract,
-  writeInstallerContract,
 } from '../shared/installer-contract';
+import {
+  readInstallerContract,
+  writeInstallerContract,
+} from '../main/core/installer-contract-io';
 import { extractSanitizedCauseChain } from '../shared/path-sanitizer';
 import {
   assertInstallerShellSender,

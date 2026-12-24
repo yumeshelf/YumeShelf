@@ -1,10 +1,17 @@
 import * as path from 'node:path';
+import type { AppUpdateStatusPayload } from '../shared/types/ipc';
 import { ensureDir } from './core/shared-io';
-import { compareAppReleaseVersions } from './app-updates/release-utils';
-// Import modular submodules
-import { setupFeedResolver, APP_UPDATE_RELEASE_PAGE_URL } from './app-updates/feed-resolver';
-import { setupPostUpdateMarker } from './app-updates/post-update';
-
+import {
+    APP_UPDATE_RELEASE_PAGE_URL,
+    compareAppReleaseVersions,
+    sanitizeHttpsReleaseUrl,
+    type AppUpdateSummary,
+    type AppUpdateSummaryInput,
+    type DeferredInstallPrepareResult,
+    type DeferredInstallRunResult
+} from './app-updates/release-utils';
+import { setupFeedResolver, type FeedResolver } from './app-updates/feed-resolver';
+import { setupPostUpdateMarker, type PostUpdateNotice } from './app-updates/post-update';
 import {
     appendUpdateLog,
     appendVerboseUpdateLog,
@@ -12,21 +19,21 @@ import {
     summarizeAppUpdate,
     enrichUpdateInfo
 } from './app-updates/helpers';
-
-import { checkForAppUpdate } from './app-updates/check-service';
-
+import { checkForAppUpdate, type AppUpdateCheckContext } from './app-updates/check-service';
 import {
     startBackgroundDownload,
     restartAndInstallDownloadedUpdate,
     scheduleInstallOnNextLaunch
 } from './app-updates/download-install';
-
 import {
-    AppUpdaterStrategy,
-    AppUpdaterStrategyOptions,
     createAppUpdaterStrategy,
-    NsisUpdaterStrategyAdapter
+    type AppUpdateCheckResult,
+    type AppUpdaterActionResult,
+    type AppUpdaterStrategy,
+    type AppUpdaterStrategyApp,
+    type AppUpdaterStrategyOptions
 } from './app-updates/updater-strategy';
+import type { RuntimeUpdateStrategy } from './app-updates/runtime-strategy';
 
 export type {
     AppUpdateCheckResult,
@@ -43,8 +50,8 @@ export {
 } from './app-updates/updater-strategy';
 
 export interface AppUpdateServicesOptions {
-    app: any;
-    broadcastStatus: (payload: any) => void;
+    app: AppUpdaterStrategyApp;
+    broadcastStatus: (payload: AppUpdateStatusPayload) => void;
     compareVersions: (left: string, right: string) => number;
     openExternalUrl: (url: string) => Promise<void> | void;
     startupNetworkTimeoutMs: number;
@@ -54,17 +61,34 @@ export interface AppUpdateServicesOptions {
 }
 
 export interface AppUpdateServices {
-    beginDeferredInstallOnLaunch(): Promise<any>;
-    checkForAppUpdate(): Promise<any>;
-    consumePostUpdateMarker(): Promise<any>;
+    beginDeferredInstallOnLaunch(): Promise<DeferredInstallRunResult>;
+    checkForAppUpdate(): Promise<AppUpdateCheckResult>;
+    consumePostUpdateMarker(): Promise<PostUpdateNotice | null>;
     dispose(): void;
     logDebug(message: string): Promise<void>;
     openAppUpdateDownloadPage(): Promise<{ ok: boolean; releaseUrl: string }>;
-    prepareDeferredInstallOnLaunch(): Promise<any>;
-    restartAndInstallDownloadedUpdate(): Promise<any>;
-    runDeferredInstallOnLaunch(): Promise<any>;
-    scheduleInstallOnNextLaunch(): Promise<any>;
-    startBackgroundDownload(): Promise<any>;
+    prepareDeferredInstallOnLaunch(): Promise<DeferredInstallPrepareResult>;
+    restartAndInstallDownloadedUpdate(): Promise<AppUpdaterActionResult>;
+    runDeferredInstallOnLaunch(): Promise<DeferredInstallRunResult>;
+    scheduleInstallOnNextLaunch(): Promise<AppUpdaterActionResult>;
+    startBackgroundDownload(): Promise<AppUpdaterActionResult>;
+}
+
+interface AppUpdateContext extends AppUpdateCheckContext {
+    app: AppUpdaterStrategyApp;
+    broadcastStatus: (payload: AppUpdateStatusPayload) => void;
+    compareVersions: (left: string, right: string) => number;
+    openExternalUrl: (url: string) => Promise<void> | void;
+    startupNetworkTimeoutMs: number;
+    updateCacheDir: string;
+    postUpdateMarkerFile: string;
+    updateLogFile: string;
+    resolver: FeedResolver;
+    updaterStrategy: AppUpdaterStrategy;
+    consumePostUpdateMarker: () => Promise<PostUpdateNotice | null>;
+    appendVerboseUpdateLog: (message: string) => Promise<void>;
+    logDebug: (message: string) => Promise<void>;
+    checkForAppUpdate: () => Promise<AppUpdateCheckResult>;
 }
 
 export function createAppUpdateServices(options: AppUpdateServicesOptions): AppUpdateServices {
@@ -81,7 +105,42 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
     const postUpdateMarkerFile = path.join(updateCacheDir, 'post-update.json');
     const updateLogFile = path.join(updateCacheDir, 'portable-update.log');
 
-    const context: any = {
+    const logContext = { updateCacheDir, updateLogFile };
+    const appendLog = (message: string) => appendUpdateLog(logContext, message);
+    const appendVerboseLog = (message: string) => appendVerboseUpdateLog(logContext, message);
+    const writeDebugLog = (message: string) => logDebug(logContext, message);
+
+    const resolver = setupFeedResolver({
+        startupNetworkTimeoutMs,
+        appendUpdateLog: appendLog,
+        appendVerboseUpdateLog: appendVerboseLog
+    });
+
+    const { consumePostUpdateMarker } = setupPostUpdateMarker({
+        app,
+        postUpdateMarkerFile,
+        compareVersions,
+        resolver,
+        appendUpdateLog: appendLog,
+        appendVerboseUpdateLog: appendVerboseLog
+    });
+
+    const defaultUpdaterOptions: AppUpdaterStrategyOptions = {
+        app,
+        appendUpdateLog: appendLog,
+        broadcastStatus,
+        compareVersions: compareAppReleaseVersions,
+        ensureDir,
+        releasePageUrl: APP_UPDATE_RELEASE_PAGE_URL,
+        resolveFeedOverride: resolver.resolvePackagedFeedOverride,
+        updateCacheDir,
+        postUpdateMarkerFile,
+        ...options.updaterOptions
+    };
+
+    const updater: AppUpdaterStrategy = options.updaterStrategy || createAppUpdaterStrategy(defaultUpdaterOptions, platform);
+
+    const context: AppUpdateContext = {
         app,
         broadcastStatus,
         compareVersions,
@@ -90,63 +149,21 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
         updateCacheDir,
         postUpdateMarkerFile,
         updateLogFile,
+        platform,
         latestKnownUpdate: null,
-        resolver: null,
-        updaterStrategy: null,
-        nsisUpdaterService: null,
-        consumePostUpdateMarker: null,
-
-        // Loggers
-        appendUpdateLog: (message: string) => appendUpdateLog(context, message),
-        appendVerboseUpdateLog: (message: string) => appendVerboseUpdateLog(context, message),
-        logDebug: (message: string) => logDebug(context, message),
-
-        // Helpers
-        summarizeAppUpdate: (update: any) => summarizeAppUpdate(context, update),
-        enrichUpdateInfo: (update: any, runtimeStrategy: any) => enrichUpdateInfo(context, update, runtimeStrategy),
-
-        // Services
+        resolver,
+        updaterStrategy: updater,
+        consumePostUpdateMarker,
+        appendUpdateLog: appendLog,
+        appendVerboseUpdateLog: appendVerboseLog,
+        logDebug: writeDebugLog,
+        summarizeAppUpdate: (update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary => summarizeAppUpdate(context, update),
+        enrichUpdateInfo: (update: AppUpdateCheckResult, runtimeStrategy: RuntimeUpdateStrategy) => enrichUpdateInfo(context, update, runtimeStrategy),
         checkForAppUpdate: () => checkForAppUpdate(context)
     };
 
-    // Initialize Resolver Module
-    context.resolver = setupFeedResolver({
-        startupNetworkTimeoutMs,
-        appendVerboseUpdateLog: context.appendVerboseUpdateLog
-    });
-
-    // Initialize Post-Update Module
-    const { consumePostUpdateMarker } = setupPostUpdateMarker({
-        app,
-        postUpdateMarkerFile,
-        compareVersions,
-        resolver: context.resolver,
-        appendUpdateLog: context.appendUpdateLog,
-        appendVerboseUpdateLog: context.appendVerboseUpdateLog
-    });
-    context.consumePostUpdateMarker = consumePostUpdateMarker;
-
-    const defaultUpdaterOptions: AppUpdaterStrategyOptions = {
-        app,
-        appendUpdateLog: context.appendUpdateLog,
-        broadcastStatus,
-        compareVersions: compareAppReleaseVersions,
-        ensureDir,
-        releasePageUrl: APP_UPDATE_RELEASE_PAGE_URL,
-        resolveFeedOverride: context.resolver.resolvePackagedFeedOverride,
-        updateCacheDir,
-        postUpdateMarkerFile,
-        ...options.updaterOptions
-    };
-
-    const updater: AppUpdaterStrategy = options.updaterStrategy || createAppUpdaterStrategy(defaultUpdaterOptions, platform);
-    context.updaterStrategy = updater;
-    if (updater instanceof NsisUpdaterStrategyAdapter) {
-        context.nsisUpdaterService = updater.getService();
-    }
-
     async function openAppUpdateDownloadPage(): Promise<{ ok: boolean; releaseUrl: string }> {
-        const releaseUrl = context.latestKnownUpdate?.releaseUrl || APP_UPDATE_RELEASE_PAGE_URL;
+        const releaseUrl = sanitizeHttpsReleaseUrl(context.latestKnownUpdate?.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL);
         await openExternalUrl(releaseUrl);
         return { ok: true, releaseUrl };
     }

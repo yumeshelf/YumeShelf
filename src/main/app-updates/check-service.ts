@@ -1,23 +1,30 @@
-import { resolveRuntimeUpdateStrategy } from './runtime-strategy';
+import { resolveRuntimeUpdateStrategy, type RuntimeUpdateStrategy } from './runtime-strategy';
 import { isFakeVersionRun } from '../nsis-updater';
-import { APP_UPDATE_RELEASE_PAGE_URL } from './feed-resolver';
+import {
+    APP_UPDATE_RELEASE_PAGE_URL,
+    sanitizeHttpsReleaseUrl,
+    type AppUpdateSummary,
+    type AppUpdateSummaryInput
+} from './release-utils';
+import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { isNetworkLikeError } from '../core/http-download';
-import { AppUpdaterStrategy } from './updater-strategy';
+import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
+import type { AppUpdateCheckResult, AppUpdaterStrategy } from './updater-strategy';
 import { getEffectiveUpdaterStrategy } from './helpers';
 
 export interface AppUpdateCheckContext {
-    app: any;
-    latestKnownUpdate: any;
+    app: { isPackaged: boolean; getVersion(): string };
+    latestKnownUpdate: AppUpdateCheckResult | null;
+    platform?: NodeJS.Platform;
     appendUpdateLog(message: string): Promise<void>;
-    nsisUpdaterService?: any;
     updaterStrategy?: AppUpdaterStrategy;
-    enrichUpdateInfo(update: any, runtimeStrategy: any): Promise<any>;
-    summarizeAppUpdate(update: any): any;
-    broadcastStatus?: (payload: any) => void;
+    enrichUpdateInfo(update: AppUpdateCheckResult, runtimeStrategy: RuntimeUpdateStrategy): Promise<AppUpdateCheckResult>;
+    summarizeAppUpdate(update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary;
+    broadcastStatus?: (payload: AppUpdateStatusPayload) => void;
 }
 
-export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise<any> {
-    const initial = {
+export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise<AppUpdateCheckResult> {
+    const initial: AppUpdateCheckResult = {
         attempted: true,
         available: false,
         canSelfUpdate: false,
@@ -38,7 +45,7 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
     };
 
     try {
-        const runtimeStrategy = resolveRuntimeUpdateStrategy(context.app, isFakeVersionRun);
+        const runtimeStrategy = resolveRuntimeUpdateStrategy(context.app, isFakeVersionRun, context.platform ?? process.platform);
         if (!runtimeStrategy.supportsUpdater) {
             context.latestKnownUpdate = {
                 ...initial,
@@ -61,7 +68,7 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
                 fallbackReason: update.fallbackReason || null,
                 releaseName: update.releaseName || '',
                 releaseNotes: update.releaseNotes || '',
-                releaseUrl: update.releaseUrl || APP_UPDATE_RELEASE_PAGE_URL,
+                releaseUrl: sanitizeHttpsReleaseUrl(update.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL),
                 selfApplicable: !!update.selfApplicable,
                 source: update.provider === 'github' ? 'github' : runtimeStrategy.channel,
                 version: update.version || null
@@ -75,10 +82,6 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
             ...update,
             source: update.provider === 'github' ? 'github' : runtimeStrategy.channel
         };
-        context.broadcastStatus?.({
-            phase: 'update-available',
-            update: context.latestKnownUpdate
-        });
 
         context.latestKnownUpdate = await context.enrichUpdateInfo(context.latestKnownUpdate, runtimeStrategy);
         context.broadcastStatus?.({
@@ -87,16 +90,17 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
         });
         await context.appendUpdateLog(`checkForAppUpdate available strategy=${JSON.stringify(runtimeStrategy)} result=${JSON.stringify(context.summarizeAppUpdate(context.latestKnownUpdate))}`);
         return context.latestKnownUpdate;
-    } catch (error: any) {
+    } catch (error: unknown) {
         const offline = isNetworkLikeError(error);
+        const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown }) : null;
         context.latestKnownUpdate = {
             ...initial,
-            error: String(error?.message || error || ''),
+            error: sanitizeUserPaths(String(errObj?.message || error || '')),
             fallbackReason: offline ? 'offline' : 'error',
             offline,
             source: offline ? 'offline' : 'error'
         };
-        await context.appendUpdateLog(`checkForAppUpdate error=${String(error?.stack || error || '')}`);
+        await context.appendUpdateLog(`checkForAppUpdate error=${formatSanitizedErrorForLog(error)}`);
         return context.latestKnownUpdate;
     }
 }

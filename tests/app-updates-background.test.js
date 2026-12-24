@@ -16,6 +16,7 @@ const {
     scheduleInstallOnNextLaunch
 } = require('../dist/main/app-updates/download-install');
 const { summarizeAppUpdate } = require('../dist/main/app-updates/helpers');
+const { APP_UPDATE_RELEASE_PAGE_URL } = require('../dist/main/app-updates/release-utils');
 const { pickExpectedSha512 } = require('../dist/main/app-updates/updater-strategy');
 
 // Helper for testing renderer state machine
@@ -284,8 +285,8 @@ test('Test 1: bootstrapAppState returns local state instantly (< 500ms) with non
     assert.equal(backgroundUpdateCalled, true);
 });
 
-// Test 2: checkForAppUpdate successfully dispatches broadcastStatus({ phase: "update-available", update }) upon discovery and enrichment
-test('Test 2: checkForAppUpdate dispatches broadcastStatus({ phase: "update-available", update }) upon discovery and enrichment', async () => {
+// Test 2: checkForAppUpdate dispatches broadcastStatus({ phase: "update-available", update }) once after enrichment
+test('Test 2: checkForAppUpdate dispatches broadcastStatus({ phase: "update-available", update }) once after enrichment', async () => {
     const broadcasts = [];
     const mockContext = {
         app: {
@@ -293,9 +294,10 @@ test('Test 2: checkForAppUpdate dispatches broadcastStatus({ phase: "update-avai
             isPackaged: true,
             getPath: () => 'C:\\mock\\userData'
         },
+        platform: 'win32',
         latestKnownUpdate: null,
         appendUpdateLog: async () => {},
-        nsisUpdaterService: {
+        updaterStrategy: {
             checkForUpdates: async () => ({
                 available: true,
                 version: '2.0.6',
@@ -319,11 +321,10 @@ test('Test 2: checkForAppUpdate dispatches broadcastStatus({ phase: "update-avai
 
     assert.equal(result.available, true);
     assert.equal(result.version, '2.0.6');
-    assert.equal(broadcasts.length, 2);
+    assert.equal(broadcasts.length, 1);
     assert.equal(broadcasts[0].phase, 'update-available');
     assert.equal(broadcasts[0].update.version, '2.0.6');
-    assert.equal(broadcasts[1].phase, 'update-available');
-    assert.equal(broadcasts[1].update.releaseNotes, 'Enriched release notes content');
+    assert.equal(broadcasts[0].update.releaseNotes, 'Enriched release notes content');
 });
 
 // Test 3: Renderer setupStatusHandler receives initial update-available event and presents notification banner when mode is notify
@@ -448,9 +449,10 @@ test('Test 6: checkForAppUpdate recovers and dispatches update event cleanly on 
     const broadcasts = [];
     const mockContext = {
         app: { getVersion: () => '2.0.5', isPackaged: true, getPath: () => 'C:\\mock\\userData' },
+        platform: 'win32',
         latestKnownUpdate: null,
         appendUpdateLog: async () => {},
-        nsisUpdaterService: {
+        updaterStrategy: {
             checkForUpdates: async () => {
                 callCount++;
                 if (callCount === 1) {
@@ -479,7 +481,7 @@ test('Test 6: checkForAppUpdate recovers and dispatches update event cleanly on 
     const okResult = await checkForAppUpdate(mockContext);
     assert.equal(okResult.available, true);
     assert.equal(okResult.version, '2.0.6');
-    assert.ok(broadcasts.length >= 1);
+    assert.equal(broadcasts.length, 1);
     assert.equal(broadcasts[0].phase, 'update-available');
 });
 
@@ -809,11 +811,12 @@ test('Test 15: createAppUpdateServices respects injected updaterStrategy, provid
     assert.equal(disposed, true);
 });
 
-// Test 16: Backward compatibility for context.nsisUpdaterService and context.updaterStrategy in check-service, download-install, and helpers
-test('Test 16: backward compatibility allows check-service, download-install, and helpers to work with nsisUpdaterService, updaterStrategy, or fallback', async () => {
+// Test 16: check-service, download-install, and helpers work with updaterStrategy or NoopUpdaterStrategy fallback
+test('Test 16: check-service, download-install, and helpers work with updaterStrategy or fallback', async () => {
     // 16a. Using updaterStrategy directly
     const strategyContext = {
         app: { getVersion: () => '2.0.5', isPackaged: true },
+        platform: 'win32',
         latestKnownUpdate: null,
         appendUpdateLog: async () => {},
         updaterStrategy: {
@@ -846,9 +849,10 @@ test('Test 16: backward compatibility allows check-service, download-install, an
     const schedRes = await scheduleInstallOnNextLaunch(strategyContext);
     assert.equal(schedRes.ok, true);
 
-    // 16b. Using fallback when neither is provided
+    // 16b. Using fallback when updaterStrategy is not provided
     const emptyContext = {
         app: { getVersion: () => '2.0.5', isPackaged: true },
+        platform: 'win32',
         latestKnownUpdate: null,
         appendUpdateLog: async () => {},
         enrichUpdateInfo: async (u) => u,
@@ -864,7 +868,7 @@ test('Test 16: backward compatibility allows check-service, download-install, an
     assert.equal(summary.available, true);
 });
 
-// Test 17: pickExpectedSha512 extracts sha512 for .exe, .dmg, and .zip artifacts
+// Test 17: pickExpectedSha512 extracts sha512 for .exe, .dmg, and .zip artifacts and rejects non-string/whitespace values
 test('Test 17: pickExpectedSha512 extracts sha512 for .exe, .dmg, and .zip artifacts', () => {
     const exeInfo = {
         files: [
@@ -893,6 +897,62 @@ test('Test 17: pickExpectedSha512 extracts sha512 for .exe, .dmg, and .zip artif
         sha512: 'root-hash-999'
     };
     assert.equal(pickExpectedSha512(fallbackInfo), 'root-hash-999');
+
+    assert.equal(pickExpectedSha512({ sha512: 12345 }), null);
+    assert.equal(pickExpectedSha512({ sha512: '   \t  ' }), null);
+    assert.equal(pickExpectedSha512({ files: [{ url: 'app.exe', sha512: '  ' }] }), null);
+});
+
+test('Test 20: checkForAppUpdate sanitizes releaseUrl when update is unavailable', async () => {
+    const makeCtx = (releaseUrl) => ({
+        app: { getVersion: () => '2.0.5', isPackaged: true },
+        platform: 'win32',
+        latestKnownUpdate: null,
+        appendUpdateLog: async () => {},
+        updaterStrategy: {
+            checkForUpdates: async () => ({
+                available: false,
+                releaseUrl
+            })
+        },
+        enrichUpdateInfo: async (u) => u,
+        summarizeAppUpdate: (u) => u
+    });
+
+    const httpResult = await checkForAppUpdate(makeCtx('http://evil.example/'));
+    assert.equal(httpResult.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL);
+
+    const credResult = await checkForAppUpdate(makeCtx('https://user:pass@evil.example/'));
+    assert.equal(credResult.releaseUrl, APP_UPDATE_RELEASE_PAGE_URL);
+
+    const trimmed = '  HTTPS://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0  ';
+    const validResult = await checkForAppUpdate(makeCtx(trimmed));
+    assert.equal(validResult.releaseUrl, 'HTTPS://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0');
+});
+
+test('Test 21: checkForAppUpdate redacts user paths in returned error and appendUpdateLog on rejection', async () => {
+    const logs = [];
+    const mockContext = {
+        app: { getVersion: () => '2.0.5', isPackaged: true },
+        platform: 'win32',
+        latestKnownUpdate: null,
+        appendUpdateLog: async (msg) => logs.push(msg),
+        updaterStrategy: {
+            checkForUpdates: async () => {
+                throw new Error('ENOENT: C:\\Users\\Alice\\AppData\\Local\\Temp\\update.yml');
+            }
+        },
+        enrichUpdateInfo: async (u) => u,
+        summarizeAppUpdate: (u) => u
+    };
+
+    const result = await checkForAppUpdate(mockContext);
+    assert.equal(result.available, false);
+    assert.ok(result.error.includes('<USER_DIR>'));
+    assert.equal(result.error.includes('Alice'), false);
+    assert.equal(logs.length, 1);
+    assert.ok(logs[0].includes('<USER_DIR>'));
+    assert.equal(logs[0].includes('Alice'), false);
 });
 
 // Test 18: triggerBackgroundChecks forwards { timeoutMs: 3500 } to fetchLanguageManifest and applyLanguagePackUpdates

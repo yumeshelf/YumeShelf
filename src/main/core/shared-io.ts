@@ -79,9 +79,9 @@ function buildResilientRenameFs(adapter?: AtomicFsAdapter): ResilientRenameFs | 
     return { promises: promisesAdapter };
 }
 
-async function writeAtomicString(
+export async function writeAtomicString(
     filePath: string,
-    json: string,
+    content: string,
     options?: AtomicWriteOptions
 ): Promise<void> {
     const parentDir = path.dirname(filePath);
@@ -93,7 +93,7 @@ async function writeAtomicString(
     }
 
     if (options?.fs && typeof options.fs.rename !== 'function') {
-        await options.fs.writeFile(filePath, json);
+        await options.fs.writeFile(filePath, content);
         return;
     }
 
@@ -117,13 +117,13 @@ async function writeAtomicString(
     try {
         if (openFn) {
             handle = await openFn(tmpPath, 'w');
-            await handle.writeFile(json, 'utf8');
+            await handle.writeFile(content, 'utf8');
             await handle.sync();
             const openHandle = handle;
             handle = undefined;
             await openHandle.close();
         } else {
-            await options!.fs!.writeFile(tmpPath, json);
+            await options!.fs!.writeFile(tmpPath, content);
         }
 
         await resilientRename(tmpPath, filePath, maxAttempts, initialBackoffMs, renameFs);
@@ -408,6 +408,39 @@ export function createSerializedQueue(): <T>(task: () => Promise<T>) => Promise<
             });
         });
     };
+}
+
+export const MAX_UPDATE_LOG_BYTES = 5 * 1024 * 1024;
+
+export interface RotatingLogFs {
+    mkdir(dirPath: string, options?: { recursive?: boolean }): Promise<string | undefined | void>;
+    appendFile(filePath: string, data: string, encoding: BufferEncoding): Promise<void>;
+    stat?(filePath: string): Promise<{ isFile(): boolean; size: number }>;
+    rename?(oldPath: string, newPath: string): Promise<void>;
+}
+
+export async function appendRotatingLogLine(
+    filePath: string,
+    line: string,
+    options?: { dirPath?: string; maxBytes?: number; fs?: RotatingLogFs }
+): Promise<void> {
+    const fsImpl = options?.fs ?? fs;
+    const maxBytes = options?.maxBytes !== undefined && Number.isFinite(options.maxBytes) && options.maxBytes > 0
+        ? options.maxBytes
+        : MAX_UPDATE_LOG_BYTES;
+    const dirPath = options?.dirPath ?? path.dirname(filePath);
+    await fsImpl.mkdir(dirPath, { recursive: true });
+    if (typeof fsImpl.stat === 'function' && typeof fsImpl.rename === 'function') {
+        try {
+            const info = await fsImpl.stat(filePath);
+            if (info.isFile() && info.size >= maxBytes) {
+                await fsImpl.rename(filePath, `${filePath}.1`);
+            }
+        } catch {
+            // Ignore ENOENT (first write) and transient lock/rotation errors; still append entry.
+        }
+    }
+    await fsImpl.appendFile(filePath, line, 'utf8');
 }
 
 export async function ensureDir(dirPath: string): Promise<void> {
