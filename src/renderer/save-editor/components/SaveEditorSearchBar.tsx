@@ -20,7 +20,7 @@ import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
 import { useLocaleStrings } from '../../i18n/locale-strings';
 import { buildSaveFieldsExportJson } from '../domain/save-view-model';
 import { SaveEditorAiDialog } from './SaveEditorAiDialog';
-import type { SavePatchUpdate } from '../domain/save-patch-dsl';
+import type { SavePatchUpdate } from '@yumeshelf/engine/save-patch';
 
 const EMPTY_PRISTINE_MAP: ReadonlyMap<string, SaveFieldDto> = new Map();
 const EMPTY_MODIFIED_FIELDS: Readonly<SaveUpdatesPayload> = Object.freeze({});

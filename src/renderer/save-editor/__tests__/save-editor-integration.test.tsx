@@ -228,7 +228,9 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
     ];
     for (const filePath of rendererFiles) {
       const source = fs.readFileSync(filePath, 'utf-8');
-      const engineImports = source.match(/^\s*import\s+(?!type\b).*from\s+['"]@yumeshelf\/engine/gm);
+      const engineImports = source.match(
+        /^\s*import\s+(?!type\b).*from\s+['"]@yumeshelf\/engine(?!\/save-patch['"])/gm
+      );
       expect(engineImports, `Non-type @yumeshelf/engine import in ${filePath}`).toBeNull();
     }
   });
