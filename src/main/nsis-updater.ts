@@ -1,4 +1,8 @@
+import * as http from 'node:http';
+import * as https from 'node:https';
 import { NsisUpdater } from 'electron-updater';
+import type { downloadFile, DownloadFileFs } from './core/http-download';
+import type { PlatformInput } from '../shared/path-subsumption';
 import { createInstallerHandoff } from './nsis-updater/installer-handoff';
 import { resolveUpdaterRuntime, delay, isFakeVersionRun, normalizeText, toBoolean } from './nsis-updater/runtime';
 import { createStateFiles } from './nsis-updater/state-files';
@@ -20,7 +24,12 @@ export interface NsisUpdaterServiceConfig {
     resolveFeedOverride?: (options: any) => Promise<any>;
     updateCacheDir: string;
     postUpdateMarkerFile: string;
-    fetch?: typeof fetch;
+    downloadFileImpl?: typeof downloadFile;
+    httpClient?: Pick<typeof http, 'get'>;
+    httpsClient?: Pick<typeof https, 'get'>;
+    downloadFs?: DownloadFileFs;
+    renameFn?: (src: string, dest: string) => Promise<void>;
+    targetPlatform?: PlatformInput;
     downloadTimeoutMs?: number;
 }
 
@@ -34,7 +43,12 @@ export function createNsisUpdaterService({
     resolveFeedOverride,
     updateCacheDir,
     postUpdateMarkerFile,
-    fetch,
+    downloadFileImpl,
+    httpClient,
+    httpsClient,
+    downloadFs,
+    renameFn,
+    targetPlatform,
     downloadTimeoutMs
 }: NsisUpdaterServiceConfig) {
     // Shared State Contract
@@ -242,7 +256,12 @@ export function createNsisUpdaterService({
         resolveRuntime,
         appendUpdateLog,
         VERBOSE_UPDATE_LOG,
-        fetch,
+        downloadFileImpl,
+        httpClient,
+        httpsClient,
+        downloadFs,
+        renameFn,
+        targetPlatform,
         downloadTimeoutMs
     });
 

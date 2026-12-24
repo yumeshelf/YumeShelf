@@ -1,4 +1,8 @@
+import * as http from 'node:http';
+import * as https from 'node:https';
 import * as path from 'node:path';
+import type { downloadFile, DownloadFileFs } from '../core/http-download';
+import type { PlatformInput } from '../../shared/path-subsumption';
 import { ensureDir } from '../core/shared-io';
 import { compareAppReleaseVersions } from './release-utils';
 import { createNsisUpdaterService } from '../nsis-updater';
@@ -43,7 +47,12 @@ export interface AppUpdaterStrategyOptions {
     execCommand?: (command: string, args: string[], options?: any) => Promise<{ stdout: string; stderr: string; exitCode?: number }>;
     downloadTimeoutMs?: number;
     fetch?: typeof fetch;
-    downloadFile?: (url: string, destPath: string, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<{ bytesDownloaded: number }>;
+    downloadFile?: typeof downloadFile;
+    httpClient?: Pick<typeof http, 'get'>;
+    httpsClient?: Pick<typeof https, 'get'>;
+    downloadFs?: DownloadFileFs;
+    renameFn?: (src: string, dest: string) => Promise<void>;
+    targetPlatform?: PlatformInput;
     appendUpdateLog?: (message: string) => Promise<void> | void;
     ensureDir?: (dirPath: string) => Promise<void>;
     releasePageUrl?: string;
@@ -165,7 +174,12 @@ export class NsisUpdaterStrategyAdapter implements AppUpdaterStrategy {
                 updateCacheDir: serviceOrOptions.updateCacheDir || (serviceOrOptions.app ? path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache') : ''),
                 postUpdateMarkerFile: serviceOrOptions.postUpdateMarkerFile || (serviceOrOptions.app ? path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache', 'post-update.json') : ''),
                 downloadTimeoutMs: serviceOrOptions.downloadTimeoutMs,
-                fetch: serviceOrOptions.fetch
+                downloadFileImpl: serviceOrOptions.downloadFile,
+                httpClient: serviceOrOptions.httpClient,
+                httpsClient: serviceOrOptions.httpsClient,
+                downloadFs: serviceOrOptions.downloadFs,
+                renameFn: serviceOrOptions.renameFn,
+                targetPlatform: serviceOrOptions.targetPlatform
             });
         }
     }

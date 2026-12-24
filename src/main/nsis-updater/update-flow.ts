@@ -1,3 +1,7 @@
+import * as http from 'node:http';
+import * as https from 'node:https';
+import type { downloadFile, DownloadFileFs } from '../core/http-download';
+import type { PlatformInput } from '../../shared/path-subsumption';
 import { checkForUpdates } from './check';
 import { downloadUpdate } from './download';
 import {
@@ -7,7 +11,17 @@ import {
     beginDeferredInstallOnLaunch
 } from './install';
 
-export function setupUpdateFlow(options: any): any {
+export interface SetupUpdateFlowOptions {
+    downloadFileImpl?: typeof downloadFile;
+    httpClient?: Pick<typeof http, 'get'>;
+    httpsClient?: Pick<typeof https, 'get'>;
+    downloadFs?: DownloadFileFs;
+    renameFn?: (src: string, dest: string) => Promise<void>;
+    targetPlatform?: PlatformInput;
+    [key: string]: any;
+}
+
+export function setupUpdateFlow(options: SetupUpdateFlowOptions): any {
     const context: any = {
         ...options,
         checkForUpdates: null,

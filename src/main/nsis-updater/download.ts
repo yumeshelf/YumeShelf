@@ -1,6 +1,14 @@
-import * as fs from 'node:fs/promises';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import * as path from 'node:path';
-import * as crypto from 'node:crypto';
+import {
+    downloadFile,
+    formatSafeUrlForLog,
+    type DownloadFileFs
+} from '../core/http-download';
+import { VerifiedArtifactDownloader } from '../app-updates/verified-downloader';
+import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { resolvePlatform, type PlatformInput } from '../../shared/path-subsumption';
 import { buildDownloadedState, pickReleaseName, pickReleaseNotes } from './update-info';
 import { classifyErrorReason } from './runtime';
 import { UpdaterState, UpdaterStateFiles } from './state-files';
@@ -18,7 +26,12 @@ export interface DownloadUpdateContext {
     appendUpdateLog: (message: string) => any;
     VERBOSE_UPDATE_LOG?: boolean;
     checkForUpdates: () => Promise<any>;
-    fetch?: typeof fetch;
+    downloadFileImpl?: typeof downloadFile;
+    httpClient?: Pick<typeof http, 'get'>;
+    httpsClient?: Pick<typeof https, 'get'>;
+    downloadFs?: DownloadFileFs;
+    renameFn?: (src: string, dest: string) => Promise<void>;
+    targetPlatform?: PlatformInput;
     downloadTimeoutMs?: number;
 }
 
@@ -30,7 +43,6 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
         stateFiles,
         emitStatus,
         summarizeUpdateState,
-        ensureDir,
         configureUpdaterFeed,
         resolveRuntime,
         appendUpdateLog,
@@ -38,12 +50,14 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
     } = context;
 
     const {
+        getValidatedDownloadedStateForVersion,
         writeDownloadedState
     } = stateFiles;
 
     if (state.activeDownloadPromise) return state.activeDownloadPromise;
 
     const updateState = await context.checkForUpdates();
+    if (state.activeDownloadPromise) return state.activeDownloadPromise;
     if (!updateState.available || !updateState.updateInfo) {
         return { ok: false, reason: 'no-update' };
     }
@@ -67,6 +81,30 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
         };
     }
 
+    if (!updateState.downloadReady || !updateState.downloadedState) {
+        const validatedDownloadedState = await getValidatedDownloadedStateForVersion(updateState.updateInfo.version);
+        if (state.activeDownloadPromise) return state.activeDownloadPromise;
+        if (validatedDownloadedState) {
+            const readyUpdate = summarizeUpdateState({
+                ...updateState,
+                downloadReady: true,
+                releaseName: releaseMetadata.releaseName || validatedDownloadedState.releaseName || updateState.releaseName,
+                releaseNotes: releaseMetadata.releaseNotes || validatedDownloadedState.releaseNotes || updateState.releaseNotes,
+                releaseUrl: releaseMetadata.releaseUrl || validatedDownloadedState.releaseUrl || updateState.releaseUrl
+            });
+            emitStatus({
+                phase: 'download-ready',
+                update: readyUpdate
+            });
+            return {
+                ok: true,
+                alreadyReady: true,
+                installerPath: validatedDownloadedState.installerPath,
+                update: readyUpdate
+            };
+        }
+    }
+
     const readyCandidate = summarizeUpdateState({
         ...updateState,
         releaseName: releaseMetadata.releaseName || updateState.releaseName,
@@ -80,8 +118,6 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
     });
 
     state.activeDownloadPromise = (async () => {
-        let tempInstallerPath: string | null = null;
-        let watchdogTimer: NodeJS.Timeout | null = null;
         const abortController = new AbortController();
 
         try {
@@ -95,9 +131,12 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
             const fileName = fileEntry?.url || fileEntry?.name || fileEntry?.path || `YumeShelf-Setup-${version}.exe`;
             const rawExpectedSha512 = fileEntry?.sha512 || updateState.updateInfo.sha512 || null;
 
-            // SEC-08: Enforce expectedSha512 must be present up-front!
+            // SEC-08: Enforce expectedSha512 must be present up-front
             if (!rawExpectedSha512) {
-                throw new Error('Security Error: expected SHA-512 metadata is missing. Download rejected.');
+                throw Object.assign(
+                    new Error('Security Error: expected SHA-512 metadata is missing. Download rejected.'),
+                    { code: 'MISSING_CHECKSUM' }
+                );
             }
             const expectedSha512 = String(rawExpectedSha512).trim();
 
@@ -116,116 +155,57 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
             try {
                 parsedUrl = new URL(downloadUrl);
             } catch {
-                throw new Error(`invalid-artifact-url: ${downloadUrl}`);
+                throw new Error(`invalid-artifact-url: ${formatSafeUrlForLog(downloadUrl)}`);
             }
 
             if (parsedUrl.protocol !== 'https:') {
-                await appendUpdateLog(`nsis-updater download rejected non-https url=${downloadUrl}`);
-                throw new Error(`insecure-transport: URL scheme must be https, got ${parsedUrl.protocol}`);
+                await appendUpdateLog(`nsis-updater download rejected non-https url=${formatSafeUrlForLog(downloadUrl)}`);
+                throw Object.assign(
+                    new Error(`insecure-transport: URL scheme must be https, got ${parsedUrl.protocol}`),
+                    { code: 'INSECURE_TRANSPORT' }
+                );
             }
 
-            const targetFileName = path.basename(parsedUrl.pathname) || `YumeShelf-Setup-${version}.exe`;
-            const installerPath = path.join(updateCacheDir, targetFileName);
-            await ensureDir(path.dirname(installerPath));
-
-            tempInstallerPath = `${installerPath}.download.${Date.now()}`;
+            const targetFileName = path.posix.basename(parsedUrl.pathname) || `YumeShelf-Setup-${version}.exe`;
+            const pathImpl = resolvePlatform(context.targetPlatform) === 'win32' ? path.win32 : path.posix;
+            const plannedTargetPath = pathImpl.join(updateCacheDir, targetFileName);
 
             if (VERBOSE_UPDATE_LOG) {
-                await appendUpdateLog(`nsis-updater single-stream started url=${downloadUrl} target=${installerPath} temp=${tempInstallerPath} sha512=${expectedSha512}`);
+                await appendUpdateLog(
+                    `nsis-updater single-stream started url=${formatSafeUrlForLog(downloadUrl)} target=${sanitizeUserPaths(plannedTargetPath)} sha512=${expectedSha512}`
+                );
             }
 
-            const timeoutMs = context.downloadTimeoutMs ?? 30000;
-            const resetWatchdog = () => {
-                if (watchdogTimer) {
-                    clearTimeout(watchdogTimer);
-                }
-                watchdogTimer = setTimeout(() => {
-                    abortController.abort(new Error(`Download stalled: no data received for ${timeoutMs}ms`));
-                }, timeoutMs);
-            };
-
-            const fetchFn = context.fetch ?? globalThis.fetch;
-            resetWatchdog();
-
-            const res = await fetchFn(downloadUrl, {
-                signal: abortController.signal,
-                redirect: 'follow'
+            const downloader = new VerifiedArtifactDownloader({
+                downloadFileImpl: context.downloadFileImpl,
+                httpClient: context.httpClient,
+                httpsClient: context.httpsClient,
+                fs: context.downloadFs,
+                renameFn: context.renameFn,
+                targetPlatform: context.targetPlatform
             });
 
-            if (!res.ok) {
-                throw new Error(`Failed to download installer: ${res.status} ${res.statusText}`);
-            }
-            if (!res.body) {
-                throw new Error('Response returned empty body');
-            }
-
-            const contentLengthStr = res.headers.get('content-length');
-            const contentLength = contentLengthStr ? Number.parseInt(contentLengthStr, 10) : Number.NaN;
-
-            let downloadedTotal = 0;
-            let lastBytes = 0;
-            let lastTime = Date.now();
-
-            function reportProgress(bytesRead: number) {
-                downloadedTotal += bytesRead;
-                const now = Date.now();
-                const elapsed = now - lastTime;
-                if (elapsed >= 300) {
-                    const speed = Math.round(((downloadedTotal - lastBytes) / elapsed) * 1000);
+            const { targetPath: installerPath } = await downloader.download({
+                url: downloadUrl,
+                fileName: targetFileName,
+                cacheDir: updateCacheDir,
+                expectedSha512,
+                timeoutMs: context.downloadTimeoutMs ?? 30000,
+                signal: abortController.signal,
+                onProgress: (downloaded, total, bytesPerSecond) => {
                     emitStatus({
                         phase: 'download-progress',
-                        downloaded: downloadedTotal,
-                        total: contentLength || downloadedTotal,
-                        bytesPerSecond: speed,
+                        downloaded,
+                        total,
+                        bytesPerSecond,
                         update: readyCandidate
                     });
-                    lastBytes = downloadedTotal;
-                    lastTime = now;
                 }
-            }
-
-            const hash = crypto.createHash('sha512');
-            const fileHandle = await fs.open(tempInstallerPath, 'w');
-
-            try {
-                for await (const chunk of (res.body as any)) {
-                    resetWatchdog();
-                    const chunkBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                    await fileHandle.write(chunkBuf);
-                    hash.update(chunkBuf);
-                    reportProgress(chunkBuf.length);
-                }
-            } finally {
-                if (watchdogTimer) {
-                    clearTimeout(watchdogTimer);
-                    watchdogTimer = null;
-                }
-                await fileHandle.close();
-            }
-
-            if (downloadedTotal === 0) {
-                throw new Error('Downloaded installer stream was empty (0 bytes received)');
-            }
-
-            // Verify SHA-512 Checksum (support both Base64 and Hex comparison)
-            const computedBase64 = hash.digest('base64');
-            const computedHex = Buffer.from(computedBase64, 'base64').toString('hex');
-
-            const matches = expectedSha512 === computedBase64 || expectedSha512.toLowerCase() === computedHex.toLowerCase();
-            if (!matches) {
-                throw new Error(`Integrity mismatch. Expected SHA-512 ${expectedSha512}, but calculated ${computedBase64} (hex: ${computedHex})`);
-            }
+            });
 
             if (VERBOSE_UPDATE_LOG) {
-                await appendUpdateLog(`nsis-updater single-stream SHA-512 validation passed!`);
+                await appendUpdateLog('nsis-updater single-stream SHA-512 validation passed!');
             }
-
-            // Finalize target file with atomic rename
-            try {
-                await fs.rm(installerPath, { force: true });
-            } catch {}
-            await fs.rename(tempInstallerPath, installerPath);
-            tempInstallerPath = null;
 
             // Normalize expectedSha512 to canonical Base64 for state storage
             // To ensure compatibility with getValidatedDeferredInstallState() which uses sha512FileBase64
@@ -268,7 +248,7 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
             });
 
             if (VERBOSE_UPDATE_LOG) {
-                await appendUpdateLog(`nsis-updater ready version=${downloadedState.version} installer=${downloadedState.installerPath}`);
+                await appendUpdateLog(`nsis-updater ready version=${downloadedState.version} installer=${sanitizeUserPaths(downloadedState.installerPath)}`);
             }
 
             return {
@@ -281,20 +261,15 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
             if (abortController.signal.aborted && (abortController.signal as any).reason) {
                 effectiveError = (abortController.signal as any).reason;
             } else if (String((error as any)?.name || '').toLowerCase() === 'aborterror' || String((error as any)?.message || '').toLowerCase().includes('abort')) {
-                effectiveError = new Error(`Download timed out or aborted`);
+                effectiveError = new Error('Download timed out or aborted');
             }
             const reason = classifyErrorReason(effectiveError);
-            await appendUpdateLog(`nsis-updater download-failed reason=${reason} error=${String((effectiveError as any)?.stack || effectiveError || '')}`);
+            await appendUpdateLog(`nsis-updater download-failed reason=${reason} error=${sanitizeUserPaths(String((effectiveError as any)?.stack || effectiveError || ''))}`);
 
-            // Cleanup temp file on failure
-            if (tempInstallerPath) {
-                try {
-                    await fs.rm(tempInstallerPath, { force: true });
-                } catch {}
-            }
+            const sanitizedErrorMessage = sanitizeUserPaths(String((error as any)?.message || error || ''));
 
             emitStatus({
-                error: String((error as any)?.message || error || ''),
+                error: sanitizedErrorMessage,
                 phase: 'download-failed',
                 reason,
                 update: summarizeUpdateState({
@@ -312,14 +287,10 @@ export async function downloadUpdate(context: DownloadUpdateContext, releaseMeta
             });
             return {
                 ok: false,
-                error: String((error as any)?.message || error || ''),
+                error: sanitizedErrorMessage,
                 reason
             };
         } finally {
-            if (watchdogTimer) {
-                clearTimeout(watchdogTimer);
-                watchdogTimer = null;
-            }
             state.activeDownloadPromise = null;
         }
     })();
