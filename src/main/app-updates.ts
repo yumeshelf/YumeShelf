@@ -11,6 +11,7 @@ import {
     type DeferredInstallRunResult
 } from './app-updates/release-utils';
 import { setupFeedResolver, type FeedResolver } from './app-updates/feed-resolver';
+import { pruneUpdateCacheDir } from './app-updates/cache-cleanup';
 import { setupPostUpdateMarker, type PostUpdateNotice } from './app-updates/post-update';
 import {
     appendUpdateLog,
@@ -57,6 +58,7 @@ export interface AppUpdateServicesOptions {
     startupNetworkTimeoutMs: number;
     updaterStrategy?: AppUpdaterStrategy;
     updaterOptions?: AppUpdaterStrategyOptions;
+    installHandoffMarkerFile?: string;
     platform?: NodeJS.Platform;
 }
 
@@ -135,6 +137,7 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
         resolveFeedOverride: resolver.resolvePackagedFeedOverride,
         updateCacheDir,
         postUpdateMarkerFile,
+        installHandoffMarkerFile: options.installHandoffMarkerFile,
         ...options.updaterOptions
     };
 
@@ -179,7 +182,22 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
         },
         logDebug: context.logDebug,
         openAppUpdateDownloadPage,
-        prepareDeferredInstallOnLaunch: () => typeof updater.prepareDeferredInstallOnLaunch === 'function' ? updater.prepareDeferredInstallOnLaunch() : Promise.resolve({ pending: false }),
+        prepareDeferredInstallOnLaunch: async () => {
+            const result = typeof updater.prepareDeferredInstallOnLaunch === 'function'
+                ? await updater.prepareDeferredInstallOnLaunch()
+                : { pending: false };
+            if (!result.pending) {
+                await pruneUpdateCacheDir({
+                    updateCacheDir,
+                    appendUpdateLog: appendLog,
+                    targetPlatform:
+                        platform === 'win32' || platform === 'darwin' || platform === 'linux'
+                            ? platform
+                            : undefined
+                });
+            }
+            return result;
+        },
         restartAndInstallDownloadedUpdate: () => restartAndInstallDownloadedUpdate(context),
         runDeferredInstallOnLaunch: () => typeof updater.runDeferredInstallOnLaunch === 'function' ? updater.runDeferredInstallOnLaunch() : Promise.resolve({ ok: false, reason: 'unsupported' }),
         scheduleInstallOnNextLaunch: () => scheduleInstallOnNextLaunch(context),

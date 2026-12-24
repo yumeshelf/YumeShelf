@@ -1583,3 +1583,71 @@ test('nsis-updater install: redacts raw user paths in returned .error on launch-
     assert.ok(deferred.error.includes('<USER_DIR>'));
     assert.equal(deferred.error.includes('Alice'), false);
 });
+
+test('nsis-updater installer-handoff: writes install-handoff.ini with deleteSetupFile=true before spawn and does not block launch on failure', async (t) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-handoff-ini-'));
+    t.after(async () => {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    });
+
+    const events = [];
+    const logs = [];
+    const installerPath = path.join(tempDir, 'YumeShelf-Setup-3.5.2.exe');
+    const handoffMarkerFile = path.join(tempDir, 'install-handoff.ini');
+
+    const handoff = createInstallerHandoff({
+        app: { getVersion: () => '3.5.1', quit: () => {} },
+        appendUpdateLog: async (msg) => { logs.push(msg); },
+        delay: async () => {},
+        emitStatus: () => {},
+        getAllWindows: () => [],
+        postUpdateMarkerFile: path.join(tempDir, 'post-update.json'),
+        installHandoffMarkerFile: handoffMarkerFile,
+        writeInstallerContractFn: async (target, payload) => {
+            events.push({ step: 'write-marker', target, payload });
+        },
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest',
+        quitDelayMs: 10,
+        spawnFn: () => {
+            events.push({ step: 'spawn' });
+            return { pid: 1234, on: () => {}, unref: () => {} };
+        }
+    });
+
+    const res = await handoff.launchInstallerAndQuit({
+        installerPath,
+        logPrefix: 'test-handoff',
+        readyUpdate: { version: '3.5.2' }
+    });
+    assert.equal(res.launched, true);
+    assert.equal(events[0].step, 'write-marker');
+    assert.equal(events[0].target, handoffMarkerFile);
+    assert.deepEqual(events[0].payload, {
+        install: { source: installerPath, deleteSetupFile: true }
+    });
+    assert.equal(events[1].step, 'spawn');
+
+    const failingHandoff = createInstallerHandoff({
+        app: { getVersion: () => '3.5.1', quit: () => {} },
+        appendUpdateLog: async (msg) => { logs.push(msg); },
+        delay: async () => {},
+        emitStatus: () => {},
+        getAllWindows: () => [],
+        postUpdateMarkerFile: path.join(tempDir, 'post-update.json'),
+        installHandoffMarkerFile: handoffMarkerFile,
+        writeInstallerContractFn: async () => {
+            throw new Error('disk full');
+        },
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest',
+        quitDelayMs: 10,
+        spawnFn: () => ({ pid: 5678, on: () => {}, unref: () => {} })
+    });
+
+    const res2 = await failingHandoff.launchInstallerAndQuit({
+        installerPath,
+        logPrefix: 'test-handoff-fail',
+        readyUpdate: { version: '3.5.2' }
+    });
+    assert.equal(res2.launched, true);
+    assert.ok(logs.some((m) => m.includes('handoff-marker-write-failed')));
+});

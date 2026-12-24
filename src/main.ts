@@ -79,6 +79,7 @@ const appUpdateServices = createAppUpdateServices({
     app,
     broadcastStatus: createStatusBroadcaster('app-update-status'),
     compareVersions: compareAppReleaseVersions,
+    installHandoffMarkerFile: paths.installerFirstLaunchMarkerFile,
     openExternalUrl: (url: string) => shell.openExternal(url),
     startupNetworkTimeoutMs: 3500
 });
