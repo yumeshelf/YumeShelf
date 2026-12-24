@@ -1,5 +1,5 @@
 import { resolveRuntimeUpdateStrategy, type RuntimeUpdateStrategy } from './runtime-strategy';
-import { isFakeVersionRun, type NsisUpdaterService } from '../nsis-updater';
+import { isFakeVersionRun } from '../nsis-updater';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
     sanitizeHttpsReleaseUrl,
@@ -17,7 +17,6 @@ export interface AppUpdateCheckContext {
     latestKnownUpdate: AppUpdateCheckResult | null;
     platform?: NodeJS.Platform;
     appendUpdateLog(message: string): Promise<void>;
-    nsisUpdaterService?: NsisUpdaterService | AppUpdaterStrategy | null;
     updaterStrategy?: AppUpdaterStrategy;
     enrichUpdateInfo(update: AppUpdateCheckResult, runtimeStrategy: RuntimeUpdateStrategy): Promise<AppUpdateCheckResult>;
     summarizeAppUpdate(update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary;
@@ -46,7 +45,7 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
     };
 
     try {
-        const runtimeStrategy = resolveRuntimeUpdateStrategy(context.app, isFakeVersionRun);
+        const runtimeStrategy = resolveRuntimeUpdateStrategy(context.app, isFakeVersionRun, context.platform ?? process.platform);
         if (!runtimeStrategy.supportsUpdater) {
             context.latestKnownUpdate = {
                 ...initial,
@@ -83,10 +82,6 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
             ...update,
             source: update.provider === 'github' ? 'github' : runtimeStrategy.channel
         };
-        context.broadcastStatus?.({
-            phase: 'update-available',
-            update: context.latestKnownUpdate
-        });
 
         context.latestKnownUpdate = await context.enrichUpdateInfo(context.latestKnownUpdate, runtimeStrategy);
         context.broadcastStatus?.({

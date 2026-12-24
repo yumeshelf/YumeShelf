@@ -13,8 +13,7 @@ import {
 import type { FeedResolver } from './feed-resolver';
 import type { RuntimeUpdateStrategy } from './runtime-strategy';
 import type { AppUpdateCheckResult, AppUpdaterStrategy } from './updater-strategy';
-import { NoopUpdaterStrategy, NsisUpdaterStrategyAdapter } from './updater-strategy';
-import type { NsisUpdaterService } from '../nsis-updater';
+import { NoopUpdaterStrategy } from './updater-strategy';
 
 export const VERBOSE_UPDATE_LOG = process.env.YUMESHELF_UPDATE_DEBUG === '1';
 
@@ -26,7 +25,6 @@ export interface AppUpdateLogContext {
 
 export interface AppUpdateStrategyHolder {
     updaterStrategy?: AppUpdaterStrategy | null;
-    nsisUpdaterService?: NsisUpdaterService | AppUpdaterStrategy | null;
 }
 
 export interface AppUpdateEnrichContext {
@@ -58,20 +56,8 @@ export async function logDebug(context: AppUpdateLogContext, message: string): P
 }
 
 export function getEffectiveUpdaterStrategy(context: AppUpdateStrategyHolder | null | undefined): AppUpdaterStrategy {
-    if (!context) return new NoopUpdaterStrategy();
-    if (context.updaterStrategy) return context.updaterStrategy;
-    if (context.nsisUpdaterService) {
-        const strategy = context.nsisUpdaterService instanceof NsisUpdaterStrategyAdapter
-            ? context.nsisUpdaterService
-            : 'checkForUpdates' in context.nsisUpdaterService && 'downloadUpdate' in context.nsisUpdaterService && 'installDownloadedUpdateNow' in context.nsisUpdaterService && 'summarizeUpdateState' in context.nsisUpdaterService
-                ? (context.nsisUpdaterService as AppUpdaterStrategy)
-                : new NsisUpdaterStrategyAdapter(context.nsisUpdaterService as NsisUpdaterService);
-        context.updaterStrategy = strategy;
-        return strategy;
-    }
-    const fallback = new NoopUpdaterStrategy();
-    context.updaterStrategy = fallback;
-    return fallback;
+    if (!context?.updaterStrategy) return new NoopUpdaterStrategy();
+    return context.updaterStrategy;
 }
 
 export function summarizeAppUpdate(context: AppUpdateStrategyHolder, update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary {

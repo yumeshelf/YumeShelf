@@ -27,7 +27,6 @@ import {
 } from './app-updates/download-install';
 import {
     createAppUpdaterStrategy,
-    NsisUpdaterStrategyAdapter,
     type AppUpdateCheckResult,
     type AppUpdaterActionResult,
     type AppUpdaterStrategy,
@@ -150,10 +149,10 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
         updateCacheDir,
         postUpdateMarkerFile,
         updateLogFile,
+        platform,
         latestKnownUpdate: null,
         resolver,
         updaterStrategy: updater,
-        nsisUpdaterService: updater instanceof NsisUpdaterStrategyAdapter ? updater.getService() ?? null : null,
         consumePostUpdateMarker,
         appendUpdateLog: appendLog,
         appendVerboseUpdateLog: appendVerboseLog,
