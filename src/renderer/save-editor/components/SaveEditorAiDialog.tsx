@@ -8,7 +8,7 @@ import {
   parseAndResolveSavePatchPayload,
   type SavePatchError,
   type SavePatchUpdate,
-} from '../domain/save-patch-dsl';
+} from '@yumeshelf/engine/save-patch';
 
 export interface SaveEditorAiDialogProps {
   isOpen: boolean;

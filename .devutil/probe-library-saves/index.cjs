@@ -68,9 +68,7 @@ if (SHOULD_REBUILD || !fs.existsSync(distMainPath)) {
 const { collectGameCandidates, dedupeCandidates, buildGameKey } = require(
     path.join(distMainPath, 'library-state', 'scanner.js')
 );
-const { resolveSaveFolder } = require(
-    path.join(distMainPath, 'save-folder-resolver', 'index.js')
-);
+const { resolveGameSaveFolder } = require('@yumeshelf/engine');
 const { createSaveEditorService } = require(
     path.join(distMainPath, 'save-editor', 'index.js')
 );
@@ -162,7 +160,7 @@ async function main() {
     };
     const saveFolderResolver = {
         resolveSaveFolder(exePath, overridePath) {
-            return resolveSaveFolder(exePath, overridePath);
+            return resolveGameSaveFolder(exePath, { saveFolderOverride: overridePath });
         },
     };
     const saveEditorService = createSaveEditorService({
@@ -241,7 +239,7 @@ async function main() {
         for (const [gameKey, record] of records.entries()) {
             let saveInfo = null;
             try {
-                saveInfo = await resolveSaveFolder(record.exePath);
+                saveInfo = await resolveGameSaveFolder(record.exePath);
             } catch (err) {
                 saveInfo = { path: null, engine: null, error: err instanceof Error ? err.message : String(err) };
             }

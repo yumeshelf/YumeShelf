@@ -1,45 +1,77 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { app } from 'electron';
 import {
   SaveCodecError,
-  YumeEngine,
+  SaveWorkspaceEngine,
+  createNodeWritableFileSystem,
+  isDangerousKey,
+  isPlainObject,
   normalizeSaveEngineFamily,
+  safeJsonParse,
+  sweepOrphanedTmpFiles,
+  type CanonicalSaveStrategy,
   type EngineLogger,
+  type SaveFormatOverride,
   type SaveUpdatesPayload,
-  type UnityAesKeyDescriptor,
+  type SaveWorkspaceGamePaths,
+  type SaveWorkspaceLoadOptions,
+  type SaveWorkspaceWriteOptions,
 } from '@yumeshelf/engine';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
-import { adaptFileSystem, resolveEffectiveEngineExePath } from '../library-state/scanner';
-import { sweepOrphanedSaveTmpFiles } from './fs-utils';
+import { resilientRename } from '../core/resilient-rename';
+import { resolveEffectiveEngineExePath } from '../library-state/scanner';
+import unityMonoBin from './formats/unity-mono-bin';
 import { FileTranslationCache } from './translation-cache';
-import {
-  SaveDataEngine,
-  type LoadSaveOptions,
-  type SaveFormatStrategy,
-  type WriteSaveOptions,
-} from './engine';
 
-export type SaveFormat = SaveFormatStrategy;
-export type { LoadSaveOptions, SaveFormatStrategy, WriteSaveOptions };
+export type { SaveFormatOverride, SaveWorkspaceLoadOptions, SaveWorkspaceWriteOptions };
+
+export interface SaveEditorGameRecord {
+  exePath?: string | null;
+  engineExePath?: string | null;
+  saveFolderOverride?: string | null;
+  engine?: string | null;
+  es3Password?: string | null;
+}
+
+export interface SaveEditorLibraryState {
+  getGameRecord(gameKey: string): Promise<SaveEditorGameRecord | null | undefined>;
+  setGameEs3Password?(gameKey: string, password: string | null): Promise<unknown>;
+}
+
+export interface SaveEditorFolderInfo {
+  path?: string | null;
+  overrideMissing?: boolean;
+  engine?: string | null;
+}
+
+export interface SaveEditorFolderResolver {
+  resolveSaveFolder(
+    exePath: string,
+    saveFolderOverride?: string | null
+  ): Promise<SaveEditorFolderInfo | null | undefined>;
+}
 
 export interface WriteSaveDataPayload {
   gameKey: string;
   fileName: string;
-  updates?: SaveUpdatesPayload | Record<string, any>;
-  data?: any;
-  options?: WriteSaveOptions;
+  updates?: SaveUpdatesPayload | Record<string, unknown> | Buffer;
+  data?: Record<string, unknown> | Buffer;
+  options?: SaveWorkspaceWriteOptions;
 }
 
 export interface SaveEditorService {
   listSaveFiles(gameKey: string): Promise<string[]>;
-  loadSaveData(gameKey: string, fileName: string, options?: any): Promise<any>;
+  loadSaveData(
+    gameKey: string,
+    fileName: string,
+    options?: SaveWorkspaceLoadOptions
+  ): Promise<Awaited<ReturnType<SaveWorkspaceEngine['loadSave']>>>;
   writeSaveData(
     gameKeyOrPayload: string | WriteSaveDataPayload,
     fileName?: string,
-    updatesOrData?: SaveUpdatesPayload | Record<string, any>,
-    options?: WriteSaveOptions
+    updatesOrData?: SaveUpdatesPayload | Record<string, unknown> | Buffer,
+    options?: SaveWorkspaceWriteOptions
   ): Promise<{ ok: boolean; error?: string; code?: string; bytesWritten?: number }>;
   renameSaveFile(
     gameKey: string,
@@ -54,8 +86,9 @@ export interface SaveEditorService {
 }
 
 export interface SaveEditorServiceConfig {
-  libraryState: any;
-  saveFolderResolver: any;
+  libraryState: SaveEditorLibraryState;
+  saveFolderResolver: SaveEditorFolderResolver;
+  customMappingDir?: string;
   translationsDir?: string;
   translationCache?: FileTranslationCache;
   nowProvider?: () => number;
@@ -64,9 +97,13 @@ export interface SaveEditorServiceConfig {
   platform?: NodeJS.Platform;
 }
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DEFAULT_STRATEGY_OVERRIDES: Readonly<Partial<Record<CanonicalSaveStrategy, SaveFormatOverride>>> = {
+  'unity-binary-formatter': unityMonoBin,
+};
+
 const SENSITIVE_LOG_KEYS = new Set([
   'password',
+  'manualpassword',
   'usedpassword',
   'es3password',
   'keyhex',
@@ -77,12 +114,6 @@ const SENSITIVE_LOG_KEYS = new Set([
   'inneriv',
   'utagecryptkey',
 ]);
-
-function createAbortError(message = 'Operation aborted'): Error {
-  const err = new Error(message);
-  err.name = 'AbortError';
-  return err;
-}
 
 export function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'string') {
@@ -106,7 +137,7 @@ export function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>
     seen.add(value);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      if (DANGEROUS_KEYS.has(k)) continue;
+      if (isDangerousKey(k)) continue;
       if (SENSITIVE_LOG_KEYS.has(k.toLowerCase())) {
         out[k] = '[REDACTED]';
       } else {
@@ -120,9 +151,10 @@ export function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>
 
 function resolveFsPromisesImpl(overrideFs?: typeof fs | typeof fs.promises): typeof fs.promises {
   const raw = overrideFs ?? fs;
-  return 'promises' in (raw as any) && (raw as any).promises
-    ? (raw as any).promises
-    : (raw as any);
+  if ('promises' in raw && raw.promises) {
+    return raw.promises;
+  }
+  return raw as typeof fs.promises;
 }
 
 async function exists(p: string, fsImpl: typeof fs.promises): Promise<boolean> {
@@ -132,63 +164,6 @@ async function exists(p: string, fsImpl: typeof fs.promises): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-async function loadMetadata(
-  dataDir: string,
-  langDataDir: string | null,
-  fsImpl: typeof fs.promises = fs.promises
-) {
-  const metadata: any = {
-    variables: [],
-    switches: [],
-    items: {},
-    weapons: {},
-    armors: {},
-    gameTitle: '',
-  };
-
-  try {
-    async function getFilePath(fileName: string) {
-      if (langDataDir) {
-        const lp = path.join(langDataDir, fileName);
-        if (await exists(lp, fsImpl)) return lp;
-      }
-      return path.join(dataDir, fileName);
-    }
-
-    const systemPath = await getFilePath('System.json');
-    if (await exists(systemPath, fsImpl)) {
-      const system = JSON.parse(await fsImpl.readFile(systemPath, 'utf8'));
-      metadata.variables = system.variables || [];
-      metadata.switches = system.switches || [];
-      metadata.gameTitle = system.gameTitle || '';
-    }
-
-    async function loadItemType(fileName: string, target: Record<string, any>) {
-      const p = await getFilePath(fileName);
-      if (await exists(p, fsImpl)) {
-        const list = JSON.parse(await fsImpl.readFile(p, 'utf8'));
-        list.forEach((item: any) => {
-          if (item?.id) {
-            target[item.id] = {
-              name: item.name,
-              description: item.description,
-              iconIndex: item.iconIndex,
-            };
-          }
-        });
-      }
-    }
-
-    await loadItemType('Items.json', metadata.items);
-    await loadItemType('Weapons.json', metadata.weapons);
-    await loadItemType('Armors.json', metadata.armors);
-  } catch (err: any) {
-    console.warn('[SAVE-EDITOR] Failed to load metadata:', sanitizeUserPaths(err?.message || String(err)));
-  }
-
-  return metadata;
 }
 
 export function resolveEffectiveSaveEngine(
@@ -240,22 +215,6 @@ export async function resolveCandidateDataDir(
 export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEditorService {
   const { libraryState, saveFolderResolver } = config;
   const fsImpl = resolveFsPromisesImpl(config.fsPromises ?? config.fs);
-  const adaptedFs = adaptFileSystem(fsImpl);
-  const autoKeyCache = new Map<string, { password: string; exeMtimeMs: number | null }>();
-  const unityAesKeyCache = new Map<
-    string,
-    { descriptor: UnityAesKeyDescriptor; exeMtimeMs: number | null }
-  >();
-  const staleManualGames = new Set<string>();
-
-  async function safeGetExeMtimeMs(exePath: string): Promise<number | null> {
-    try {
-      const st = await fsImpl.stat(exePath);
-      return typeof st?.mtimeMs === 'number' ? st.mtimeMs : null;
-    } catch {
-      return null;
-    }
-  }
 
   const engineLogger: EngineLogger = {
     warn(message: string, context?: Record<string, unknown>) {
@@ -277,15 +236,21 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
   };
 
   const translationsDir =
-    config.translationsDir ??
-    (app?.getPath ? app.getPath('userData') : path.join(os.tmpdir(), 'yumeshelf', 'userData'));
+    config.translationsDir ?? path.join(os.tmpdir(), 'yumeshelf', 'userData');
+  const customMappingDir =
+    config.customMappingDir ?? path.join(translationsDir, 'save-mappings');
+
+  const writableFs = createNodeWritableFileSystem(fsImpl, (src, dest) =>
+    resilientRename(src, dest, undefined, undefined, { promises: fsImpl })
+  );
 
   // Non-blocking startup tmp sweep with sanitized error boundary
-  void sweepOrphanedSaveTmpFiles(
+  void sweepOrphanedTmpFiles(
     translationsDir,
     24 * 60 * 60 * 1000,
     config.nowProvider,
-    { promises: fsImpl } as unknown as typeof fs
+    writableFs,
+    engineLogger
   ).catch((sweepErr: unknown) => {
     console.warn('[SAVE-EDITOR] Startup translation temp sweep failed:', {
       translationsDir: sanitizeUserPaths(translationsDir),
@@ -293,11 +258,14 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     });
   });
 
-  async function getGamePaths(gameKey: string) {
+  async function getGamePaths(gameKey: string): Promise<SaveWorkspaceGamePaths | null> {
     const record = await libraryState.getGameRecord(gameKey);
     if (!record?.exePath) return null;
 
-    const engineExePath = resolveEffectiveEngineExePath(record);
+    const engineExePath = resolveEffectiveEngineExePath({
+      exePath: record.exePath,
+      engineExePath: record.engineExePath ?? undefined,
+    });
     const exeDir = path.dirname(engineExePath);
     const saveInfo = await saveFolderResolver.resolveSaveFolder(engineExePath, record.saveFolderOverride);
 
@@ -309,15 +277,29 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     const langConfigPath = path.join(exeDir, 'www', 'language_config.json');
     if (await exists(langConfigPath, fsImpl)) {
       try {
-        const langConfig = JSON.parse(await fsImpl.readFile(langConfigPath, 'utf8'));
-        if (langConfig?.lang) {
-          const potentialPath = path.join(exeDir, 'www', 'lang_packs', langConfig.lang, 'data');
-          if (await exists(potentialPath, fsImpl)) {
+        const langConfig = safeJsonParse(await fsImpl.readFile(langConfigPath, 'utf8'));
+        const rawLang = isPlainObject(langConfig) ? langConfig.lang : undefined;
+        if (
+          typeof rawLang === 'string' &&
+          rawLang.length > 0 &&
+          rawLang.trim() === rawLang &&
+          rawLang !== '.' &&
+          rawLang !== '..' &&
+          !/[\\/:\x00-\x1f\x7f]/.test(rawLang) &&
+          !isDangerousKey(rawLang)
+        ) {
+          const langPacksRoot = path.resolve(exeDir, 'www', 'lang_packs');
+          const potentialPath = path.resolve(langPacksRoot, rawLang, 'data');
+          if (
+            potentialPath.startsWith(langPacksRoot + path.sep) &&
+            (await exists(potentialPath, fsImpl))
+          ) {
             langDataDir = potentialPath;
           }
         }
-      } catch (e: any) {
-        console.warn('[SAVE-EDITOR] Failed to read language_config.json:', sanitizeUserPaths(e?.message || String(e)));
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn('[SAVE-EDITOR] Failed to read language_config.json:', sanitizeUserPaths(msg));
       }
     }
 
@@ -328,17 +310,22 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       saveDir: saveInfo.path,
       dataDir,
       langDataDir,
+      ...(engineExePath !== undefined ? { exePath: engineExePath } : {}),
       ...(resolvedEngine !== undefined ? { engine: resolvedEngine } : {}),
     };
   }
 
-  const engine = new SaveDataEngine({
+  const workspaceEngine = new SaveWorkspaceEngine({
     getGamePaths,
-    loadMetadata: (dataDir, langDataDir) => loadMetadata(dataDir, langDataDir, fsImpl),
-    platform: config.platform,
+    customMappingDir,
+    fileSystem: writableFs,
+    strategyOverrides: DEFAULT_STRATEGY_OVERRIDES,
+    onPersistEs3Password: async (gameKey, password) => {
+      await libraryState.setGameEs3Password?.(gameKey, password);
+    },
+    logger: engineLogger,
     nowProvider: config.nowProvider,
-    fs: config.fs,
-    fsPromises: fsImpl,
+    platform: config.platform,
   });
 
   const translationCache =
@@ -360,7 +347,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     const toDelete: string[] = [];
     const toUpdate = new Map<string, string>();
     for (const [k, v] of Object.entries(translations)) {
-      if (DANGEROUS_KEYS.has(k)) continue;
+      if (isDangerousKey(k)) continue;
       if (typeof v === 'string') {
         if (k === v) {
           toDelete.push(k);
@@ -380,7 +367,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
 
   async function listSaveFiles(gameKey: string): Promise<string[]> {
     try {
-      return await engine.listSaveFiles(gameKey);
+      return await workspaceEngine.listSaveFiles(gameKey);
     } catch (err: unknown) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.error('[SAVE-EDITOR] Error listing save files:', {
@@ -392,100 +379,28 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     }
   }
 
-  async function loadSaveData(gameKey: string, fileName: string, options?: LoadSaveOptions) {
+  async function loadSaveData(
+    gameKey: string,
+    fileName: string,
+    options?: SaveWorkspaceLoadOptions
+  ) {
     const record = await libraryState.getGameRecord(gameKey);
     const hasExplicitPassword = typeof options?.password === 'string';
     const manualPassword = typeof record?.es3Password === 'string' ? record.es3Password : undefined;
+    const engineExePath = record?.exePath
+      ? resolveEffectiveEngineExePath({
+          exePath: record.exePath,
+          engineExePath: record.engineExePath ?? undefined,
+        })
+      : undefined;
 
     try {
-      const engineExePath = record?.exePath ? resolveEffectiveEngineExePath(record) : undefined;
-      const currentExeMtimeMs = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
-      const cachedEntry = autoKeyCache.get(gameKey);
-      let validCachedAutoPassword: string | undefined;
-      if (cachedEntry) {
-        if (cachedEntry.exeMtimeMs === currentExeMtimeMs) {
-          validCachedAutoPassword = cachedEntry.password;
-        } else {
-          autoKeyCache.delete(gameKey);
-        }
-      }
-
-      let effectivePassword: string | undefined;
-      if (hasExplicitPassword) {
-        effectivePassword = options!.password;
-      } else if (
-        manualPassword !== undefined &&
-        !(staleManualGames.has(gameKey) && validCachedAutoPassword !== undefined)
-      ) {
-        effectivePassword = manualPassword;
-      } else if (validCachedAutoPassword !== undefined) {
-        effectivePassword = validCachedAutoPassword;
-      }
-
-      let matchedAutoCandidate: string | undefined;
-      const resolveEs3Candidates =
-        !hasExplicitPassword && engineExePath
-          ? async (signal?: AbortSignal) =>
-              YumeEngine.extractEs3PasswordCandidates(engineExePath, adaptedFs, {
-                signal,
-                logger: engineLogger,
-              })
-          : undefined;
-
-      const onEs3CandidateMatched = !hasExplicitPassword
-        ? (candidate: string) => {
-            matchedAutoCandidate = candidate;
-          }
-        : undefined;
-
-      const cachedUnityAes = unityAesKeyCache.get(gameKey);
-      let validCachedUnityAesKey: UnityAesKeyDescriptor | undefined;
-      if (cachedUnityAes) {
-        if (cachedUnityAes.exeMtimeMs === currentExeMtimeMs) {
-          validCachedUnityAesKey = cachedUnityAes.descriptor;
-        } else {
-          unityAesKeyCache.delete(gameKey);
-        }
-      }
-
-      let matchedUnityAesKey: UnityAesKeyDescriptor | undefined;
-      const onUnityAesKeyMatched = (descriptor: UnityAesKeyDescriptor) => {
-        matchedUnityAesKey = descriptor;
-      };
-
-      const result = await engine.loadSave(gameKey, fileName, {
+      return await workspaceEngine.loadSave(gameKey, fileName, {
         ...options,
-        password: effectivePassword,
-        exePath: engineExePath,
-        fileSystem: adaptedFs,
-        unityAesKey: validCachedUnityAesKey,
-        onUnityAesKeyMatched,
+        manualPassword,
+        ...(engineExePath !== undefined ? { exePath: engineExePath } : {}),
         logger: options?.logger ?? engineLogger,
-        resolveEs3Candidates,
-        onEs3CandidateMatched,
       });
-
-      if (options?.shouldCancel?.() || options?.signal?.aborted) {
-        throw createAbortError();
-      }
-
-      if (matchedUnityAesKey !== undefined) {
-        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
-        unityAesKeyCache.set(gameKey, { descriptor: matchedUnityAesKey, exeMtimeMs: mtimeAfter });
-      }
-
-      if (matchedAutoCandidate !== undefined) {
-        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
-        autoKeyCache.set(gameKey, { password: matchedAutoCandidate, exeMtimeMs: mtimeAfter });
-        if (manualPassword !== undefined) {
-          staleManualGames.add(gameKey);
-        }
-      } else if (hasExplicitPassword && result.strategy === 'unity-es3') {
-        await libraryState.setGameEs3Password(gameKey, options!.password);
-        staleManualGames.delete(gameKey);
-      }
-
-      return result;
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') {
         console.error('[SAVE-EDITOR] Error loading save data:', {
@@ -531,13 +446,13 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
   async function writeSaveData(
     gameKeyOrPayload: string | WriteSaveDataPayload,
     fileName?: string,
-    updatesOrData?: SaveUpdatesPayload | Record<string, any>,
-    options?: WriteSaveOptions
+    updatesOrData?: SaveUpdatesPayload | Record<string, unknown> | Buffer,
+    options?: SaveWorkspaceWriteOptions
   ): Promise<{ ok: boolean; error?: string; code?: string; bytesWritten?: number }> {
     let gameKey: string;
     let resolvedFileName: string;
-    let resolvedUpdatesOrData: SaveUpdatesPayload | Record<string, any>;
-    let normalizedOptions: WriteSaveOptions | undefined;
+    let resolvedUpdatesOrData: SaveUpdatesPayload | Record<string, unknown> | Buffer;
+    let normalizedOptions: SaveWorkspaceWriteOptions | undefined;
 
     if (typeof gameKeyOrPayload === 'object' && gameKeyOrPayload !== null) {
       gameKey = gameKeyOrPayload.gameKey;
@@ -551,92 +466,25 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       normalizedOptions = options;
     }
 
-    const { password: _ignoredPassword, ...safeWriteOptions } = normalizedOptions ?? {};
+    const rawOptions = (normalizedOptions ?? {}) as SaveWorkspaceWriteOptions & { password?: unknown };
+    const { password: _ignoredPassword, ...safeWriteOptions } = rawOptions;
 
     try {
       const record = await libraryState.getGameRecord(gameKey);
       const manualPassword = typeof record?.es3Password === 'string' ? record.es3Password : undefined;
-      const engineExePath = record?.exePath ? resolveEffectiveEngineExePath(record) : undefined;
-      const currentExeMtimeMs = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
-      const cachedEntry = autoKeyCache.get(gameKey);
-      let validCachedAutoPassword: string | undefined;
-      if (cachedEntry) {
-        if (cachedEntry.exeMtimeMs === currentExeMtimeMs) {
-          validCachedAutoPassword = cachedEntry.password;
-        } else {
-          autoKeyCache.delete(gameKey);
-        }
-      }
-
-      const resolvedPassword =
-        manualPassword !== undefined &&
-        !(staleManualGames.has(gameKey) && validCachedAutoPassword !== undefined)
-          ? manualPassword
-          : validCachedAutoPassword;
-
-      let matchedAutoCandidate: string | undefined;
-      const resolveEs3Candidates = engineExePath
-        ? async (signal?: AbortSignal) => {
-            const mtimeNow = await safeGetExeMtimeMs(engineExePath);
-            const cached = autoKeyCache.get(gameKey);
-            if (cached && cached.exeMtimeMs === mtimeNow) {
-              return [cached.password];
-            }
-            if (cached && cached.exeMtimeMs !== mtimeNow) {
-              autoKeyCache.delete(gameKey);
-            }
-            return YumeEngine.extractEs3PasswordCandidates(engineExePath, adaptedFs, {
-              signal,
-              logger: engineLogger,
-            });
-          }
+      const engineExePath = record?.exePath
+        ? resolveEffectiveEngineExePath({
+            exePath: record.exePath,
+            engineExePath: record.engineExePath ?? undefined,
+          })
         : undefined;
 
-      const onEs3CandidateMatched = (candidate: string) => {
-        matchedAutoCandidate = candidate;
-      };
-
-      const cachedUnityAes = unityAesKeyCache.get(gameKey);
-      let validCachedUnityAesKey: UnityAesKeyDescriptor | undefined;
-      if (cachedUnityAes) {
-        if (cachedUnityAes.exeMtimeMs === currentExeMtimeMs) {
-          validCachedUnityAesKey = cachedUnityAes.descriptor;
-        } else {
-          unityAesKeyCache.delete(gameKey);
-        }
-      }
-
-      let matchedUnityAesKey: UnityAesKeyDescriptor | undefined;
-      const onUnityAesKeyMatched = (descriptor: UnityAesKeyDescriptor) => {
-        matchedUnityAesKey = descriptor;
-      };
-
-      const res = await engine.writeSave(gameKey, resolvedFileName, resolvedUpdatesOrData, {
+      return await workspaceEngine.writeSave(gameKey, resolvedFileName, resolvedUpdatesOrData, {
         ...safeWriteOptions,
-        password: resolvedPassword,
-        exePath: engineExePath,
-        fileSystem: adaptedFs,
-        unityAesKey: validCachedUnityAesKey,
-        onUnityAesKeyMatched,
+        manualPassword,
+        ...(engineExePath !== undefined ? { exePath: engineExePath } : {}),
         logger: safeWriteOptions.logger ?? engineLogger,
-        resolveEs3Candidates,
-        onEs3CandidateMatched,
       });
-
-      if (matchedUnityAesKey !== undefined) {
-        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
-        unityAesKeyCache.set(gameKey, { descriptor: matchedUnityAesKey, exeMtimeMs: mtimeAfter });
-      }
-
-      if (matchedAutoCandidate !== undefined) {
-        const mtimeAfter = engineExePath ? await safeGetExeMtimeMs(engineExePath) : null;
-        autoKeyCache.set(gameKey, { password: matchedAutoCandidate, exeMtimeMs: mtimeAfter });
-        if (manualPassword !== undefined) {
-          staleManualGames.add(gameKey);
-        }
-      }
-
-      return res;
     } catch (err: unknown) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.error('[SAVE-EDITOR] Error writing save data:', {
@@ -657,7 +505,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     overwrite = false
   ) {
     try {
-      return await engine.renameSave(gameKey, oldFileName, newFileName, overwrite);
+      return await workspaceEngine.renameSave(gameKey, oldFileName, newFileName, overwrite);
     } catch (err: unknown) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.error('[SAVE-EDITOR] Error renaming save file:', {
@@ -673,7 +521,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
 
   async function deleteSaveFile(gameKey: string, fileName: string) {
     try {
-      return await engine.deleteSave(gameKey, fileName);
+      return await workspaceEngine.deleteSave(gameKey, fileName);
     } catch (err: unknown) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.error('[SAVE-EDITOR] Error deleting save file:', {
@@ -687,9 +535,8 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
   }
 
   async function clearEs3Password(gameKey: string): Promise<{ ok: boolean; error?: string }> {
-    autoKeyCache.delete(gameKey);
-    staleManualGames.delete(gameKey);
-    await libraryState.setGameEs3Password(gameKey, null);
+    workspaceEngine.clearEs3Password(gameKey);
+    await libraryState.setGameEs3Password?.(gameKey, null);
     return { ok: true };
   }
 

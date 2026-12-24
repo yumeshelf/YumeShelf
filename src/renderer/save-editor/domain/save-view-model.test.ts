@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { NormalizedSaveDto, SaveFieldDto } from '@yumeshelf/engine/types';
 import {
+  isEmptyField,
+  isImportantField,
+  isUnnamedField,
+} from '@yumeshelf/engine/save-patch';
+import {
   buildSaveFieldsExportJson,
   buildVirtualRows,
   buildVisibleTabs,
   computeGridColumnCount,
   DEFAULT_SAVE_EDITOR_FILTERS,
-  isEmptyField,
-  isImportantField,
-  isUnnamedField,
   matchesSaveFieldFilter,
 } from './save-view-model';
 

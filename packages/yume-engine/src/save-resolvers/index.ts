@@ -35,6 +35,14 @@ import {
 export * from './path-utils.js';
 export * from './heuristics.js';
 export * from './engine-save-resolvers.js';
+export {
+  type GameEngineType,
+  type ResolvedSaveDirectory,
+  type ResolveGameSaveFolderOptions,
+  profileToEngineType,
+  mapStrategyToEngineType,
+  resolveGameSaveFolder,
+} from './engine-taxonomy.js';
 
 export interface ResolveSaveOptions {
   saveFolderOverride?: string | null;

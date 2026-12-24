@@ -23,7 +23,15 @@ export default defineConfig({
                         const moduleIds = Object.keys(chunk.modules);
                         const offendingModules = moduleIds.filter((m) => {
                             const normalized = m.replace(/\\/g, '/');
-                            if (normalized.endsWith('/packages/yume-addons/src/capabilities.ts')) {
+                            if (
+                                normalized.endsWith('/packages/yume-addons/src/capabilities.ts') ||
+                                normalized.includes('/packages/yume-engine/src/save-patch/') ||
+                                normalized.startsWith('packages/yume-engine/src/save-patch/') ||
+                                normalized === 'packages/yume-engine/src/save-codecs/update-key.ts' ||
+                                normalized.endsWith('/packages/yume-engine/src/save-codecs/update-key.ts') ||
+                                normalized === 'packages/yume-engine/src/save-codecs/sanitize.ts' ||
+                                normalized.endsWith('/packages/yume-engine/src/save-codecs/sanitize.ts')
+                            ) {
                                 return false;
                             }
                             return (
@@ -49,6 +57,7 @@ export default defineConfig({
     ],
     resolve: {
         alias: {
+            '@yumeshelf/engine/save-patch': resolve(__dirname, 'packages/yume-engine/src/save-patch/index.ts'),
             '@yumeshelf/engine/types': resolve(__dirname, 'packages/yume-engine/src/types.ts'),
             '@yumeshelf/engine': resolve(__dirname, 'packages/yume-engine/src/index.ts'),
             '@yumeshelf/translator/bergamot': resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),

@@ -1,13 +1,9 @@
-import * as path from 'node:path';
-import {
-  SaveCodecError,
-  UnityAesJsonSaveCodec,
-  normalizeSaveStrategy,
-  safeLog,
-  type EngineLogger,
-  type SaveCodecOptions,
-} from '@yumeshelf/engine';
-import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+/// <reference types="node" />
+import { SaveCodecError } from '../saves/errors.js';
+import { normalizeSaveStrategy, UnityAesJsonSaveCodec } from '../save-codecs/index.js';
+import { safeLog } from '../save-codecs/safe-log.js';
+import { baseName } from '../save-resolvers/path-utils.js';
+import type { EngineLogger, SaveCodecOptions } from '../types.js';
 
 export type Es3RecoveryOutcome<T> =
   | { readonly recoveredAs: 'unity-es3'; readonly value: T }
@@ -89,29 +85,19 @@ export async function recoverFromEs3KeyFailure<T>(
         throw extractErr;
       }
       throwIfCancelled(effectiveSignal, shouldCancel);
-      if (logger) {
-        const errCode = (extractErr as NodeJS.ErrnoException)?.code;
-        safeLog(
-          logger,
-          'warn',
-          '[SaveDataEngine] ES3 password candidate extraction failed; suppressing extraction error',
-          {
-            operation,
-            gameKey: sanitizeUserPaths(gameKey),
-            fileName: sanitizeUserPaths(path.basename(fileName)),
-            code: typeof errCode === 'string' ? sanitizeUserPaths(errCode) : 'UNKNOWN',
-            error: sanitizeUserPaths(
-              extractErr instanceof Error ? extractErr.message : String(extractErr)
-            ),
-            ...(extractErr instanceof Error && extractErr.stack
-              ? { stack: sanitizeUserPaths(extractErr.stack) }
-              : {}),
-            ...(extractErr instanceof Error && extractErr.cause !== undefined
-              ? { causeChain: extractSanitizedCauseChain(extractErr.cause) }
-              : {}),
-          }
-        );
-      }
+      const errCode = (extractErr as NodeJS.ErrnoException)?.code;
+      safeLog(
+        logger,
+        'warn',
+        '[SaveDataEngine] ES3 password candidate extraction failed; suppressing extraction error',
+        {
+          operation,
+          gameKey,
+          fileName: baseName(fileName),
+          code: typeof errCode === 'string' ? errCode : 'UNKNOWN',
+          error: extractErr,
+        }
+      );
       candidates = [];
     }
 
@@ -163,20 +149,18 @@ export async function recoverFromEs3KeyFailure<T>(
     }
     throwIfCancelled(effectiveSignal, shouldCancel);
     if (aesErr instanceof SaveCodecError && aesErr.code === 'UNITY_AES_KEY_NOT_FOUND') {
-      if (logger) {
-        safeLog(
-          logger,
-          'warn',
-          '[SaveDataEngine] Unity AES fallback failed to discover key after ES3 failure; rethrowing ES3 error',
-          {
-            operation,
-            gameKey: sanitizeUserPaths(gameKey),
-            fileName: sanitizeUserPaths(path.basename(fileName)),
-            code: aesErr.code,
-            error: sanitizeUserPaths(aesErr.message),
-          }
-        );
-      }
+      safeLog(
+        logger,
+        'warn',
+        '[SaveDataEngine] Unity AES fallback failed to discover key after ES3 failure; rethrowing ES3 error',
+        {
+          operation,
+          gameKey,
+          fileName: baseName(fileName),
+          code: aesErr.code,
+          error: aesErr,
+        }
+      );
       throw initialErr;
     }
     throw aesErr;

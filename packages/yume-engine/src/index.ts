@@ -22,6 +22,8 @@ import type {
   GenericJsonExtractOptions,
   IFileHandle,
   IFileSystem,
+  IWritableFileHandle,
+  IWritableFileSystem,
   JsonDialectExtractContext,
   JsonSchemaDeltaEntry,
   JsonSchemaDialect,
@@ -33,10 +35,13 @@ import type {
   SaveEngineFamily,
   SaveFieldDto,
   SaveFieldScalar,
+  SaveFormatOverride,
   SaveMetadataDto,
   SaveSchemaOptions,
   SaveTabDto,
   SaveUpdatesPayload,
+  SaveWorkspaceGamePaths,
+  SaveWorkspaceLoadOptions,
   SetSaveTabLabelFn,
   ShorthandSaveStrategy,
   SupportedSaveStrategy,
@@ -61,8 +66,18 @@ import {
   mapStoredEngineToCompatibilityInput,
 } from './rules/engine-formatter.js';
 import type { EngineCompatibilityInput } from './rules/compatibility.js';
-import { resolveSaveDirectory, type ResolveSaveOptions } from './save-resolvers/index.js';
+import {
+  resolveSaveDirectory,
+  type ResolveSaveOptions,
+  type GameEngineType,
+  type ResolvedSaveDirectory,
+  type ResolveGameSaveFolderOptions,
+  profileToEngineType,
+  mapStrategyToEngineType,
+  resolveGameSaveFolder,
+} from './save-resolvers/index.js';
 import { NodeFileSystemProvider } from './fs/node-fs-provider.js';
+import { createNodeWritableFileSystem } from './fs/node-writable-fs.js';
 import { calculateDirectorySize } from './fs/directory-size.js';
 
 import {
@@ -85,6 +100,16 @@ import {
   type RpgMakerRgssMetadataPaths,
   type RpgMakerRgssMetadataOptions,
   type RpgMakerRgssMetadataWithSource,
+  loadRpgMakerMvMzMetadata,
+  type RpgMakerMvMzMetadataPaths,
+  type RpgMakerMvMzMetadataOptions,
+  loadWolfRpgMetadataWithSource,
+  type WolfRpgMetadataPaths,
+  type WolfRpgMetadataOptions,
+  type WolfRpgMetadataWithSource,
+  parseSaveUpdateKey,
+  isValidSaveUpdateKey,
+  type ParsedSaveUpdateKey,
   STRATEGY_CANONICAL_MAP,
   safeLog,
   resolveMetadataLabel,
@@ -121,6 +146,26 @@ import {
   type PeResourceDecoderOptions,
   type PeVersionMetadata,
 } from './pe/index.js';
+import { formatSaveTooLargeCodecMessage } from './saves/errors.js';
+import {
+  createAbortError,
+  throwIfCancelled,
+  recoverFromEs3KeyFailure,
+  type Es3RecoveryOutcome,
+  type Es3RecoveryParams,
+} from './save-workspace/es3-recovery.js';
+import { sweepOrphanedTmpFiles } from './save-workspace/sweep-tmp.js';
+import {
+  SaveMappingLoader,
+  type SaveMappingLoaderOptions,
+  type MappingEntry,
+  type MappingFilePayload,
+} from './save-workspace/mapping-loader.js';
+import {
+  SaveWorkspaceEngine,
+  type SaveWorkspaceEngineConfig,
+  type SaveWorkspaceWriteOptions,
+} from './save-workspace/workspace-engine.js';
 
 export type * from './types.js';
 export type {
@@ -135,7 +180,19 @@ export type {
   SaveSchemaOptions,
   SaveCodecOptions,
   SaveEngineFamily,
+  SaveFormatOverride,
   SaveUpdatesPayload,
+  SaveWorkspaceGamePaths,
+  SaveWorkspaceLoadOptions,
+  SaveWorkspaceEngineConfig,
+  SaveWorkspaceWriteOptions,
+  SaveMappingLoaderOptions,
+  MappingEntry,
+  MappingFilePayload,
+  Es3RecoveryOutcome,
+  Es3RecoveryParams,
+  IWritableFileHandle,
+  IWritableFileSystem,
   EngineLogger,
   AddSaveFieldFn,
   SetSaveTabLabelFn,
@@ -147,9 +204,13 @@ export type {
   FungusVariableSlot,
   FungusDecodedVariableKey,
   UnityNonFiniteJsonOptions,
+  GameEngineType,
+  ResolvedSaveDirectory,
+  ResolveGameSaveFolderOptions,
 };
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
+  formatSaveTooLargeCodecMessage,
   STRATEGY_CANONICAL_MAP,
   normalizeSaveEngineFamily,
   normalizeSaveStrategy,
@@ -168,6 +229,20 @@ export {
   decodeFungusVariableKey,
   parseUnityJsonWithNonFinite,
   stringifyUnityJsonWithNonFinite,
+  profileToEngineType,
+  mapStrategyToEngineType,
+  resolveGameSaveFolder,
+  parseSaveUpdateKey,
+  isValidSaveUpdateKey,
+  loadRpgMakerMvMzMetadata,
+  loadWolfRpgMetadataWithSource,
+  createNodeWritableFileSystem,
+  createAbortError,
+  throwIfCancelled,
+  recoverFromEs3KeyFailure,
+  sweepOrphanedTmpFiles,
+  SaveMappingLoader,
+  SaveWorkspaceEngine,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';
@@ -485,6 +560,22 @@ export class YumeEngine {
     options?: RpgMakerRgssMetadataOptions
   ): Promise<RpgMakerRgssMetadataWithSource> {
     return loadRpgMakerRgssMetadataWithSource(paths, fs, options);
+  }
+
+  static async loadRpgMakerMvMzMetadata(
+    paths: RpgMakerMvMzMetadataPaths,
+    fs?: IFileSystem,
+    options?: RpgMakerMvMzMetadataOptions
+  ): Promise<SaveMetadataDto> {
+    return loadRpgMakerMvMzMetadata(paths, fs, options);
+  }
+
+  static async loadWolfRpgMetadataWithSource(
+    paths: WolfRpgMetadataPaths,
+    fs?: IFileSystem,
+    options?: WolfRpgMetadataOptions
+  ): Promise<WolfRpgMetadataWithSource> {
+    return loadWolfRpgMetadataWithSource(paths, fs, options);
   }
 
   static readonly ENGINE_RULES_VERSION = ENGINE_RULES_VERSION;

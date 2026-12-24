@@ -3,9 +3,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { SaveCodecError } = require('@yumeshelf/engine');
-const wolfMod = require('../dist/main/save-editor/formats/rpg-wolf-sav.js');
-const strategy = wolfMod.default || wolfMod;
+const { SaveCodecError, YumeEngine } = require('@yumeshelf/engine');
+const { SaveWorkspaceEngine, createNodeWritableFileSystem } = require('@yumeshelf/engine');
+const strategy = {
+    match: (fileName, rawData, jsonData, options) =>
+        YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'wolf-sav',
+    decode: async (rawData, _paths, fileName) => {
+        const res = await YumeEngine.decodeSaveFile('wolf-sav', rawData, { fileName });
+        if (res) res.fileName = fileName;
+        return res;
+    },
+    encode: (jsonData) => YumeEngine.encodeSaveFile('wolf-sav', jsonData),
+};
 
 function computeChecksum(buf) {
     let sum = 0;
@@ -194,25 +203,52 @@ test('Wolf RPG Save Format - Metadata cache extracts custom names and invalidate
     // Construct synthetic database buffer with marker '通常変数名'
     const marker = Buffer.from('通常変数名\0所持金\0スキルPT\0HP\0', 'utf8');
     fs.writeFileSync(dbFile, marker);
+    const baseTime = new Date('2025-01-01T00:00:00.000Z');
+    fs.utimesSync(dbFile, baseTime, baseTime);
+
+    const saveDir = path.join(tempDir, 'Save');
+    fs.mkdirSync(saveDir, { recursive: true });
+    const seeds = [0x11, 0x22, 0x33];
+    const header = Buffer.alloc(20);
+    header[0] = seeds[0];
+    header[3] = seeds[1];
+    header[9] = seeds[2];
+    const tagBuffer = Buffer.alloc(8 + 50 * 4);
+    tagBuffer.writeInt32LE(10, 0);
+    tagBuffer.writeInt32LE(50, 4);
+    header[2] = computeChecksum(tagBuffer);
+    const validWolfSave = Buffer.concat([header, testCrypt(tagBuffer, seeds)]);
+    fs.writeFileSync(path.join(saveDir, 'SaveData01.sav'), validWolfSave);
+    fs.writeFileSync(path.join(saveDir, 'SaveData02.sav'), validWolfSave);
+    fs.writeFileSync(path.join(saveDir, 'SaveData03.sav'), validWolfSave);
+
+    const engine = new SaveWorkspaceEngine({
+        async getGamePaths() {
+            return { exeDir: tempDir, saveDir, dataDir: basicDataDir, langDataDir: null };
+        },
+        customMappingDir: path.join(tempDir, 'mappings'),
+        fileSystem: createNodeWritableFileSystem(),
+    });
 
     // 1. Cold extraction
-    const metaCold = await strategy.metadata({}, { exeDir: tempDir }, 'SaveData01.sav');
-    assert.equal(metaCold.variables[0], '所持金');
-    assert.equal(metaCold.variables[1], 'スキルPT');
-    assert.equal(metaCold.variables[2], 'HP');
+    const loadedCold = await engine.loadSave('wolf-game', 'SaveData01.sav');
+    assert.equal(loadedCold.metadata.variables[0], '所持金');
+    assert.equal(loadedCold.metadata.variables[1], 'スキルPT');
+    assert.equal(loadedCold.metadata.variables[2], 'HP');
 
     // 2. Warm cache extraction (no disk read)
-    const metaWarm = await strategy.metadata({}, { exeDir: tempDir }, 'SaveData02.sav');
-    assert.equal(metaWarm.variables[0], '所持金');
+    const loadedWarm = await engine.loadSave('wolf-game', 'SaveData02.sav');
+    assert.equal(loadedWarm.metadata.variables[0], '所持金');
 
-    // 3. Update database file and verify mtime invalidation
-    await new Promise(r => setTimeout(r, 10)); // Ensure mtime advances
+    // 3. Update database file and verify deterministic mtime invalidation via fs.utimesSync
     const updatedMarker = Buffer.from('通常変数名\0Gold_Modded\0Mana\0', 'utf8');
     fs.writeFileSync(dbFile, updatedMarker);
+    const nextTime = new Date('2025-01-01T00:01:00.000Z');
+    fs.utimesSync(dbFile, nextTime, nextTime);
 
-    const metaRefreshed = await strategy.metadata({}, { exeDir: tempDir }, 'SaveData03.sav');
-    assert.equal(metaRefreshed.variables[0], 'Gold_Modded');
-    assert.equal(metaRefreshed.variables[1], 'Mana');
+    const loadedRefreshed = await engine.loadSave('wolf-game', 'SaveData03.sav');
+    assert.equal(loadedRefreshed.metadata.variables[0], 'Gold_Modded');
+    assert.equal(loadedRefreshed.metadata.variables[1], 'Mana');
 
     // Clean up
     fs.rmSync(tempDir, { recursive: true, force: true });

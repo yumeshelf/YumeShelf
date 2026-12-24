@@ -1,4 +1,5 @@
-import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
+import type { SaveFieldDto, SaveUpdatesPayload } from '../types.js';
+import { parseSaveUpdateKey } from '../save-codecs/update-key.js';
 
 export interface SavePatchUpdate {
   id: string;
@@ -49,7 +50,6 @@ Output ONLY one fenced code block containing valid YumeShelf Line DSL statements
 - If a requested target is absent or multiple fields conflict ambiguously, MUST NOT guess; emit \`# UNMATCHED: <request> - <reason or candidate ids>\` inside the code block instead.
 `;
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NUMBER_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const OPS = ['+=', '-=', '*=', '/=', '='] as const;
 type DslOperator = (typeof OPS)[number];
@@ -242,6 +242,8 @@ function parseJsonObjectPayload(
 ): SavePatchParseResult {
   let parsed: unknown;
   try {
+    // Keep raw JSON.parse directly so dangerous keys like "__proto__" are rejected atomically
+    // instead of being silently stripped by safeJsonParse / sanitizeDeep.
     parsed = JSON.parse(jsonText);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -267,7 +269,7 @@ function parseJsonObjectPayload(
   const updates: SavePatchUpdate[] = [];
 
   for (const [id, val] of Object.entries(parsed as Record<string, unknown>)) {
-    if (DANGEROUS_KEYS.has(id)) {
+    if (parseSaveUpdateKey(id) === null) {
       errors.push({ line: firstContentLine, message: `Disallowed field key "${id}".` });
       continue;
     }
@@ -459,7 +461,7 @@ export function parseAndResolveSavePatchPayload(
       continue;
     }
 
-    if (DANGEROUS_KEYS.has(stmt.id)) {
+    if (parseSaveUpdateKey(stmt.id) === null) {
       errors.push({ line: lineNum, message: `Disallowed field key "${stmt.id}".` });
       continue;
     }

@@ -1254,22 +1254,56 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 ).toEqual({ ok: false, error: 'invalid-payload' });
                 expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
 
-                // Mixed valid + dangerous updates -> null-prototype dict with only valid scalars
+                // Mixed valid + dangerous/malformed updates -> rejected atomically
                 const mixedUpdates = JSON.parse(
                     '{"__proto__:x":1,"variables:a.__proto__.b":2,"variables:1":99,"switches:2":true,"strings:3":"hero","flags:4":null,"bad:arr":[1]}'
                 );
                 expect(
                     await handler({}, { gameKey: 'valid-game', fileName: 'save01.json', updates: mixedUpdates })
-                ).toEqual({ ok: true });
-                expect(mockSaveEditorService.writeSaveData).toHaveBeenCalledTimes(1);
-                const [, , forwardedUpdates, forwardedOpts] = mockSaveEditorService.writeSaveData.mock.calls[0] as any[];
-                expect(Object.getPrototypeOf(forwardedUpdates)).toBeNull();
-                expect(forwardedUpdates).toEqual({
+                ).toEqual({ ok: false, error: 'invalid-payload' });
+                expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
+
+                // Mixed valid + non-scalar value -> rejected atomically
+                expect(
+                    await handler({}, { gameKey: 'valid-game', fileName: 'save01.json', updates: { 'variables:1': 99, 'bad:arr': [1] } })
+                ).toEqual({ ok: false, error: 'invalid-payload' });
+                expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
+
+                // Control chars in tabId or fieldKey -> rejected atomically
+                for (const ch of ['\0', '\r', '\n', '\t', '\x01', '\x1f', '\x7f']) {
+                    expect(
+                        await handler({}, {
+                            gameKey: 'valid-game',
+                            fileName: 'save01.json',
+                            updates: { 'variables:1': 1, [`tab${ch}:hp`]: 2 },
+                        })
+                    ).toEqual({ ok: false, error: 'invalid-payload' });
+                    expect(
+                        await handler({}, {
+                            gameKey: 'valid-game',
+                            fileName: 'save01.json',
+                            updates: { 'variables:1': 1, [`variables:hp${ch}`]: 2 },
+                        })
+                    ).toEqual({ ok: false, error: 'invalid-payload' });
+                }
+                expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
+
+                // Valid batch including percent-encoded/punctuated tabIds -> null-prototype dict forwarded
+                const validUpdates = {
                     'variables:1': 99,
                     'switches:2': true,
                     'strings:3': 'hero',
                     'flags:4': null,
-                });
+                    'flow_Main%20Story%3A1:Love': 10,
+                    'sheet_(prologue)!:hp': 50,
+                };
+                expect(
+                    await handler({}, { gameKey: 'valid-game', fileName: 'save01.json', updates: validUpdates })
+                ).toEqual({ ok: true });
+                expect(mockSaveEditorService.writeSaveData).toHaveBeenCalledTimes(1);
+                const [, , forwardedUpdates, forwardedOpts] = mockSaveEditorService.writeSaveData.mock.calls[0] as any[];
+                expect(Object.getPrototypeOf(forwardedUpdates)).toBeNull();
+                expect(forwardedUpdates).toEqual(validUpdates);
                 expect(forwardedOpts.isUpdates).toBe(true);
             } finally {
                 warnSpy.mockRestore();
@@ -1926,7 +1960,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             });
 
             const loaded1 = await service.loadSaveData('unity-auto', 'slot1.es3');
-            expect(loaded1.data.gold.value).toBe(100);
+            expect((loaded1.data as { gold: { value: number } }).gold.value).toBe(100);
             expect(libraryState.setGameEs3Password).not.toHaveBeenCalled();
 
             // Simulate game update: exe mtime changes + assets & save re-keyed to keyV2
@@ -1935,7 +1969,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             mem.files.set(path.normalize(savePath), await makeEncryptedEs3Save(keyV2, 250));
 
             const loaded2 = await service.loadSaveData('unity-auto', 'slot1.es3');
-            expect(loaded2.data.gold.value).toBe(250);
+            expect((loaded2.data as { gold: { value: number } }).gold.value).toBe(250);
             expect(libraryState.setGameEs3Password).not.toHaveBeenCalled();
 
             // Now change exe mtime again between loadSaveData and surgical writeSaveData
@@ -2046,7 +2080,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
 
                 // Valid explicit key -> verify-before-commit persists key
                 const unlocked = await service.loadSaveData('unity-prec', 'slot1.es3', { password: realKey });
-                expect(unlocked.data.gold.value).toBe(777);
+                expect((unlocked.data as { gold: { value: number } }).gold.value).toBe(777);
                 expect(libraryState.setGameEs3Password).toHaveBeenCalledWith('unity-prec', realKey);
                 expect(storedManualKey).toBe(realKey);
 
@@ -2103,7 +2137,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
 
             const loaded = await service.loadSaveData('unity-override', 'GameSaveSlot_0');
             expect(loaded.strategy).toBe('unity-es3');
-            expect(loaded.data.gold.value).toBe(42);
+            expect((loaded.data as { gold: { value: number } }).gold.value).toBe(42);
 
             const renamed = await service.renameSaveFile('unity-override', 'GameSaveSlot_0', 'GameSaveSlot_1');
             expect(renamed).toEqual({ ok: true, renamed: true, fileName: 'GameSaveSlot_1' });
@@ -2193,7 +2227,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                     'write-strip',
                     'slot1.es3',
                     { 'variables:gold': 55 },
-                    { password: 'injected-wrong-password' }
+                    { password: 'injected-wrong-password' } as unknown as Parameters<typeof service.writeSaveData>[3]
                 );
                 expect(resPos.ok).toBe(true);
 
@@ -2201,7 +2235,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                     gameKey: 'write-strip',
                     fileName: 'slot1.es3',
                     updates: { 'variables:gold': 88 },
-                    options: { password: 'injected-wrong-password' },
+                    options: { password: 'injected-wrong-password' } as unknown as Parameters<typeof service.writeSaveData>[3],
                 });
                 expect(resObj.ok).toBe(true);
 
@@ -2274,7 +2308,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 });
 
                 const firstLoad = await service.loadSaveData('clear-cache', 'slot1.es3');
-                expect(firstLoad.data.gold.value).toBe(123);
+                expect((firstLoad.data as { gold: { value: number } }).gold.value).toBe(123);
 
                 await service.clearEs3Password('clear-cache');
                 expect(libraryState.setGameEs3Password).toHaveBeenCalledWith('clear-cache', null);
@@ -2345,7 +2379,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 mem.fsPromises.readFile.mockClear();
 
                 const loaded = await service.loadSaveData('edge', 'slot1.es3');
-                expect(loaded.data.gold.value).toBe(50);
+                expect((loaded.data as { gold: { value: number } }).gold.value).toBe(50);
                 expect(
                     mem.fsPromises.readFile.mock.calls.filter(([p]: [string]) => path.normalize(p) === path.normalize(savePath))
                 ).toHaveLength(1);
@@ -2396,13 +2430,16 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                     fsPromises: mem.fsPromises,
                 });
                 const stage3Loaded = await stage3Service.loadSaveData('missing-exe', 'stage3.es3');
-                expect(stage3Loaded.data.gold.value).toBe(33);
+                expect((stage3Loaded.data as { gold: { value: number } }).gold.value).toBe(33);
 
                 // 5) Deterministic shouldCancel during candidate fallback -> rejects with AbortError, does not populate autoKeyCache or persist
                 let cancelFlag = false;
-                const extractSpy = vi.spyOn(YumeEngine, 'extractEs3PasswordCandidates').mockImplementationOnce(async () => {
-                    cancelFlag = true;
-                    return [cand1, cand2];
+                const origOpen = mem.fsPromises.open.getMockImplementation();
+                mem.fsPromises.open.mockImplementation(async (targetPath: string, flags?: string) => {
+                    if (path.normalize(targetPath) === path.normalize(assetsPath)) {
+                        cancelFlag = true;
+                    }
+                    return origOpen ? origOpen(targetPath, flags) : undefined;
                 });
                 const cancelService = createSaveEditorService({
                     libraryState: {
@@ -2426,7 +2463,9 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 await expect(
                     cancelService.loadSaveData('cancel-test', 'slot1.es3', { shouldCancel: () => cancelFlag })
                 ).rejects.toMatchObject({ name: 'AbortError' });
-                extractSpy.mockRestore();
+                if (origOpen) {
+                    mem.fsPromises.open.mockImplementation(origOpen);
+                }
 
                 // 6) Zero plaintext password substrings in console.error, console.warn, and controller.getLogEntries() on IPC failures
                 const { handlers, controller } = createIpcHarness({

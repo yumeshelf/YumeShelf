@@ -18,14 +18,14 @@ import { createLanguagePackServices } from './main/language-packs/service';
 import { createAppUpdateServices } from './main/app-updates';
 import { createLibraryState } from './main/library-state';
 import { createPlaytimeSessionManager } from './main/playtime-session-manager';
-import * as saveFolderResolver from './main/save-folder-resolver/index';
+import { resolveGameSaveFolder, type EngineLogger } from '@yumeshelf/engine';
 import { createStartupServices } from './main/startup';
 import { startMainRuntime, attachProcessDiagnostics, createBeforeQuitFlushHandler } from './main/window/app-lifecycle';
 import { AddonCredentialVault } from './main/addons/addon-credential-vault';
 import { AddonHostService } from './main/addons/addon-host-service';
 import { createStatusBroadcaster } from './main/window/broadcast-status';
 import { createMainWindow, logStartupDiagnostics } from './main/window/main-window';
-import { createSaveEditorService } from './main/save-editor';
+import { createSaveEditorService, sanitizeLoggerContext } from './main/save-editor';
 import { FileTranslationCache } from './main/save-editor/translation-cache';
 import { TranslationSecretStore } from './main/save-editor/translation-secret-store';
 import { createSaveEditorTranslationOrchestrator } from './main/save-editor/translation-orchestrator';
@@ -167,9 +167,38 @@ const translationLogger: TranslationLogger = {
     }
 };
 
+const sanitizedSaveResolverLogger: EngineLogger = {
+    debug: (message, context) => {
+        if (process.env.NODE_ENV === 'production') return;
+        const safeMsg = `[SAVE-RESOLVER] ${sanitizeUserPaths(message)}`;
+        if (context !== undefined) console.debug(safeMsg, sanitizeLoggerContext(context));
+        else console.debug(safeMsg);
+    },
+    warn: (message, context) => {
+        const safeMsg = `[SAVE-RESOLVER] ${sanitizeUserPaths(message)}`;
+        if (context !== undefined) console.warn(safeMsg, sanitizeLoggerContext(context));
+        else console.warn(safeMsg);
+    },
+    error: (message, context) => {
+        const safeMsg = `[SAVE-RESOLVER] ${sanitizeUserPaths(message)}`;
+        if (context !== undefined) console.error(safeMsg, sanitizeLoggerContext(context));
+        else console.error(safeMsg);
+    },
+};
+
+const saveFolderResolver = {
+    resolveSaveFolder: (exePath: string, override?: string | null) =>
+        resolveGameSaveFolder(exePath, {
+            saveFolderOverride: override,
+            logger: sanitizedSaveResolverLogger,
+        }),
+};
+
 const saveEditorService = createSaveEditorService({
     libraryState,
     saveFolderResolver,
+    customMappingDir: path.join(paths.userDataDir, 'save-mappings'),
+    translationsDir: paths.translationsDir,
     translationCache: saveEditorTranslationCache
 });
 

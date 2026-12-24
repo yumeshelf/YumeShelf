@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { evaluateArithmeticExpression } from '@yumeshelf/engine/save-patch';
 
 export interface NumberInputProps {
   id?: string;
@@ -10,114 +11,6 @@ export interface NumberInputProps {
   invalidNumberText?: string;
   divideByZeroText?: string;
   delta?: React.ReactNode;
-}
-
-type EvalResult =
-  | { ok: true; value: number }
-  | { ok: false; reason: 'empty' | 'divide_by_zero' | 'invalid' };
-
-/**
- * Safely evaluates simple arithmetic expressions (+, -, *, /, parentheses)
- * without using eval or Function constructors.
- */
-export function evaluateArithmeticExpression(raw: string): EvalResult {
-  const trimmed = raw.trim();
-  if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
-    return { ok: false, reason: 'empty' };
-  }
-
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      return { ok: false, reason: 'invalid' };
-    }
-    return { ok: true, value: Object.is(parsed, -0) ? 0 : parsed };
-  }
-
-  let pos = 0;
-  let divZero = false;
-
-  const skipWs = () => {
-    while (pos < trimmed.length && /\s/.test(trimmed[pos])) {
-      pos += 1;
-    }
-  };
-
-  const parseExpr = (): number | null => {
-    let left = parseTerm();
-    if (left === null) return null;
-    while (true) {
-      skipWs();
-      const ch = trimmed[pos];
-      if (ch !== '+' && ch !== '-') break;
-      pos += 1;
-      const right = parseTerm();
-      if (right === null) return null;
-      left = ch === '+' ? left + right : left - right;
-    }
-    return left;
-  };
-
-  const parseTerm = (): number | null => {
-    let left = parseFactor();
-    if (left === null) return null;
-    while (true) {
-      skipWs();
-      const ch = trimmed[pos];
-      if (ch !== '*' && ch !== '/') break;
-      pos += 1;
-      const right = parseFactor();
-      if (right === null) return null;
-      if (ch === '/') {
-        if (right === 0) {
-          divZero = true;
-          return null;
-        }
-        left = left / right;
-      } else {
-        left = left * right;
-      }
-    }
-    return left;
-  };
-
-  const parseFactor = (): number | null => {
-    skipWs();
-    const ch = trimmed[pos];
-    if (ch === '+' || ch === '-') {
-      pos += 1;
-      const inner = parseFactor();
-      if (inner === null) return null;
-      return ch === '-' ? -inner : inner;
-    }
-    if (ch === '(') {
-      pos += 1;
-      const inner = parseExpr();
-      if (inner === null) return null;
-      skipWs();
-      if (trimmed[pos] !== ')') return null;
-      pos += 1;
-      return inner;
-    }
-    const rest = trimmed.slice(pos);
-    const numMatch = rest.match(/^(?:\d+\.?\d*|\.\d+)/);
-    if (!numMatch) return null;
-    pos += numMatch[0].length;
-    const num = Number(numMatch[0]);
-    return Number.isFinite(num) ? num : null;
-  };
-
-  const result = parseExpr();
-  skipWs();
-  if (divZero) {
-    return { ok: false, reason: 'divide_by_zero' };
-  }
-  if (result === null || pos !== trimmed.length || !Number.isFinite(result)) {
-    return { ok: false, reason: 'invalid' };
-  }
-
-  const cleaned = Number.isInteger(result) ? result : Number(result.toPrecision(12));
-  return { ok: true, value: Object.is(cleaned, -0) ? 0 : cleaned };
 }
 
 /**
