@@ -476,21 +476,117 @@ test('MacUpdaterStrategyAdapter: scheduleInstallOnNextLaunch writes postUpdateMa
     assert.ok(broadcasts.some(b => b.phase === 'install-deferred' && b.update.deferredUntilNextLaunch === true));
 });
 
-test('FeedResolver & enrichUpdateInfo: resolvePackagedFeedOverride supports Darwin channel and parses latest-mac.yml', async () => {
-    const logs = [];
-    const resolver = setupFeedResolver({
-        startupNetworkTimeoutMs: 2000,
-        appendVerboseUpdateLog: async (m) => logs.push(m)
-    });
+test('FeedResolver & enrichUpdateInfo: resolvePackagedFeedOverride supports Darwin channel, forwards requireHttps, rejects adversarial tags, and logs non-verbose failures', async () => {
+    // 1. Valid v2.1.0 release with latest-mac.yml
+    {
+        const logs = [];
+        const capturedCalls = [];
+        const resolver = setupFeedResolver({
+            startupNetworkTimeoutMs: 2000,
+            appendVerboseUpdateLog: async (m) => logs.push(m),
+            downloadBufferImpl: async (url, opts) => {
+                capturedCalls.push({ url, opts });
+                return Buffer.from(JSON.stringify([
+                    {
+                        tag_name: 'v2.1.0',
+                        name: 'YumeShelf 2.1.0',
+                        body: 'Release notes',
+                        prerelease: true,
+                        draft: false,
+                        html_url: 'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0',
+                        published_at: '2026-09-02T12:00:00Z',
+                        assets: [{ name: 'latest-mac.yml', browser_download_url: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.1.0/latest-mac.yml' }]
+                    }
+                ]), 'utf8');
+            }
+        });
 
-    // Mock resolveReleaseFeed internally by simulating release objects
-    const override = await resolver.resolvePackagedFeedOverride({
-        currentVersion: '2.0.5-beta.1',
-        runtime: { channel: 'mac' }
-    });
+        const override = await resolver.resolvePackagedFeedOverride({
+            currentVersion: '2.0.5-beta.1',
+            runtime: { channel: 'mac' }
+        });
 
-    // When network is unmocked against live github, resolvePackagedFeedOverride gracefully returns null or override
-    assert.ok(override === null || (override && override.url));
+        assert.equal(capturedCalls.length, 1);
+        assert.equal(capturedCalls[0].opts.requireHttps, true);
+        assert.ok(override);
+        assert.equal(override.channel, 'prerelease-github-mac');
+        assert.equal(override.provider, 'generic');
+        assert.equal(override.url, 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.1.0');
+    }
+
+    // 2. Negative controls: version-qualifying adversarial tags hit skip-invalid-tag without leaking query secrets
+    for (const badTag of ['v9.9.9/../../other-repo', 'v2.1.0?token=SECRET']) {
+        const logs = [];
+        const resolver = setupFeedResolver({
+            startupNetworkTimeoutMs: 2000,
+            appendVerboseUpdateLog: async (m) => logs.push(m),
+            downloadBufferImpl: async () => Buffer.from(JSON.stringify([
+                {
+                    tag_name: badTag,
+                    name: 'Adversarial',
+                    prerelease: true,
+                    draft: false,
+                    published_at: '2026-09-02T12:00:00Z',
+                    assets: [{ name: 'latest-mac.yml', browser_download_url: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.1.0/latest-mac.yml' }]
+                }
+            ]), 'utf8')
+        });
+
+        const override = await resolver.resolvePackagedFeedOverride({
+            currentVersion: '2.0.5-beta.1',
+            runtime: { channel: 'mac' }
+        });
+
+        assert.equal(override, null, `expected null for adversarial tag ${badTag}`);
+        assert.ok(
+            logs.some((line) => line.includes('resolvePackagedFeedOverride skip-invalid-tag')),
+            `expected skip-invalid-tag log for ${badTag}, got ${JSON.stringify(logs)}`
+        );
+        for (const line of logs) {
+            assert.equal(line.includes('SECRET'), false, `log leaked SECRET: ${line}`);
+            assert.equal(line.includes('?token=SECRET'), false, `log leaked ?token=SECRET: ${line}`);
+        }
+    }
+
+    // 3. Failure logging with YUMESHELF_UPDATE_DEBUG unset (VERBOSE_UPDATE_LOG === false)
+    {
+        const prevDebug = process.env.YUMESHELF_UPDATE_DEBUG;
+        delete process.env.YUMESHELF_UPDATE_DEBUG;
+        try {
+            for (const mode of ['reject', 'malformed-json']) {
+                const updateLogs = [];
+                const verboseLogs = [];
+                const resolver = setupFeedResolver({
+                    startupNetworkTimeoutMs: 2000,
+                    appendUpdateLog: async (m) => updateLogs.push(m),
+                    appendVerboseUpdateLog: async (m) => verboseLogs.push(m),
+                    downloadBufferImpl: async () => {
+                        if (mode === 'reject') {
+                            const err = new Error('network failed at C:\\Users\\Alice\\cache');
+                            err.code = 'ECONNRESET';
+                            throw err;
+                        }
+                        return Buffer.from('{not-json', 'utf8');
+                    }
+                });
+
+                const releases = await resolver.resolveReleaseFeed({ includePrerelease: true });
+                assert.deepEqual(releases, []);
+                assert.equal(verboseLogs.length, 0);
+                assert.equal(updateLogs.length, 1);
+                assert.ok(updateLogs[0].includes('resolveReleaseFeed failed'));
+                if (mode === 'reject') {
+                    assert.ok(updateLogs[0].includes('code=ECONNRESET'));
+                    assert.ok(updateLogs[0].includes('<USER_DIR>'));
+                    assert.equal(updateLogs[0].includes('Alice'), false);
+                }
+            }
+        } finally {
+            if (prevDebug !== undefined) {
+                process.env.YUMESHELF_UPDATE_DEBUG = prevDebug;
+            }
+        }
+    }
 });
 
 test('enrichUpdateInfo: populates release notes and names for runtimeStrategy channel mac', async () => {

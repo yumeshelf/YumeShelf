@@ -11,6 +11,11 @@ const { downloadUpdate } = require('../dist/main/nsis-updater/download');
 const { createStateFiles } = require('../dist/main/nsis-updater/state-files');
 const { buildDownloadedState, normalizeDownloadedState, sha512FileBase64 } = require('../dist/main/nsis-updater/update-info');
 const { createInstallerHandoff } = require('../dist/main/nsis-updater/installer-handoff');
+const {
+    createUpdaterLogger,
+    formatFeedConfigLog,
+    formatInstallerLaunchLog
+} = require('../dist/main/nsis-updater/runtime');
 const { checkForUpdates } = require('../dist/main/nsis-updater/check');
 const {
     installDownloadedUpdateNow,
@@ -1372,4 +1377,209 @@ test('nsis-updater install: single-hash verification across installDownloadedUpd
         assert.deepEqual(resSched, { ok: false, reason: 'no-downloaded-update' });
         assert.equal(verifyHashCalls, 0);
     }
+});
+
+test('nsis-updater runtime: formatFeedConfigLog and checkForUpdates redact URL credentials and queries', async () => {
+    const rawUrl = 'https://user:pass@host/releases?token=SECRET';
+
+    const feedLine = formatFeedConfigLog('2.0.5', 'nsis', rawUrl, '2.1.0', 'v2.1.0');
+    assert.ok(feedLine.includes('url=https://host/releases'));
+    assert.equal(feedLine.includes('user:pass@'), false);
+    assert.equal(feedLine.includes('?token=SECRET'), false);
+
+    const logs = [];
+    await checkForUpdates({
+        app: { isPackaged: true, getVersion: () => '2.0.5' },
+        compareVersions: () => -1,
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest',
+        state: {
+            updater: null,
+            latestUpdateInfo: null,
+            latestDownloadedEvent: null,
+            activeDownloadPromise: null,
+            updaterFeedKey: null
+        },
+        stateFiles: {
+            clearDeferredInstallState: async () => {},
+            clearDownloadedState: async () => {},
+            getValidatedDeferredInstallState: async () => null,
+            getValidatedDownloadedStateForVersion: async () => null,
+            readDeferredInstallState: async () => null,
+            readDownloadedState: async () => null,
+            writeDeferredInstallState: async () => {},
+            writeDownloadedState: async () => {}
+        },
+        resolveRuntime: () => ({ channel: 'nsis', provider: 'github', supported: true, usesDevConfig: false }),
+        configureUpdaterFeed: async () => ({
+            feedOverride: { channel: 'prerelease-github-generic', provider: 'generic', url: rawUrl },
+            updater: {
+                checkForUpdates: async () => ({
+                    updateInfo: { version: '2.0.4', releaseName: 'v2.0.4' }
+                })
+            }
+        }),
+        appendUpdateLog: async (msg) => logs.push(msg),
+        VERBOSE_UPDATE_LOG: true
+    });
+
+    const checkLine = logs.find((line) => line.includes('nsis-updater check-result'));
+    assert.ok(checkLine);
+    assert.ok(checkLine.includes('feed=https://host/releases'));
+    assert.equal(checkLine.includes('user:pass@'), false);
+    assert.equal(checkLine.includes('?token=SECRET'), false);
+});
+
+test('nsis-updater runtime: createUpdaterLogger gates debug on verboseUpdateLog and keeps info enabled', () => {
+    const prevDebug = process.env.YUMESHELF_UPDATE_DEBUG;
+    delete process.env.YUMESHELF_UPDATE_DEBUG;
+    try {
+        const verboseLogs = [];
+        createUpdaterLogger((msg) => verboseLogs.push(msg), true).debug('hello');
+        assert.deepEqual(verboseLogs, ['nsis-updater:debug hello']);
+
+        const quietLogs = [];
+        const quietLogger = createUpdaterLogger((msg) => quietLogs.push(msg), false);
+        quietLogger.debug('hello');
+        assert.equal(quietLogs.length, 0);
+        quietLogger.info('hello');
+        assert.deepEqual(quietLogs, ['nsis-updater:info hello']);
+    } finally {
+        if (prevDebug !== undefined) {
+            process.env.YUMESHELF_UPDATE_DEBUG = prevDebug;
+        }
+    }
+});
+
+test('nsis-updater runtime: formatInstallerLaunchLog redacts user paths and handles missing pid', () => {
+    const winLine = formatInstallerLaunchLog('handoff', 4242, 'C:\\Users\\Alice\\AppData\\Local\\Temp\\setup.exe');
+    assert.ok(winLine.includes('pid=4242'));
+    assert.ok(winLine.includes('<USER_DIR>'));
+    assert.equal(winLine.includes('Alice'), false);
+
+    const linuxLine = formatInstallerLaunchLog('handoff', 100, '/home/alice/.cache/setup.exe');
+    assert.ok(linuxLine.includes('<USER_DIR>'));
+    assert.equal(linuxLine.includes('alice'), false);
+
+    const macLine = formatInstallerLaunchLog('handoff', undefined, '/Users/alice/Library/Caches/setup.exe');
+    assert.ok(macLine.includes('pid=unknown'));
+    assert.ok(macLine.includes('<USER_DIR>'));
+    assert.equal(macLine.includes('alice'), false);
+});
+
+test('nsis-updater installer-handoff: registers error listener before unref and sanitizes spawn-error without crashing', async () => {
+    const events = [];
+    const logs = [];
+    let spawnedChild = null;
+
+    const handoff = createInstallerHandoff({
+        app: { getVersion: () => '2.0.5', quit: () => {} },
+        appendUpdateLog: async (msg) => logs.push(msg),
+        delay: async () => {},
+        emitStatus: () => {},
+        getAllWindows: () => [],
+        postUpdateMarkerFile: path.join(os.tmpdir(), 'unused-marker.json'),
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest',
+        quitDelayMs: 0,
+        spawnFn: () => {
+            const child = new EventEmitter();
+            child.pid = 777;
+            const origOn = child.on.bind(child);
+            child.on = (eventName, listener) => {
+                events.push(`on:${eventName}`);
+                return origOn(eventName, listener);
+            };
+            child.unref = () => {
+                events.push('unref');
+            };
+            spawnedChild = child;
+            return child;
+        }
+    });
+
+    const result = await handoff.launchInstallerAndQuit({
+        installerPath: 'C:\\Users\\Alice\\AppData\\Local\\Temp\\setup.exe',
+        logPrefix: 'nsis-updater immediate-install',
+        readyUpdate: { version: '2.1.0' }
+    });
+
+    assert.deepEqual(result, { launched: true, pid: 777 });
+    assert.deepEqual(events, ['on:error', 'unref']);
+
+    spawnedChild.emit('error', new Error('EACCES: C:\\Users\\Alice\\AppData\\Local\\Temp\\setup.exe'));
+    const spawnErrLog = logs.find((line) => line.includes('spawn-error'));
+    assert.ok(spawnErrLog);
+    assert.ok(spawnErrLog.includes('<USER_DIR>'));
+    assert.equal(spawnErrLog.includes('Alice'), false);
+});
+
+test('nsis-updater install: redacts raw user paths in returned .error on launch-failed', async (t) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-install-redact-'));
+    t.after(async () => {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    });
+
+    const markerFile = path.join(tempDir, 'post-update.json');
+    const rawPath = 'C:\\Users\\Alice\\AppData\\Local\\Temp\\YumeShelf-Setup-2.1.0.exe';
+    const downloadedState = {
+        schemaVersion: 1,
+        version: '2.1.0',
+        installerPath: rawPath,
+        releaseName: 'v2.1.0',
+        releaseNotes: 'notes',
+        releaseUrl: 'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0',
+        expectedSha512: 'hash',
+        downloadedAt: new Date().toISOString()
+    };
+
+    const baseContext = {
+        app: { getVersion: () => '2.0.5' },
+        compareVersions: () => -1,
+        resolveRuntime: () => ({ supported: true, channel: 'nsis', provider: 'github', usesDevConfig: false }),
+        postUpdateMarkerFile: markerFile,
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest',
+        appendUpdateLog: async () => {},
+        emitStatus: () => {},
+        summarizeUpdateState: (u) => u,
+        summarizeReadyUpdateFromState: (s) => ({ version: s.version }),
+        checkForUpdates: async () => ({
+            available: true,
+            updateInfo: { version: '2.1.0' },
+            downloadedState
+        }),
+        stateFiles: {
+            getValidatedDownloadedStateForVersion: async () => downloadedState,
+            clearDeferredInstallState: async () => {},
+            clearDownloadedState: async () => {},
+            getValidatedDeferredInstallState: async () => downloadedState,
+            writeDeferredInstallState: async () => {}
+        },
+        installerHandoff: {
+            buildReleaseMetadata: () => ({
+                schemaVersion: 1,
+                fromVersion: '2.0.5',
+                toVersion: '2.1.0',
+                installedAt: new Date().toISOString(),
+                releaseName: 'v2.1.0',
+                releaseNotes: 'notes',
+                releaseUrl: 'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0'
+            }),
+            writePostUpdateMarker: async () => {},
+            prepareInstallPhase: async () => {},
+            launchInstallerAndQuit: async () => {
+                throw new Error(`spawn EACCES ${rawPath}`);
+            }
+        }
+    };
+
+    const immediate = await installDownloadedUpdateNow(baseContext);
+    assert.equal(immediate.ok, false);
+    assert.equal(immediate.reason, 'launch-failed');
+    assert.ok(immediate.error.includes('<USER_DIR>'));
+    assert.equal(immediate.error.includes('Alice'), false);
+
+    const deferred = await beginDeferredInstallOnLaunch(baseContext);
+    assert.equal(deferred.launched, false);
+    assert.equal(deferred.reason, 'launch-failed');
+    assert.ok(deferred.error.includes('<USER_DIR>'));
+    assert.equal(deferred.error.includes('Alice'), false);
 });
