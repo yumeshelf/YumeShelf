@@ -19,6 +19,8 @@ const {
 } = require('../dist/main/app-updates/mac-strategy');
 const { setupFeedResolver } = require('../dist/main/app-updates/feed-resolver');
 const { enrichUpdateInfo } = require('../dist/main/app-updates/helpers');
+const { compareAppReleaseVersions } = require('../dist/main/app-updates/release-utils');
+const { setupPostUpdateMarker } = require('../dist/main/app-updates/post-update');
 
 function createSampleDmgBuffer() {
     return Buffer.from('MOCK_DMG_CONTENT_' + Date.now() + '_' + Math.random());
@@ -521,4 +523,71 @@ test('enrichUpdateInfo: populates release notes and names for runtimeStrategy ch
     assert.equal(enriched.releaseName, 'YumeShelf 2.1.0 - MultiOS Support');
     assert.ok(enriched.releaseNotes.includes('Added macOS strategy'));
     assert.equal(enriched.releaseUrl, 'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0');
+});
+
+test('compareAppReleaseVersions orders prerelease chain accurately', () => {
+    const ordered = ['2.9.0', '3.0.0-beta.1', '3.0.0-beta.2', '3.0.0'];
+    for (let i = 0; i < ordered.length; i += 1) {
+        assert.equal(compareAppReleaseVersions(ordered[i], ordered[i]), 0);
+        for (let j = i + 1; j < ordered.length; j += 1) {
+            assert.ok(
+                compareAppReleaseVersions(ordered[i], ordered[j]) < 0,
+                `expected ${ordered[i]} < ${ordered[j]}`
+            );
+            assert.ok(
+                compareAppReleaseVersions(ordered[j], ordered[i]) > 0,
+                `expected ${ordered[j]} > ${ordered[i]}`
+            );
+        }
+    }
+    assert.ok(compareAppReleaseVersions('3.0.0-beta.1', '3.0.0.1') !== 0);
+});
+
+test('setupPostUpdateMarker consumes matching prerelease marker and rejects mismatched versions', async (t) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-post-update-prerelease-'));
+    t.after(async () => {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    });
+
+    const markerFile = path.join(tempDir, 'post-update.json');
+    const stubResolver = {
+        resolveNewerReleases: async () => [],
+        resolveLatestRelease: async () => null
+    };
+
+    const runCase = async (currentVersion, markerToVersion) => {
+        const logs = [];
+        await fs.writeFile(
+            markerFile,
+            JSON.stringify({
+                fromVersion: '2.9.0',
+                toVersion: markerToVersion,
+                releaseName: `YumeShelf v${markerToVersion}`,
+                releaseNotes: 'Prerelease notes'
+            }),
+            'utf8'
+        );
+        const service = setupPostUpdateMarker({
+            app: { getVersion: () => currentVersion },
+            postUpdateMarkerFile: markerFile,
+            compareVersions: compareAppReleaseVersions,
+            resolver: stubResolver,
+            appendUpdateLog: async (msg) => logs.push(msg),
+            appendVerboseUpdateLog: async () => {}
+        });
+        return { notice: await service.consumePostUpdateMarker(), logs };
+    };
+
+    const matching = await runCase('3.0.0-beta.1', '3.0.0-beta.1');
+    assert.ok(matching.notice);
+    assert.equal(matching.notice.version, '3.0.0-beta.1');
+    assert.equal(matching.notice.installed, true);
+
+    const stableMismatch = await runCase('3.0.0', '3.0.0-beta.1');
+    assert.equal(stableMismatch.notice, null);
+    assert.ok(stableMismatch.logs.some((line) => line.includes('version-mismatch')));
+
+    const numericCollisionMismatch = await runCase('3.0.0.1', '3.0.0-beta.1');
+    assert.equal(numericCollisionMismatch.notice, null);
+    assert.ok(numericCollisionMismatch.logs.some((line) => line.includes('version-mismatch')));
 });
