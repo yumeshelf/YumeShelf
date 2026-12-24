@@ -8,6 +8,15 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 
 const { downloadUpdate } = require('../dist/main/nsis-updater/download');
+const { createStateFiles } = require('../dist/main/nsis-updater/state-files');
+const { buildDownloadedState, normalizeDownloadedState, sha512FileBase64 } = require('../dist/main/nsis-updater/update-info');
+const { createInstallerHandoff } = require('../dist/main/nsis-updater/installer-handoff');
+const { checkForUpdates } = require('../dist/main/nsis-updater/check');
+const {
+    installDownloadedUpdateNow,
+    scheduleInstallOnNextLaunch,
+    beginDeferredInstallOnLaunch
+} = require('../dist/main/nsis-updater/install');
 
 const FIXED_SAMPLE_INSTALLER = Buffer.from('MOCK_EXE_INSTALLER_CONTENT_FIXED_CI_FIXTURE_V230');
 const MISMATCH_PAYLOAD = Buffer.from('DIFFERENT_PAYLOAD_FOR_VALID_FORMAT_SHA512_MISMATCH');
@@ -583,5 +592,784 @@ test('nsis-updater download: deduplicates concurrent calls during pending checkF
         assert.equal(resB.installerPath, persistedState.installerPath);
         assert.equal(emitted.filter(e => e.phase === 'download-started').length, 1);
         assert.ok(emitted.some(e => e.phase === 'download-ready'));
+    }
+});
+
+test('nsis-updater state-files: schemaVersion 1 persisted and normalizeDownloadedState handles legacy and invalid versions', async (t) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-state-schema-'));
+    t.after(async () => {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    });
+
+    const installerPath = path.join(tempDir, 'YumeShelf-Setup-2.4.0.exe');
+    const sampleExe = createSampleInstallerBuffer();
+    const expectedSha512 = computeSha512Base64(sampleExe);
+
+    const built = buildDownloadedState(
+        {
+            version: '2.4.0',
+            releaseName: 'v2.4.0',
+            releaseNotes: 'notes',
+            files: [{ url: 'https://example.com/YumeShelf-Setup-2.4.0.exe', sha512: expectedSha512 }]
+        },
+        installerPath,
+        'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.4.0'
+    );
+    assert.equal(built.schemaVersion, 1);
+
+    // Legacy undefined coerces to 1 and keeps missing expectedSha512 as null
+    const legacy = normalizeDownloadedState({
+        version: '2.4.0',
+        installerPath
+    });
+    assert.ok(legacy);
+    assert.equal(legacy.schemaVersion, 1);
+    assert.equal(legacy.expectedSha512, null);
+
+    // Unsupported schemaVersion values rejected
+    for (const badVersion of [2, 0, '1', null]) {
+        assert.equal(
+            normalizeDownloadedState({
+                schemaVersion: badVersion,
+                version: '2.4.0',
+                installerPath
+            }),
+            null
+        );
+    }
+
+    const stateFiles = createStateFiles({
+        appendUpdateLog: async () => {},
+        normalizeDownloadedState,
+        updateCacheDir: tempDir,
+        verifyInstallerHash: sha512FileBase64
+    });
+
+    await stateFiles.writeDownloadedState(built);
+    await stateFiles.writeDeferredInstallState(built);
+
+    const rawDownloaded = JSON.parse(await fs.readFile(path.join(tempDir, 'nsis-downloaded-state.json'), 'utf8'));
+    const rawDeferred = JSON.parse(await fs.readFile(path.join(tempDir, 'nsis-deferred-install.json'), 'utf8'));
+    assert.equal(rawDownloaded.schemaVersion, 1);
+    assert.equal(rawDeferred.schemaVersion, 1);
+});
+
+test('nsis-updater state-files: readStateJson handles ENOENT, SyntaxError quarantine, IO error non-quarantine, invalid-root, BOM, and future schemaVersion 2', async (t) => {
+    const fileCases = [
+        { fileName: 'nsis-downloaded-state.json', readKey: 'readDownloadedState' },
+        { fileName: 'nsis-deferred-install.json', readKey: 'readDeferredInstallState' }
+    ];
+
+    for (const { fileName, readKey } of fileCases) {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-state-read-'));
+        t.after(async () => {
+            await fs.rm(tempDir, { recursive: true, force: true });
+        });
+        const targetFile = path.join(tempDir, fileName);
+        const installerPath = path.join(tempDir, 'YumeShelf-Setup-2.4.0.exe');
+
+        // (1) ENOENT returns null silently with no logs and no .corrupt.* files
+        {
+            const logs = [];
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            assert.equal(await stateFiles[readKey](), null);
+            assert.equal(logs.length, 0);
+            assert.equal((await fs.readdir(tempDir)).filter(f => f.includes('.corrupt.')).length, 0);
+        }
+
+        // (2) SyntaxError quarantines corrupt file and logs sanitized warning
+        {
+            await fs.writeFile(targetFile, '{ bad json', 'utf8');
+            const logs = [];
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            assert.equal(await stateFiles[readKey](), null);
+            const entries = await fs.readdir(tempDir);
+            const corruptEntries = entries.filter(f => f.includes('.corrupt.'));
+            assert.equal(corruptEntries.length, 1);
+            assert.ok(logs.length >= 1);
+            assert.ok(logs.some(line => line.includes('corrupt-json')));
+            await fs.rm(path.join(tempDir, corruptEntries[0]), { force: true });
+        }
+
+        // (3) Non-ENOENT / non-SyntaxError IO error (EACCES and EBUSY) does NOT quarantine and logs sanitized warning
+        for (const errCode of ['EACCES', 'EBUSY']) {
+            await fs.writeFile(targetFile, JSON.stringify({ schemaVersion: 1, version: '2.4.0', installerPath }), 'utf8');
+            const logs = [];
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                readFile: async () => {
+                    throw Object.assign(new Error(`${errCode}: permission denied`), { code: errCode });
+                },
+                updateCacheDir: tempDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            assert.equal(await stateFiles[readKey](), null);
+            const entries = await fs.readdir(tempDir);
+            assert.equal(entries.filter(f => f.includes('.corrupt.')).length, 0);
+            assert.ok(entries.includes(fileName));
+            assert.ok(logs.some(line => line.includes(`code=${errCode}`)));
+        }
+
+        // (4) Valid non-object JSON roots ('[]' and '"corrupt"') quarantine and log state-file invalid-root
+        for (const invalidPayload of ['[]', '"corrupt"', '123', 'null']) {
+            await fs.writeFile(targetFile, invalidPayload, 'utf8');
+            const logs = [];
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            assert.equal(await stateFiles[readKey](), null);
+            const entries = await fs.readdir(tempDir);
+            const corruptEntries = entries.filter(f => f.includes('.corrupt.'));
+            assert.equal(corruptEntries.length, 1);
+            assert.ok(logs.some(line => line.includes('state-file invalid-root')));
+            await fs.rm(path.join(tempDir, corruptEntries[0]), { force: true });
+        }
+
+        // (5) Unsupported future { schemaVersion: 2, ... } preserves file intact without quarantine
+        {
+            const futurePayload = JSON.stringify({ schemaVersion: 2, version: '9.9.9', installerPath });
+            await fs.writeFile(targetFile, futurePayload, 'utf8');
+            const logs = [];
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            assert.equal(await stateFiles[readKey](), null);
+            const entries = await fs.readdir(tempDir);
+            assert.equal(entries.filter(f => f.includes('.corrupt.')).length, 0);
+            assert.equal(await fs.readFile(targetFile, 'utf8'), futurePayload);
+            assert.ok(logs.some(line => line.includes('unsupported-schema-version') && line.includes('version=2')));
+        }
+
+        // Leading UTF-8 BOM stripped cleanly on valid state JSON
+        {
+            const validPayload = JSON.stringify({
+                schemaVersion: 1,
+                version: '2.4.0',
+                installerPath,
+                expectedSha512: computeSha512Base64(createSampleInstallerBuffer())
+            });
+            await fs.writeFile(targetFile, `\uFEFF${validPayload}`, 'utf8');
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async () => {},
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            const parsed = await stateFiles[readKey]();
+            assert.ok(parsed);
+            assert.equal(parsed.schemaVersion, 1);
+            assert.equal(parsed.version, '2.4.0');
+        }
+    }
+});
+
+test('nsis-updater state-files: cross-platform <USER_DIR> redaction for invalid-root and unsupported-schema-version', async (t) => {
+    const syntheticCacheDir = 'C:\\Users\\Alice\\AppData\\Local\\Temp\\yumeshelf-cache';
+
+    for (const readKey of ['readDownloadedState', 'readDeferredInstallState']) {
+        // Case (4) invalid-root redaction
+        {
+            const renameMock = t.mock.method(fs, 'rename', async () => {});
+            const logs = [];
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                readFile: async () => '[]',
+                updateCacheDir: syntheticCacheDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            assert.equal(await stateFiles[readKey](), null);
+            const logText = logs.join('\n');
+            assert.ok(logText.includes('state-file invalid-root'));
+            assert.ok(logText.includes('<USER_DIR>'));
+            assert.ok(!logText.includes('Alice'));
+            assert.equal(renameMock.mock.callCount(), 1);
+            renameMock.mock.restore();
+        }
+
+        // Case (5) unsupported-schema-version redaction with zero fs.rename calls
+        {
+            const renameMock = t.mock.method(fs, 'rename', async () => {});
+            const logs = [];
+            const stateFiles = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                readFile: async () => JSON.stringify({
+                    schemaVersion: 2,
+                    version: '9.9.9',
+                    installerPath: `${syntheticCacheDir}\\setup.exe`
+                }),
+                updateCacheDir: syntheticCacheDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            assert.equal(await stateFiles[readKey](), null);
+            const logText = logs.join('\n');
+            assert.ok(logText.includes('unsupported-schema-version'));
+            assert.ok(logText.includes('version=2'));
+            assert.ok(logText.includes('<USER_DIR>'));
+            assert.ok(!logText.includes('Alice'));
+            assert.equal(renameMock.mock.callCount(), 0);
+            renameMock.mock.restore();
+        }
+    }
+});
+
+test('nsis-updater installer-handoff: writePostUpdateMarker writes schemaVersion 1 atomically and rolls back temp file on rename failure', async (t) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-marker-'));
+    t.after(async () => {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    });
+
+    const markerFile = path.join(tempDir, 'post-update.json');
+    const priorContent = JSON.stringify({ schemaVersion: 1, fromVersion: '1.0.0', toVersion: '1.1.0' }, null, 2);
+    await fs.writeFile(markerFile, priorContent, 'utf8');
+
+    const ops = [];
+    const openedTmpPaths = [];
+    let shouldFailRename = false;
+
+    const fakeFs = {
+        mkdir: async (dirPath, opts) => {
+            await fs.mkdir(dirPath, opts);
+        },
+        open: async (filePath, flags) => {
+            ops.push({ op: 'open', filePath });
+            openedTmpPaths.push(filePath);
+            const handle = await fs.open(filePath, flags);
+            return {
+                writeFile: async (data, enc) => {
+                    ops.push({ op: 'writeFile', filePath });
+                    await handle.writeFile(data, enc);
+                },
+                sync: async () => {
+                    ops.push({ op: 'sync', filePath });
+                    await handle.sync();
+                },
+                close: async () => {
+                    ops.push({ op: 'close', filePath });
+                    await handle.close();
+                }
+            };
+        },
+        rename: async (oldPath, newPath) => {
+            ops.push({ op: 'rename', oldPath, newPath });
+            if (shouldFailRename) {
+                throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+            }
+            await fs.rename(oldPath, newPath);
+        },
+        unlink: async (filePath) => {
+            ops.push({ op: 'unlink', filePath });
+            await fs.unlink(filePath);
+        },
+        writeFile: async () => {
+            throw new Error('non-atomic writeFile should not be called');
+        }
+    };
+
+    const handoff = createInstallerHandoff({
+        app: { getVersion: () => '2.0.0', quit: () => {} },
+        appendUpdateLog: async () => {},
+        atomicWriteOptions: { fs: fakeFs, retryCount: 0, retryDelayMs: 0 },
+        delay: async () => {},
+        emitStatus: () => {},
+        getAllWindows: () => [],
+        postUpdateMarkerFile: markerFile,
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases'
+    });
+
+    const metadata = handoff.buildReleaseMetadata({
+        version: '2.4.0',
+        releaseName: 'v2.4.0',
+        releaseNotes: 'notes'
+    });
+    assert.equal(metadata.schemaVersion, 1);
+
+    // Atomic success writes .tmp sibling before renaming
+    await handoff.writePostUpdateMarker(metadata);
+    assert.ok(openedTmpPaths[0].includes('.tmp.'));
+    assert.equal(ops.findIndex(o => o.op === 'rename') > ops.findIndex(o => o.op === 'open'), true);
+    const saved = JSON.parse(await fs.readFile(markerFile, 'utf8'));
+    assert.equal(saved.schemaVersion, 1);
+    assert.equal(saved.toVersion, '2.4.0');
+    assert.equal(saved.fromVersion, '2.0.0');
+
+    // Rename failure unlinks .tmp sibling and leaves prior post-update.json intact
+    const snapshot = await fs.readFile(markerFile, 'utf8');
+    ops.length = 0;
+    shouldFailRename = true;
+    await assert.rejects(
+        handoff.writePostUpdateMarker({
+            ...metadata,
+            toVersion: '2.5.0'
+        }),
+        /rename failed/
+    );
+    const failedTmpPath = ops.find(o => o.op === 'open')?.filePath;
+    assert.ok(failedTmpPath && failedTmpPath.includes('.tmp.'));
+    assert.ok(ops.some(o => o.op === 'unlink' && o.filePath === failedTmpPath));
+    assert.equal(await fs.readFile(markerFile, 'utf8'), snapshot);
+    assert.equal((await fs.readdir(tempDir)).filter(f => f.includes('.tmp.')).length, 0);
+});
+
+test('nsis-updater state-files: adversarial and positive validation for downloaded and deferred state', async (t) => {
+    const validators = [
+        {
+            name: 'downloaded-state',
+            stateFileName: 'nsis-downloaded-state.json',
+            writeKey: 'writeDownloadedState',
+            validate: (sf) => sf.getValidatedDownloadedStateForVersion('2.4.0')
+        },
+        {
+            name: 'deferred-install',
+            stateFileName: 'nsis-deferred-install.json',
+            writeKey: 'writeDeferredInstallState',
+            validate: (sf) => sf.getValidatedDeferredInstallState()
+        }
+    ];
+
+    const sampleExe = createSampleInstallerBuffer();
+    const validSha = computeSha512Base64(sampleExe);
+    const mismatchSha = computeSha512Base64(MISMATCH_PAYLOAD);
+
+    for (const v of validators) {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), `yumeshelf-val-${v.name}-`));
+        t.after(async () => {
+            await fs.rm(tempDir, { recursive: true, force: true });
+        });
+        const stateFilePath = path.join(tempDir, v.stateFileName);
+        const insideInstaller = path.join(tempDir, 'YumeShelf-Setup-2.4.0.exe');
+        await fs.writeFile(insideInstaller, sampleExe);
+
+        const baseState = {
+            schemaVersion: 1,
+            downloadedAt: '2026-12-24T00:00:00.000Z',
+            expectedSha512: validSha,
+            installerPath: insideInstaller,
+            releaseName: 'v2.4.0',
+            releaseNotes: '',
+            releaseUrl: 'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.4.0',
+            version: '2.4.0'
+        };
+
+        const assertStateDeleted = async () => {
+            await assert.rejects(fs.access(stateFilePath), { code: 'ENOENT' });
+        };
+
+        // expectedSha512: null -> stale-missing-checksum, deleted, 0 hash calls
+        {
+            const logs = [];
+            let hashCalls = 0;
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: async () => { hashCalls += 1; return validSha; }
+            });
+            await sf[v.writeKey]({ ...baseState, expectedSha512: null });
+            assert.equal(await v.validate(sf), null);
+            assert.equal(hashCalls, 0);
+            await assertStateDeleted();
+            assert.ok(logs.some(line => line.includes(`${v.name} stale-missing-checksum`)));
+        }
+
+        // installerPath outside updateCacheDir variants -> stale-path-outside-cache, deleted, 0 hash calls
+        const outsidePaths = [
+            { label: 'parent-traversal', installerPath: path.join(tempDir, '..', 'evil.exe') },
+            { label: 'win32-other-dir', installerPath: 'C:\\Temp\\evil.exe', targetPlatform: 'win32' },
+            { label: 'equal-to-cache-dir', installerPath: tempDir },
+            { label: 'sibling-prefix', installerPath: `${tempDir}-evil/setup.exe` }
+        ];
+        for (const outside of outsidePaths) {
+            const logs = [];
+            let hashCalls = 0;
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                targetPlatform: outside.targetPlatform,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: async () => { hashCalls += 1; return validSha; }
+            });
+            await sf[v.writeKey]({ ...baseState, installerPath: outside.installerPath });
+            assert.equal(await v.validate(sf), null, `${v.name} ${outside.label}`);
+            assert.equal(hashCalls, 0, `${v.name} ${outside.label}`);
+            await assertStateDeleted();
+            assert.ok(logs.some(line => line.includes(`${v.name} stale-path-outside-cache`)), `${v.name} ${outside.label}`);
+        }
+
+        // Missing installer file (ENOENT on fs.access) -> stale-missing-installer
+        {
+            const logs = [];
+            let hashCalls = 0;
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: async () => { hashCalls += 1; return validSha; }
+            });
+            await sf[v.writeKey]({ ...baseState, installerPath: path.join(tempDir, 'missing.exe') });
+            assert.equal(await v.validate(sf), null);
+            assert.equal(hashCalls, 0);
+            await assertStateDeleted();
+            assert.ok(logs.some(line => line.includes(`${v.name} stale-missing-installer`)));
+        }
+
+        // Non-ENOENT fs.access error (EACCES) -> stale-access-error with code=EACCES and <USER_DIR>
+        {
+            const logs = [];
+            let hashCalls = 0;
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: async () => { hashCalls += 1; return validSha; }
+            });
+            await sf[v.writeKey](baseState);
+            const accessMock = t.mock.method(fs, 'access', async (targetPath) => {
+                if (targetPath === insideInstaller) {
+                    throw Object.assign(new Error('EACCES: C:\\Users\\Alice\\AppData\\Local\\Temp\\setup.exe'), { code: 'EACCES' });
+                }
+                throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+            });
+            try {
+                assert.equal(await v.validate(sf), null);
+            } finally {
+                accessMock.mock.restore();
+            }
+            assert.equal(hashCalls, 0);
+            await assertStateDeleted();
+            const logText = logs.join('\n');
+            assert.ok(logText.includes(`${v.name} stale-access-error`));
+            assert.ok(logText.includes('code=EACCES'));
+            assert.ok(logText.includes('<USER_DIR>'));
+            assert.ok(!logText.includes('Alice'));
+            assert.ok(!logText.includes('stale-missing-installer'));
+        }
+
+        // stale-signature-mismatch
+        {
+            const logs = [];
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            await sf[v.writeKey]({ ...baseState, expectedSha512: mismatchSha });
+            assert.equal(await v.validate(sf), null);
+            await assertStateDeleted();
+            assert.ok(logs.some(line => line.includes(`${v.name} stale-signature-mismatch`)));
+        }
+
+        // Non-ENOENT verifyInstallerHash throw -> stale-hash-error with code=EACCES and <USER_DIR>
+        {
+            const logs = [];
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: async () => {
+                    throw Object.assign(new Error('EACCES: C:\\Users\\Alice\\AppData\\Local\\Temp\\setup.exe'), { code: 'EACCES' });
+                }
+            });
+            await sf[v.writeKey](baseState);
+            assert.equal(await v.validate(sf), null);
+            await assertStateDeleted();
+            const logText = logs.join('\n');
+            assert.ok(logText.includes(`${v.name} stale-hash-error`));
+            assert.ok(logText.includes('code=EACCES'));
+            assert.ok(logText.includes('<USER_DIR>'));
+            assert.ok(!logText.includes('Alice'));
+        }
+
+        // TOCTOU ENOENT verifyInstallerHash throw -> stale-missing-installer
+        {
+            const logs = [];
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: async () => {
+                    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+                }
+            });
+            await sf[v.writeKey](baseState);
+            assert.equal(await v.validate(sf), null);
+            await assertStateDeleted();
+            assert.ok(logs.some(line => line.includes(`${v.name} stale-missing-installer`)));
+        }
+
+        // Valid-hash positive control
+        {
+            const logs = [];
+            let hashCalls = 0;
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: tempDir,
+                verifyInstallerHash: async (p) => {
+                    hashCalls += 1;
+                    return sha512FileBase64(p);
+                }
+            });
+            await sf[v.writeKey](baseState);
+            const validated = await v.validate(sf);
+            assert.ok(validated);
+            assert.equal(validated.schemaVersion, 1);
+            assert.equal(validated.version, '2.4.0');
+            assert.equal(hashCalls, 1);
+            assert.equal(logs.length, 0);
+        }
+    }
+});
+
+test('nsis-updater state-files: clearDownloadedState and clearDeferredInstallState handle ENOENT, EACCES, and code-less errors', async (t) => {
+    const cacheDir = 'C:\\Users\\Alice\\AppData\\Local\\Temp\\yumeshelf-cache';
+    const clearCases = [
+        { clearKey: 'clearDownloadedState', prefix: 'downloaded-state', fileName: 'nsis-downloaded-state.json' },
+        { clearKey: 'clearDeferredInstallState', prefix: 'deferred-install', fileName: 'nsis-deferred-install.json' }
+    ];
+
+    for (const c of clearCases) {
+        // (a) ENOENT silent
+        {
+            const logs = [];
+            const unlinkMock = t.mock.method(fs, 'unlink', async () => {
+                throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+            });
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: cacheDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            await sf[c.clearKey]();
+            unlinkMock.mock.restore();
+            assert.equal(logs.length, 0);
+        }
+
+        // (b) EACCES logged with code=EACCES and <USER_DIR>
+        {
+            const logs = [];
+            const unlinkMock = t.mock.method(fs, 'unlink', async () => {
+                throw Object.assign(new Error(`EACCES: ${cacheDir}\\${c.fileName}`), { code: 'EACCES' });
+            });
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: cacheDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            await sf[c.clearKey]();
+            unlinkMock.mock.restore();
+            const logText = logs.join('\n');
+            assert.ok(logText.includes(`${c.prefix} clear-failed`));
+            assert.ok(logText.includes('code=EACCES'));
+            assert.ok(logText.includes('<USER_DIR>'));
+            assert.ok(!logText.includes('Alice'));
+        }
+
+        // (c) code-less error logged with code=unknown and <USER_DIR>
+        {
+            const logs = [];
+            const unlinkMock = t.mock.method(fs, 'unlink', async () => {
+                throw new Error(`disk failure at ${cacheDir}\\${c.fileName}`);
+            });
+            const sf = createStateFiles({
+                appendUpdateLog: async (msg) => { logs.push(msg); },
+                normalizeDownloadedState,
+                updateCacheDir: cacheDir,
+                verifyInstallerHash: sha512FileBase64
+            });
+            await sf[c.clearKey]();
+            unlinkMock.mock.restore();
+            const logText = logs.join('\n');
+            assert.ok(logText.includes(`${c.prefix} clear-failed`));
+            assert.ok(logText.includes('code=unknown'));
+            assert.ok(logText.includes('<USER_DIR>'));
+            assert.ok(!logText.includes('Alice'));
+        }
+    }
+});
+
+test('nsis-updater install: single-hash verification across installDownloadedUpdateNow, scheduleInstallOnNextLaunch, and beginDeferredInstallOnLaunch', async (t) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-single-hash-'));
+    t.after(async () => {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    });
+
+    const sampleExe = createSampleInstallerBuffer();
+    const validSha = computeSha512Base64(sampleExe);
+    const installerPath = path.join(tempDir, 'YumeShelf-Setup-2.4.0.exe');
+    const markerFile = path.join(tempDir, 'post-update.json');
+    await fs.writeFile(installerPath, sampleExe);
+
+    const updateInfo = {
+        version: '2.4.0',
+        releaseName: 'v2.4.0',
+        releaseNotes: 'notes',
+        files: [{ url: 'https://example.com/YumeShelf-Setup-2.4.0.exe', sha512: validSha }]
+    };
+
+    const persistedState = buildDownloadedState(
+        updateInfo,
+        installerPath,
+        'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.4.0'
+    );
+
+    const compareVersions = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+    const app = { getVersion: () => '2.3.0', quit: () => {} };
+    const releasePageUrl = 'https://github.com/yumeshelf/YumeShelf/releases';
+    const summarizeUpdateState = (p) => ({ ...p });
+    const summarizeReadyUpdateFromState = (s, patch = {}) => ({ ...s, ...patch, downloadReady: true });
+
+    const makeHarness = (verifySpy) => {
+        const stateFiles = createStateFiles({
+            appendUpdateLog: async () => {},
+            normalizeDownloadedState,
+            updateCacheDir: tempDir,
+            verifyInstallerHash: verifySpy
+        });
+        const launchedPaths = [];
+        const installerHandoff = {
+            ...createInstallerHandoff({
+                app,
+                appendUpdateLog: async () => {},
+                delay: async () => {},
+                emitStatus: () => {},
+                getAllWindows: () => [],
+                postUpdateMarkerFile: markerFile,
+                releasePageUrl
+            }),
+            launchInstallerAndQuit: async (opts) => {
+                launchedPaths.push(opts.installerPath);
+                if (typeof opts.onAfterLaunch === 'function') {
+                    await opts.onAfterLaunch();
+                }
+                return { launched: true, pid: 4242 };
+            }
+        };
+        const state = {
+            updater: null,
+            latestUpdateInfo: null,
+            latestDownloadedEvent: null,
+            activeDownloadPromise: null,
+            updaterFeedKey: null
+        };
+        const realCheck = () => checkForUpdates({
+            app,
+            compareVersions,
+            releasePageUrl,
+            state,
+            stateFiles,
+            resolveRuntime: () => ({ supported: true, channel: 'nsis', provider: 'github' }),
+            configureUpdaterFeed: async () => ({
+                feedOverride: null,
+                updater: {
+                    checkForUpdates: async () => ({ updateInfo })
+                }
+            }),
+            appendUpdateLog: async () => {}
+        });
+        const context = {
+            postUpdateMarkerFile: markerFile,
+            releasePageUrl,
+            stateFiles,
+            installerHandoff,
+            summarizeReadyUpdateFromState,
+            checkForUpdates: realCheck,
+            emitStatus: () => {},
+            summarizeUpdateState,
+            appendUpdateLog: async () => {},
+            app,
+            compareVersions,
+            resolveRuntime: () => ({ supported: true, channel: 'nsis', provider: 'github' }),
+            prepareDeferredInstallOnLaunch: async () => ({ pending: false })
+        };
+        return { stateFiles, launchedPaths, context };
+    };
+
+    // (1) installDownloadedUpdateNow hashes exactly once
+    {
+        let verifyHashCalls = 0;
+        const { stateFiles, launchedPaths, context } = makeHarness(async (p) => {
+            verifyHashCalls += 1;
+            return sha512FileBase64(p);
+        });
+        await stateFiles.writeDownloadedState(persistedState);
+        const res = await installDownloadedUpdateNow(context);
+        assert.equal(res.ok, true);
+        assert.equal(verifyHashCalls, 1);
+        assert.deepEqual(launchedPaths, [installerPath]);
+        const marker = JSON.parse(await fs.readFile(markerFile, 'utf8'));
+        assert.equal(marker.schemaVersion, 1);
+    }
+
+    // (2) scheduleInstallOnNextLaunch hashes exactly once
+    {
+        let verifyHashCalls = 0;
+        const { stateFiles, context } = makeHarness(async (p) => {
+            verifyHashCalls += 1;
+            return sha512FileBase64(p);
+        });
+        await stateFiles.writeDownloadedState(persistedState);
+        const res = await scheduleInstallOnNextLaunch(context);
+        assert.equal(res.ok, true);
+        assert.equal(verifyHashCalls, 1);
+        const deferredRaw = JSON.parse(await fs.readFile(path.join(tempDir, 'nsis-deferred-install.json'), 'utf8'));
+        assert.equal(deferredRaw.schemaVersion, 1);
+    }
+
+    // (3) beginDeferredInstallOnLaunch hashes exactly once and writes post-update.json schemaVersion: 1
+    {
+        let verifyHashCalls = 0;
+        const { stateFiles, launchedPaths, context } = makeHarness(async (p) => {
+            verifyHashCalls += 1;
+            return sha512FileBase64(p);
+        });
+        await stateFiles.writeDeferredInstallState(persistedState);
+        const res = await beginDeferredInstallOnLaunch(context);
+        assert.equal(res.launched, true);
+        assert.equal(res.pending, false);
+        assert.equal(verifyHashCalls, 1);
+        assert.deepEqual(launchedPaths, [installerPath]);
+        const marker = JSON.parse(await fs.readFile(markerFile, 'utf8'));
+        assert.equal(marker.schemaVersion, 1);
+    }
+
+    // (4) Negative guard: updateState.downloadedState === null skips second read/hash
+    {
+        let verifyHashCalls = 0;
+        const { context } = makeHarness(async (p) => {
+            verifyHashCalls += 1;
+            return sha512FileBase64(p);
+        });
+        context.checkForUpdates = async () => ({
+            available: true,
+            updateInfo,
+            downloadedState: null
+        });
+        const resNow = await installDownloadedUpdateNow(context);
+        const resSched = await scheduleInstallOnNextLaunch(context);
+        assert.deepEqual(resNow, { ok: false, reason: 'no-downloaded-update' });
+        assert.deepEqual(resSched, { ok: false, reason: 'no-downloaded-update' });
+        assert.equal(verifyHashCalls, 0);
     }
 });
