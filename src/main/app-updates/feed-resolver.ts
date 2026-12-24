@@ -1,13 +1,14 @@
 import { downloadBuffer } from '../core/http-download';
 import {
+    APP_UPDATE_RELEASE_PAGE_URL,
     compareAppReleaseVersions,
     normalizeRelease,
     readAssetName,
     isPrereleaseVersion
 } from './release-utils';
 
+export { APP_UPDATE_RELEASE_PAGE_URL };
 export const APP_UPDATE_RELEASES_API_URL = 'https://api.github.com/repos/yumeshelf/YumeShelf/releases?per_page=25';
-export const APP_UPDATE_RELEASE_PAGE_URL = 'https://github.com/yumeshelf/YumeShelf/releases/latest';
 
 export interface FeedResolverOptions {
     startupNetworkTimeoutMs: number;

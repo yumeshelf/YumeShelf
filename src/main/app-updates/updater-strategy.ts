@@ -4,12 +4,22 @@ import * as path from 'node:path';
 import type { downloadFile, DownloadFileFs } from '../core/http-download';
 import type { PlatformInput } from '../../shared/path-subsumption';
 import { ensureDir } from '../core/shared-io';
-import { compareAppReleaseVersions } from './release-utils';
+import {
+    APP_UPDATE_RELEASE_PAGE_URL,
+    compareAppReleaseVersions,
+    defaultDeferredInstallLifecycle,
+    formatDefaultAppUpdateSummary,
+    pickExpectedSha512
+} from './release-utils';
 import { createNsisUpdaterService } from '../nsis-updater';
-import { APP_UPDATE_RELEASE_PAGE_URL } from './feed-resolver';
 import { MacUpdaterStrategyAdapter } from './mac-strategy';
 
-export { MacUpdaterStrategyAdapter };
+export {
+    MacUpdaterStrategyAdapter,
+    pickExpectedSha512,
+    defaultDeferredInstallLifecycle,
+    formatDefaultAppUpdateSummary
+};
 
 export interface AppUpdateCheckResult {
     attempted: boolean;
@@ -72,47 +82,10 @@ export interface AppUpdaterStrategy {
     dispose?(): void;
 }
 
-export function pickExpectedSha512(updateInfo: any): string | null {
-    const files = Array.isArray(updateInfo?.files) ? updateInfo.files : [];
-    const fileEntry = files.find((entry: any) => {
-        const candidate = String(entry?.url || entry?.name || entry?.path || '').toLowerCase();
-        return candidate.endsWith('.exe') || candidate.endsWith('.dmg') || candidate.endsWith('.zip');
-    }) || files[0];
-    const sha = fileEntry?.sha512 || updateInfo?.sha512;
-    return typeof sha === 'string' && sha.trim() ? sha.trim() : null;
-}
-
 export const UNSUPPORTED_ACTION_RESULT: AppUpdaterActionResult = Object.freeze({
     ok: false,
     reason: 'unsupported-platform'
 });
-
-export const defaultDeferredInstallLifecycle = {
-    async prepareDeferredInstallOnLaunch(): Promise<any> {
-        return { pending: false };
-    },
-    async beginDeferredInstallOnLaunch(): Promise<any> {
-        return { ok: false, reason: 'unsupported' };
-    },
-    async runDeferredInstallOnLaunch(): Promise<any> {
-        return { ok: false, reason: 'unsupported' };
-    }
-};
-
-export function formatDefaultAppUpdateSummary(update: any, defaultReleaseUrl: string = ''): any {
-    return {
-        available: !!update?.available,
-        canSelfUpdate: !!update?.canSelfUpdate,
-        deferredUntilNextLaunch: !!update?.deferredUntilNextLaunch,
-        downloadable: !!update?.downloadable,
-        downloadReady: !!update?.downloadReady,
-        releaseName: String(update?.releaseName || ''),
-        releaseNotes: String(update?.releaseNotes || ''),
-        releaseUrl: String(update?.releaseUrl || defaultReleaseUrl || ''),
-        selfApplicable: !!update?.selfApplicable,
-        version: String(update?.version || '')
-    };
-}
 
 export class NoopUpdaterStrategy implements AppUpdaterStrategy {
     async checkForUpdates(): Promise<AppUpdateCheckResult> {
@@ -237,18 +210,7 @@ export class NsisUpdaterStrategyAdapter implements AppUpdaterStrategy {
         if (this.service && typeof this.service.summarizeUpdateState === 'function') {
             return this.service.summarizeUpdateState(update);
         }
-        return {
-            available: !!update?.available,
-            canSelfUpdate: !!update?.canSelfUpdate,
-            deferredUntilNextLaunch: !!update?.deferredUntilNextLaunch,
-            downloadable: !!update?.downloadable,
-            downloadReady: !!update?.downloadReady,
-            releaseName: String(update?.releaseName || ''),
-            releaseNotes: String(update?.releaseNotes || ''),
-            releaseUrl: String(update?.releaseUrl || ''),
-            selfApplicable: !!update?.selfApplicable,
-            version: String(update?.version || '')
-        };
+        return formatDefaultAppUpdateSummary(update);
     }
 
     getService(): any {
