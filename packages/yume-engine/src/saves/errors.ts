@@ -48,7 +48,10 @@ export function formatSaveTooLargeCodecMessage(
   limitBytes: number,
   label = 'Save payload'
 ): string {
-  const safeLimit = Math.trunc(limitBytes);
+  const safeLimit =
+    typeof limitBytes === 'number' && Number.isFinite(limitBytes) && limitBytes > 0
+      ? Math.trunc(limitBytes)
+      : DEFAULT_MAX_DECOMPRESSED_BYTES;
   const hasActual =
     typeof actualBytes === 'number' && Number.isFinite(actualBytes) && actualBytes >= 0;
   const actualToken = hasActual ? String(Math.trunc(actualBytes)) : 'unknown';

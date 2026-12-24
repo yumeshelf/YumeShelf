@@ -22,6 +22,8 @@ import type {
   GenericJsonExtractOptions,
   IFileHandle,
   IFileSystem,
+  IWritableFileHandle,
+  IWritableFileSystem,
   JsonDialectExtractContext,
   JsonSchemaDeltaEntry,
   JsonSchemaDialect,
@@ -75,6 +77,7 @@ import {
   resolveGameSaveFolder,
 } from './save-resolvers/index.js';
 import { NodeFileSystemProvider } from './fs/node-fs-provider.js';
+import { createNodeWritableFileSystem } from './fs/node-writable-fs.js';
 import { calculateDirectorySize } from './fs/directory-size.js';
 
 import {
@@ -143,6 +146,26 @@ import {
   type PeResourceDecoderOptions,
   type PeVersionMetadata,
 } from './pe/index.js';
+import { formatSaveTooLargeCodecMessage } from './saves/errors.js';
+import {
+  createAbortError,
+  throwIfCancelled,
+  recoverFromEs3KeyFailure,
+  type Es3RecoveryOutcome,
+  type Es3RecoveryParams,
+} from './save-workspace/es3-recovery.js';
+import { sweepOrphanedTmpFiles } from './save-workspace/sweep-tmp.js';
+import {
+  SaveMappingLoader,
+  type SaveMappingLoaderOptions,
+  type MappingEntry,
+  type MappingFilePayload,
+} from './save-workspace/mapping-loader.js';
+import {
+  SaveWorkspaceEngine,
+  type SaveWorkspaceEngineConfig,
+  type SaveWorkspaceWriteOptions,
+} from './save-workspace/workspace-engine.js';
 
 export type * from './types.js';
 export type {
@@ -161,6 +184,15 @@ export type {
   SaveUpdatesPayload,
   SaveWorkspaceGamePaths,
   SaveWorkspaceLoadOptions,
+  SaveWorkspaceEngineConfig,
+  SaveWorkspaceWriteOptions,
+  SaveMappingLoaderOptions,
+  MappingEntry,
+  MappingFilePayload,
+  Es3RecoveryOutcome,
+  Es3RecoveryParams,
+  IWritableFileHandle,
+  IWritableFileSystem,
   EngineLogger,
   AddSaveFieldFn,
   SetSaveTabLabelFn,
@@ -178,6 +210,7 @@ export type {
 };
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
+  formatSaveTooLargeCodecMessage,
   STRATEGY_CANONICAL_MAP,
   normalizeSaveEngineFamily,
   normalizeSaveStrategy,
@@ -203,6 +236,13 @@ export {
   isValidSaveUpdateKey,
   loadRpgMakerMvMzMetadata,
   loadWolfRpgMetadataWithSource,
+  createNodeWritableFileSystem,
+  createAbortError,
+  throwIfCancelled,
+  recoverFromEs3KeyFailure,
+  sweepOrphanedTmpFiles,
+  SaveMappingLoader,
+  SaveWorkspaceEngine,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';

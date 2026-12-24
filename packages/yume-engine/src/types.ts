@@ -48,6 +48,24 @@ export interface IFileSystem {
   realpath?(path: string): Promise<string>;
 }
 
+export interface IWritableFileHandle {
+  writeFile(data: string | Uint8Array, encoding?: BufferEncoding): Promise<void>;
+  sync(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface IWritableFileSystem extends IFileSystem {
+  mkdir(dirPath: string, options?: { recursive?: boolean }): Promise<void>;
+  copyFile(src: string, dest: string): Promise<void>;
+  unlink(filePath: string): Promise<void>;
+  openWrite(filePath: string, flags?: string): Promise<IWritableFileHandle>;
+  rename(src: string, dest: string): Promise<void>;
+  chmod?(filePath: string, mode: number): Promise<void>;
+  readdirWithTypes?(
+    dirPath: string
+  ): Promise<Array<{ name: string; isFile(): boolean; isDirectory(): boolean; isSymbolicLink?(): boolean }>>;
+}
+
 export interface DirectorySizeResult {
   sizeBytes: number;
   fileCount: number;
