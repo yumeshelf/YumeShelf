@@ -438,12 +438,12 @@ test('Cross-Platform Save Resolver (macOS): Unreal resolves Epic Application Sup
 
 test('Save Editor Drivers: unityMonoBin and renpy format contracts', async () => {
     const unityMonoBin = require('../dist/main/save-editor/formats/unity-mono-bin').default;
-    const renpy = require('../dist/main/save-editor/formats/renpy').default;
+    const { YumeEngine } = require('@yumeshelf/engine');
 
     assert.equal(unityMonoBin.match('save.bin'), true);
     assert.equal(unityMonoBin.match('save.rpgsave'), false);
-    assert.equal(renpy.match('1-LT1.save'), true);
-    assert.equal(renpy.match('save.json'), false);
+    assert.equal(YumeEngine.detectSaveStrategy('1-LT1.save'), 'renpy-pickle');
+    assert.notEqual(YumeEngine.detectSaveStrategy('save.json'), 'renpy-pickle');
 });
 
 test('NodeFileSystemProvider: path helper methods return strings', async () => {

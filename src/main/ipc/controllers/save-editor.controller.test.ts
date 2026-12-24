@@ -1254,22 +1254,56 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 ).toEqual({ ok: false, error: 'invalid-payload' });
                 expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
 
-                // Mixed valid + dangerous updates -> null-prototype dict with only valid scalars
+                // Mixed valid + dangerous/malformed updates -> rejected atomically
                 const mixedUpdates = JSON.parse(
                     '{"__proto__:x":1,"variables:a.__proto__.b":2,"variables:1":99,"switches:2":true,"strings:3":"hero","flags:4":null,"bad:arr":[1]}'
                 );
                 expect(
                     await handler({}, { gameKey: 'valid-game', fileName: 'save01.json', updates: mixedUpdates })
-                ).toEqual({ ok: true });
-                expect(mockSaveEditorService.writeSaveData).toHaveBeenCalledTimes(1);
-                const [, , forwardedUpdates, forwardedOpts] = mockSaveEditorService.writeSaveData.mock.calls[0] as any[];
-                expect(Object.getPrototypeOf(forwardedUpdates)).toBeNull();
-                expect(forwardedUpdates).toEqual({
+                ).toEqual({ ok: false, error: 'invalid-payload' });
+                expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
+
+                // Mixed valid + non-scalar value -> rejected atomically
+                expect(
+                    await handler({}, { gameKey: 'valid-game', fileName: 'save01.json', updates: { 'variables:1': 99, 'bad:arr': [1] } })
+                ).toEqual({ ok: false, error: 'invalid-payload' });
+                expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
+
+                // Control chars in tabId or fieldKey -> rejected atomically
+                for (const ch of ['\0', '\r', '\n', '\t', '\x01', '\x1f', '\x7f']) {
+                    expect(
+                        await handler({}, {
+                            gameKey: 'valid-game',
+                            fileName: 'save01.json',
+                            updates: { 'variables:1': 1, [`tab${ch}:hp`]: 2 },
+                        })
+                    ).toEqual({ ok: false, error: 'invalid-payload' });
+                    expect(
+                        await handler({}, {
+                            gameKey: 'valid-game',
+                            fileName: 'save01.json',
+                            updates: { 'variables:1': 1, [`variables:hp${ch}`]: 2 },
+                        })
+                    ).toEqual({ ok: false, error: 'invalid-payload' });
+                }
+                expect(mockSaveEditorService.writeSaveData).not.toHaveBeenCalled();
+
+                // Valid batch including percent-encoded/punctuated tabIds -> null-prototype dict forwarded
+                const validUpdates = {
                     'variables:1': 99,
                     'switches:2': true,
                     'strings:3': 'hero',
                     'flags:4': null,
-                });
+                    'flow_Main%20Story%3A1:Love': 10,
+                    'sheet_(prologue)!:hp': 50,
+                };
+                expect(
+                    await handler({}, { gameKey: 'valid-game', fileName: 'save01.json', updates: validUpdates })
+                ).toEqual({ ok: true });
+                expect(mockSaveEditorService.writeSaveData).toHaveBeenCalledTimes(1);
+                const [, , forwardedUpdates, forwardedOpts] = mockSaveEditorService.writeSaveData.mock.calls[0] as any[];
+                expect(Object.getPrototypeOf(forwardedUpdates)).toBeNull();
+                expect(forwardedUpdates).toEqual(validUpdates);
                 expect(forwardedOpts.isUpdates).toBe(true);
             } finally {
                 warnSpy.mockRestore();

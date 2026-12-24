@@ -4,23 +4,29 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-// 1. Core Format Strategies to load and test
-const formatsDir = path.resolve(__dirname, '../dist/main/save-editor/formats');
-const getFormat = (name) => {
-    const mod = require(path.join(formatsDir, name));
-    return mod.default || mod;
-};
+const { YumeEngine } = require('@yumeshelf/engine');
+const unityMonoBin = require('../dist/main/save-editor/formats/unity-mono-bin').default;
+
+// 1. Core Format Strategies routed via @yumeshelf/engine (+ unity-mono-bin override until 30.2)
+const makeEngineFormat = (strategyName) => ({
+    match: (fileName, rawData, jsonData, options) =>
+        YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === strategyName,
+    decode: (rawData, paths, fileName) =>
+        YumeEngine.decodeSaveFile(strategyName, rawData, { fileName, options: paths }),
+    encode: (jsonData, paths, fileName) =>
+        YumeEngine.encodeSaveFile(strategyName, jsonData, { fileName, options: paths }),
+});
 const formats = {
-    'rpg-maker-mv': getFormat('rpg-maker-mv'),
-    'rpg-maker-mz': getFormat('rpg-maker-mz'),
-    'rpg-wolf-sav': getFormat('rpg-wolf-sav'),
-    'renpy': getFormat('renpy'),
-    'unity-mono-bin': getFormat('unity-mono-bin'),
-    'pure-json': getFormat('pure-json'),
-    'simple-keyed-json': getFormat('simple-keyed-json'),
-    'bakin-sgs': getFormat('bakin-sgs'),
-    'tinc-double-aes-json': getFormat('tinc-double-aes-json'),
-    'unity-es3': getFormat('unity-es3')
+    'rpg-maker-mv': makeEngineFormat('rpg-maker-mv'),
+    'rpg-maker-mz': makeEngineFormat('rpg-maker-mz'),
+    'rpg-wolf-sav': makeEngineFormat('wolf-sav'),
+    'renpy': makeEngineFormat('renpy-pickle'),
+    'unity-mono-bin': unityMonoBin,
+    'pure-json': makeEngineFormat('pure-json'),
+    'simple-keyed-json': makeEngineFormat('keyed-json'),
+    'bakin-sgs': makeEngineFormat('bakin-sgs'),
+    'tinc-double-aes-json': makeEngineFormat('tinc-double-aes-json'),
+    'unity-es3': makeEngineFormat('unity-es3')
 };
 
 test('Strict Strategy Interface Contracts - All formats must implement standard API', () => {
@@ -405,7 +411,6 @@ test('TincDoubleAesJson Format Contract - Strategy Interface & 2-tier AES-256-CB
     assert.equal(typeof strategy.match, 'function');
     assert.equal(typeof strategy.decode, 'function');
     assert.equal(typeof strategy.encode, 'function');
-    assert.equal(typeof strategy.metadata, 'function');
 
     const validTincBuffer = makeSyntheticTincBuffer();
     const customKey = 'customOuterKey123456789012345678';
@@ -430,9 +435,6 @@ test('TincDoubleAesJson Format Contract - Strategy Interface & 2-tier AES-256-CB
     assert.equal(decoded.$type, 'TincDoubleAesJsonSave');
     assert.equal(decoded.data_resource_money, '60');
     assert.deepEqual(decoded.data_ownedItems, ['item_1']);
-
-    const metadata = await strategy.metadata(decoded);
-    assert.equal(metadata.gameTitle, 'TINC Save File');
 
     const encoded = await strategy.encode(decoded, undefined, 'saveSlot1.json');
     assert.ok(Buffer.isBuffer(encoded));
@@ -469,7 +471,7 @@ test('SaveDataEngine - End-to-end routing and custom key forwarding for TINC Dou
         assert.equal(loadedData.$type, 'TincDoubleAesJsonSave');
         assert.equal(loadedData.data_resource_money, '60');
         assert.ok(loadedData._userMappings !== undefined);
-        assert.equal(loadedMeta.gameTitle, 'TINC Save File');
+        assert.deepEqual(loadedMeta, {});
 
         // 2. loadSave with custom keys routes accurately and forwards options
         const { data: loadedCustom } = await engine.loadSave('mockGame', 'saveSlot2.json', {
@@ -498,7 +500,7 @@ test('SaveDataEngine - End-to-end routing and custom key forwarding for TINC Dou
     }
 });
 
-test('Unity ES3 Format Contract - Plain & Encrypted ES3 round-trip via dist/main/save-editor/formats/unity-es3.js', async () => {
+test('Unity ES3 Format Contract - Plain & Encrypted ES3 round-trip via @yumeshelf/engine', async () => {
     const strategy = formats['unity-es3'];
     assert.equal(strategy.match('SaveFile.es3'), true);
     assert.equal(strategy.match('GameSaveSlot_0', Buffer.from('{"__type":"int","value":1}', 'utf8'), undefined, { engine: 'unity' }), true);

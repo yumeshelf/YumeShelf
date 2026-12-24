@@ -17,15 +17,8 @@ import {
   type SaveCodecOptions,
   type UnityAesKeyDescriptor,
 } from '@yumeshelf/engine';
-import { SaveDataEngine, type SaveDataEngineConfig, type SaveFormatStrategy } from './engine';
+import { SaveDataEngine, type SaveDataEngineConfig, type SaveFormatOverride } from './engine';
 import { adaptFileSystem } from '../library-state/scanner';
-import bakinSgsFormat from './formats/bakin-sgs';
-import flashSolFormat from './formats/flash-sol';
-import pureJsonFormat from './formats/pure-json';
-import renpyFormat from './formats/renpy';
-import rpgMakerRgssFormat from './formats/rpg-maker-rgss';
-import tincDoubleAesJsonFormat from './formats/tinc-double-aes-json';
-import unityAesJsonFormat from './formats/unity-aes-json';
 import unityMonoBinFormat from './formats/unity-mono-bin';
 import {
   createSaveEditorService,
@@ -380,8 +373,7 @@ describe('SaveDataEngine', () => {
       });
 
       let receivedDecodeCtx: any;
-      const customFmt: SaveFormatStrategy = {
-        strategy: 'pure-json',
+      const customFmt: SaveFormatOverride = {
         match: (f) => f.endsWith('.json'),
         decode: vi.fn(async (buf, ctx) => {
           receivedDecodeCtx = ctx;
@@ -402,7 +394,7 @@ describe('SaveDataEngine', () => {
         result.data,
         expect.objectContaining({ gameKey: 'g1', fileName: 'save.json', metadata: result.metadata })
       );
-      expect(result.metadata).toEqual({ variables: ['HP'], switches: [] });
+      expect(result.metadata).toEqual({});
     });
   });
 
@@ -439,7 +431,7 @@ describe('SaveDataEngine', () => {
       const { customFs } = createVirtualFs({
         [path.join(saveDir, 'slot1.json')]: '{"gold":1}',
       });
-      const failFmt: SaveFormatStrategy = {
+      const failFmt: SaveFormatOverride = {
         match: () => true,
         decode: async (b) => JSON.parse(b.toString()),
         encode: vi
@@ -781,11 +773,11 @@ describe('SaveDataEngine', () => {
       expect(listed).toEqual(['slot1.sol']);
 
       // Explicit rawData sniffing delegation on non-.sol filename
-      expect(flashSolFormat.match('save.dat')).toBe(false);
-      expect(flashSolFormat.match('save.dat', initialSol)).toBe(true);
+      expect(YumeEngine.detectSaveStrategy('save.dat')).not.toBe('flash-sol');
+      expect(YumeEngine.detectSaveStrategy('save.dat', initialSol)).toBe('flash-sol');
 
       const sniffedLoad = await engine.loadSave('g1', 'save.dat');
-      expect(sniffedLoad.metadata.gameTitle).toBe('Flash (.sol) Save');
+      expect(sniffedLoad.metadata).toEqual({});
       expect(sniffedLoad.data.gold).toBe(500);
       expect(sniffedLoad.data.savedAt).toBeInstanceOf(Date);
       expect((sniffedLoad.data.savedAt as Date).getTime()).toBe(savedAtMs);
@@ -793,7 +785,7 @@ describe('SaveDataEngine', () => {
 
       // Load .sol by extension
       const loaded = await engine.loadSave('g1', 'slot1.sol');
-      expect(loaded.metadata.gameTitle).toBe('Flash (.sol) Save');
+      expect(loaded.metadata).toEqual({});
       expect(config.loadMetadata).not.toHaveBeenCalled();
       expect(loaded.data.savedAt).toBeInstanceOf(Date);
 
@@ -1470,7 +1462,7 @@ describe('SaveDataEngine', () => {
       expect(loadedXp.metadata.variables).toContain('XpGold');
     });
 
-    it('enforces bounded WeakMap LRU caching, mtimeMs invalidation, and { fs } / { fsPromises } bucket sharing', async () => {
+    it('enforces instance-scoped bounded LRU(16) caching, case-variant ext reuse, cross-strategy isolation, and mtimeMs/stat-error eviction', async () => {
       const vfsFiles: Record<string, Buffer | VirtualEntry> = {};
       for (let i = 0; i <= 16; i += 1) {
         const exeDir = path.resolve(`/cache-game-${i}`);
@@ -1484,37 +1476,65 @@ describe('SaveDataEngine', () => {
           mtimeMs: 1_700_000_000_000 + i,
         };
         vfsFiles[path.join(exeDir, 'Save', 'Save01.rvdata2')] = buildRgssSaveBinary();
+        vfsFiles[path.join(exeDir, 'Save', 'Save01.RVDATA2')] = buildRgssSaveBinary();
       }
+      // Also seed a Wolf RPG SysDatabase under the same game-0 exeDir/Save to test cross-strategy key isolation
+      const wolfSeeds = [0x11, 0x22, 0x33];
+      const wolfHeader = Buffer.alloc(20);
+      wolfHeader[0] = wolfSeeds[0];
+      wolfHeader[3] = wolfSeeds[1];
+      wolfHeader[9] = wolfSeeds[2];
+      const wolfTag = Buffer.alloc(8 + 50 * 4);
+      wolfTag.writeInt32LE(10, 0);
+      wolfTag.writeInt32LE(50, 4);
+      let wolfSum = 0;
+      for (const b of wolfTag) wolfSum = (wolfSum + b) & 0xff;
+      wolfHeader[2] = wolfSum;
+      const wolfPayload = Buffer.from(wolfTag);
+      const intervals = [1, 2, 5];
+      for (let s = 0; s < wolfSeeds.length; s++) {
+        let seed = wolfSeeds[s];
+        for (let i = 0; i < wolfPayload.length; i += intervals[s]) {
+          seed = (Math.imul(seed, 0x343fd) + 0x269ec3) >>> 0;
+          wolfPayload[i] ^= (seed >>> 28) & 7;
+        }
+      }
+      vfsFiles[path.resolve('/cache-game-0/Data/BasicData/SysDatabase.project')] = {
+        type: 'file',
+        content: Buffer.from('通常変数名\0WolfGold\0WolfHP', 'utf8'),
+        mtimeMs: 1_700_000_000_000,
+      };
+      vfsFiles[path.resolve('/cache-game-0/Save/Save01.sav')] = Buffer.concat([wolfHeader, wolfPayload]);
       const vfs = createVirtualFs(vfsFiles);
 
       const loadSpy = vi.spyOn(YumeEngine, 'loadRpgMakerRgssMetadataWithSource');
+      const wolfSpy = vi.spyOn(YumeEngine, 'loadWolfRpgMetadataWithSource');
 
-      const game0Paths = {
-        exeDir: path.resolve('/cache-game-0'),
-        dataDir: path.resolve('/cache-game-0/Data'),
-        saveDir: path.resolve('/cache-game-0/Save'),
-        langDataDir: null,
-      };
+      const engine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async (key: string) => ({
+            exeDir: path.resolve(`/${key}`),
+            dataDir: path.resolve(`/${key}/Data`),
+            saveDir: path.resolve(`/${key}/Save`),
+            langDataDir: null,
+          }),
+        })
+      );
 
-      // (a) Cache reuse across repeated calls and case-variant extensions
-      const m0a = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
-        fsPromises: vfs.customFs.promises,
-      });
-      const m0b = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.RVDATA2', {
-        fsPromises: vfs.customFs.promises,
-      });
-      expect(m0a.gameTitle).toBe('Game 0');
-      expect(m0b.gameTitle).toBe('Game 0');
+      // (a) Cache reuse across repeated calls and case-variant extensions (.rvdata2 vs .RVDATA2)
+      const m0a = await engine.loadSave('cache-game-0', 'Save01.rvdata2');
+      const m0b = await engine.loadSave('cache-game-0', 'Save01.RVDATA2');
+      expect(m0a.metadata.gameTitle).toBe('Game 0');
+      expect(m0b.metadata.gameTitle).toBe('Game 0');
       expect(loadSpy).toHaveBeenCalledTimes(1);
 
-      // (d) { fs: vfs.customFs } shares the same WeakMap cache bucket as { fsPromises: vfs.customFs.promises }
-      const m0c = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
-        fs: vfs.customFs,
-      });
-      expect(m0c.gameTitle).toBe('Game 0');
+      // (b) Cross-strategy isolation for same paths under rpg-maker-rgss vs wolf-sav
+      const w0 = await engine.loadSave('cache-game-0', 'Save01.sav');
+      expect((w0.metadata.variables as Record<number, string>)[0]).toBe('WolfGold');
+      expect(wolfSpy).toHaveBeenCalledTimes(1);
       expect(loadSpy).toHaveBeenCalledTimes(1);
 
-      // (b) Invalidation when mtimeMs changes
+      // (c) Invalidation when mtimeMs changes
       const sys0Path = path.resolve('/cache-game-0/Data/System.rvdata2');
       vfs.entries.set(sys0Path, {
         type: 'file',
@@ -1525,67 +1545,55 @@ describe('SaveDataEngine', () => {
         }),
         mtimeMs: 1_700_000_999_999,
       });
-      const m0Updated = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
-        fsPromises: vfs.customFs.promises,
-      });
-      expect(m0Updated.gameTitle).toBe('Game 0 Updated');
-      expect(m0Updated.variables).toContain('Var_0_Updated');
+      const m0Updated = await engine.loadSave('cache-game-0', 'Save01.rvdata2');
+      expect(m0Updated.metadata.gameTitle).toBe('Game 0 Updated');
+      expect(m0Updated.metadata.variables).toContain('Var_0_Updated');
       expect(loadSpy).toHaveBeenCalledTimes(2);
 
-      // (c) Bounded LRU recency-refresh & eviction (capacity = 16)
+      // (d) Clean eviction and reload when stat(cached.sourcePath) rejects
+      const origStat = vfs.customFs.promises.stat;
+      let rejectOnce = true;
+      vfs.customFs.promises.stat = (async (p: Parameters<typeof origStat>[0], opts?: Parameters<typeof origStat>[1]) => {
+        if (rejectOnce && path.resolve(String(p)) === sys0Path) {
+          rejectOnce = false;
+          throw makeErrno('EACCES', 'stat boom');
+        }
+        return origStat(p, opts as any);
+      }) as typeof origStat;
+      const m0AfterStatErr = await engine.loadSave('cache-game-0', 'Save01.rvdata2');
+      expect(m0AfterStatErr.metadata.gameTitle).toBe('Game 0 Updated');
+      expect(loadSpy).toHaveBeenCalledTimes(3);
+      vfs.customFs.promises.stat = origStat;
+
+      // (e) Bounded LRU recency-refresh & eviction (capacity = 16; cache-game-0 RGSS + wolf already occupies 2 slots)
       loadSpy.mockClear();
-      for (let i = 1; i <= 15; i += 1) {
-        const p = {
-          exeDir: path.resolve(`/cache-game-${i}`),
-          dataDir: path.resolve(`/cache-game-${i}/Data`),
-          saveDir: path.resolve(`/cache-game-${i}/Save`),
-          langDataDir: null,
-        };
-        await rpgMakerRgssFormat.metadata({}, p, 'Save01.rvdata2', {
-          fsPromises: vfs.customFs.promises,
-        });
+      for (let i = 1; i <= 14; i += 1) {
+        await engine.loadSave(`cache-game-${i}`, 'Save01.rvdata2');
       }
+      expect(loadSpy).toHaveBeenCalledTimes(14);
+
+      // Re-read cache-game-0 RGSS -> cache hit, refreshes recency
+      await engine.loadSave('cache-game-0', 'Save01.rvdata2');
+      expect(loadSpy).toHaveBeenCalledTimes(14);
+
+      // Insert cache-game-15 -> evicts cache-game-0 wolf-sav (oldest)
+      await engine.loadSave('cache-game-15', 'Save01.rvdata2');
       expect(loadSpy).toHaveBeenCalledTimes(15);
 
-      // Re-read 0 -> cache hit, refreshes 0's recency so 1 becomes oldest
-      await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
-        fsPromises: vfs.customFs.promises,
-      });
+      // cache-game-0 RGSS is still cached
+      await engine.loadSave('cache-game-0', 'Save01.rvdata2');
       expect(loadSpy).toHaveBeenCalledTimes(15);
 
-      // Insert 16 -> evicts 1
-      await rpgMakerRgssFormat.metadata(
-        {},
-        {
-          exeDir: path.resolve('/cache-game-16'),
-          dataDir: path.resolve('/cache-game-16/Data'),
-          saveDir: path.resolve('/cache-game-16/Save'),
-          langDataDir: null,
-        },
-        'Save01.rvdata2',
-        { fsPromises: vfs.customFs.promises }
-      );
+      // Insert cache-game-16 -> evicts cache-game-1 (now oldest)
+      await engine.loadSave('cache-game-16', 'Save01.rvdata2');
       expect(loadSpy).toHaveBeenCalledTimes(16);
 
-      // 0 is still a cache hit
-      await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
-        fsPromises: vfs.customFs.promises,
-      });
-      expect(loadSpy).toHaveBeenCalledTimes(16);
-
-      // 1 was evicted, so reading 1 triggers a reload
-      await rpgMakerRgssFormat.metadata(
-        {},
-        {
-          exeDir: path.resolve('/cache-game-1'),
-          dataDir: path.resolve('/cache-game-1/Data'),
-          saveDir: path.resolve('/cache-game-1/Save'),
-          langDataDir: null,
-        },
-        'Save01.rvdata2',
-        { fsPromises: vfs.customFs.promises }
-      );
+      // cache-game-1 was evicted -> triggers reload
+      await engine.loadSave('cache-game-1', 'Save01.rvdata2');
       expect(loadSpy).toHaveBeenCalledTimes(17);
+
+      loadSpy.mockRestore();
+      wolfSpy.mockRestore();
     });
 
     it('resolves capital Data/ for RGSS and preserves www/data for MV/MZ via resolveCandidateDataDir & createSaveEditorService', async () => {
@@ -2148,20 +2156,19 @@ describe('SaveDataEngine', () => {
 
       let receivedDecodeCtx: Record<string, unknown> | undefined;
       let receivedEncodeCtx: Record<string, unknown> | undefined;
-      const spyPureJsonFormat: SaveFormatStrategy = {
-        strategy: 'pure-json',
+      const spyPureJsonFormat: SaveFormatOverride = {
         match(fileName, rawData, jsonData, options) {
           if (options && typeof options === 'object') {
             receivedEncodeCtx = options as Record<string, unknown>;
           }
-          return pureJsonFormat.match(fileName, rawData, jsonData, options);
+          return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'pure-json';
         },
         async decode(rawData, paths) {
-          receivedDecodeCtx = paths as Record<string, unknown> | undefined;
-          return pureJsonFormat.decode(rawData);
+          receivedDecodeCtx = paths as unknown as Record<string, unknown> | undefined;
+          return YumeEngine.decodeSaveFile('pure-json', rawData);
         },
         async encode(jsonData) {
-          return pureJsonFormat.encode(jsonData);
+          return YumeEngine.encodeSaveFile('pure-json', jsonData);
         },
       };
 
@@ -2352,8 +2359,8 @@ describe('SaveDataEngine', () => {
       );
 
       // Unity AES-JSON .bin routes to unity-aes-json (not hijacked by unityMonoBin)
-      expect(engine.findFormat('slot.bin', unityAesBuf, undefined, { engine: 'unity' })).toBe(
-        unityAesJsonFormat
+      expect(YumeEngine.detectSaveStrategy('slot.bin', unityAesBuf, undefined, { engine: 'unity' })).toBe(
+        'unity-aes-json'
       );
       const loadedBin = await engine.loadSave('g1', 'slot.bin', {
         unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
@@ -2361,12 +2368,12 @@ describe('SaveDataEngine', () => {
       expect(loadedBin.strategy).toBe('unity-aes-json');
       expect(loadedBin.data.gold).toBe(250);
 
-      // .NET BinaryFormatter .sav routes to unityMonoBin
-      expect(engine.findFormat('slot.sav', bfHeaderBuf)).toBe(unityMonoBinFormat);
+      // .NET BinaryFormatter .sav routes to unity-binary-formatter
+      expect(YumeEngine.detectSaveStrategy('slot.sav', bfHeaderBuf)).toBe('unity-binary-formatter');
 
       // Unity plain-JSON .save routes to pure-json
-      expect(engine.findFormat('plain.save', plainJsonBuf, undefined, { engine: 'unity' })).toBe(
-        pureJsonFormat
+      expect(YumeEngine.detectSaveStrategy('plain.save', plainJsonBuf, undefined, { engine: 'unity' })).toBe(
+        'pure-json'
       );
       const loadedPlain = await engine.loadSave('g1', 'plain.save');
       expect(loadedPlain.strategy).toBe('pure-json');
@@ -2382,24 +2389,24 @@ describe('SaveDataEngine', () => {
 
       // 3rd-argument jsonData wire-meta / $type forwarding on non-surgical writes (rawData = undefined)
       expect(
-        engine.findFormat(
+        YumeEngine.detectSaveStrategy(
           'slot.bin',
           undefined,
           { [UNITY_AES_JSON_WIRE_META]: {} },
           { engine: 'unity' }
         )
-      ).toBe(unityAesJsonFormat);
+      ).toBe('unity-aes-json');
       expect(
-        engine.findFormat(
+        YumeEngine.detectSaveStrategy(
           'slot.save',
           undefined,
           { $type: 'TincDoubleAesJsonSave' },
           { engine: 'unity' }
         )
-      ).toBe(tincDoubleAesJsonFormat);
+      ).toBe('tinc-double-aes-json');
     });
 
-    it('forwards all 4 match arguments on unityMonoBin, renpy, and bakinSgs wrappers', () => {
+    it('forwards all 4 match arguments on unityMonoBin and detectSaveStrategy for renpy/bakin-sgs', () => {
       const unityAesB64Buf = buildBomBase64FixedIvUnityAesSave({ gold: 10 });
       const bfHeaderBuf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x01]);
       const plainJsonBuf = Buffer.from('{"hp":100}', 'utf8');
@@ -2410,20 +2417,20 @@ describe('SaveDataEngine', () => {
       ).toBe(false);
       expect(unityMonoBinFormat.match('slot.sav', bfHeaderBuf)).toBe(true);
 
-      expect(renpyFormat.match('slot.save', plainJsonBuf, undefined, { engine: 'unity' })).toBe(
-        false
+      expect(YumeEngine.detectSaveStrategy('slot.save', plainJsonBuf, undefined, { engine: 'unity' })).not.toBe(
+        'renpy-pickle'
       );
       expect(
-        renpyFormat.match(
+        YumeEngine.detectSaveStrategy(
           'slot.save',
           undefined,
           { $type: 'TincDoubleAesJsonSave' },
           { engine: 'unity' }
         )
-      ).toBe(false);
+      ).not.toBe('renpy-pickle');
 
-      expect(bakinSgsFormat.match('slot.sgs', gvasBuf)).toBe(false);
-      expect(bakinSgsFormat.match('slot.sgs')).toBe(true);
+      expect(YumeEngine.detectSaveStrategy('slot.sgs', gvasBuf)).not.toBe('bakin-sgs');
+      expect(YumeEngine.detectSaveStrategy('slot.sgs')).toBe('bakin-sgs');
     });
 
     it('resolves default formats in O(1) via a single detectSaveStrategy call while preserving customFormats delegation', async () => {
@@ -2436,19 +2443,13 @@ describe('SaveDataEngine', () => {
       const engine = new SaveDataEngine(makeConfig(customFs));
       const detectSpy = vi.spyOn(YumeEngine, 'detectSaveStrategy');
       try {
-        // findFormat: exactly 1 detectSaveStrategy call
-        detectSpy.mockClear();
-        const fmt = engine.findFormat('slot.json', Buffer.from('{"gold":50}', 'utf8'));
-        expect(fmt).toBe(pureJsonFormat);
-        expect(detectSpy).toHaveBeenCalledTimes(1);
-
-        // loadSave on pureJson (wrapper lacking .strategy): exactly 1 detectSaveStrategy call
+        // loadSave on pure-json: exactly 1 detectSaveStrategy call
         detectSpy.mockClear();
         const loaded = await engine.loadSave('g1', 'slot.json');
         expect(loaded.strategy).toBe('pure-json');
         expect(detectSpy).toHaveBeenCalledTimes(1);
 
-        // surgical writeSave on pureJson (wrapper lacking .strategy): exactly 1 detectSaveStrategy call
+        // surgical writeSave on pure-json: exactly 1 detectSaveStrategy call
         detectSpy.mockClear();
         const writeRes = await engine.writeSave(
           'g1',
@@ -2464,19 +2465,30 @@ describe('SaveDataEngine', () => {
 
       // customFormats linear delegation regression guard
       const customMatch = vi.fn(() => true);
-      const customStrategy: SaveFormatStrategy = {
+      const customStrategy: SaveFormatOverride = {
         match: customMatch,
         decode: vi.fn(async () => ({ custom: true })),
         encode: vi.fn(async () => Buffer.from('{}', 'utf8')),
       };
-      const customEngine = new SaveDataEngine(makeConfig(customFs), [customStrategy]);
-      const sampleBuf = Buffer.from('abc', 'utf8');
+      const customEngine = new SaveDataEngine(
+        makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+          })),
+        }),
+        [customStrategy]
+      );
       const sampleJson = { a: 1 };
       const sampleOpts = { engine: 'custom' };
-      expect(customEngine.findFormat('custom.xyz', sampleBuf, sampleJson, sampleOpts)).toBe(
-        customStrategy
-      );
-      expect(customMatch).toHaveBeenCalledWith('custom.xyz', sampleBuf, sampleJson, sampleOpts);
+      await customEngine.writeSave('g1', 'custom.xyz', sampleJson, {
+        isUpdates: false,
+        createBackup: false,
+        ...sampleOpts,
+      });
+      expect(customMatch).toHaveBeenCalledWith('custom.xyz', undefined, sampleJson, expect.objectContaining(sampleOpts));
     });
 
     it.each(SENTINEL_ENGINES)(
@@ -2544,7 +2556,7 @@ describe('SaveDataEngine', () => {
         // 3. non-surgical writeSave encodeContext via customFormats seam
         let receivedMatchOptions: any;
         let receivedEncodeCtx: any;
-        const customFormat: SaveFormatStrategy = {
+        const customFormat: SaveFormatOverride = {
           match(_fileName, _raw, _json, opts) {
             receivedMatchOptions = opts;
             return true;
@@ -2589,7 +2601,7 @@ describe('SaveDataEngine', () => {
       // Positive non-sentinel retention control ('Godot') on customFormats non-surgical writeSave
       let receivedMatchOptions: any;
       let receivedEncodeCtx: any;
-      const customFormat: SaveFormatStrategy = {
+      const customFormat: SaveFormatOverride = {
         match(_fileName, _raw, _json, opts) {
           receivedMatchOptions = opts;
           return true;
@@ -3219,7 +3231,7 @@ describe('SaveDataEngine', () => {
           password: 'wrong-manual-es3-password',
         });
         expect(loaded.strategy).toBe('unity-aes-json');
-        expect(loaded.metadata?.gameTitle).toBe('Unity Encrypted JSON');
+        expect(loaded.metadata).toEqual({});
         expect(loaded.data.gold).toBe(100);
         expect(setGameEs3Password).not.toHaveBeenCalled();
       }
@@ -3265,7 +3277,7 @@ describe('SaveDataEngine', () => {
         loadDialects.length = 0;
         const loaded = await loadPromise;
         expect(loaded.strategy).toBe('unity-aes-json');
-        expect(loaded.metadata?.gameTitle).toBe('Unity Encrypted JSON');
+        expect(loaded.metadata).toEqual({});
         expect(loaded.tabs).toEqual([{ id: 'custom_tab', label: 'Custom Tab', count: 1 }]);
         expect(loaded.fields.find((f) => f.id === 'custom_tab:score_slot')?.value).toBe(42);
 
