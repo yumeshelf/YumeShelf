@@ -6,6 +6,7 @@ import {
     type AppUpdateSummary,
     type AppUpdateSummaryInput
 } from './release-utils';
+import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { isNetworkLikeError } from '../core/http-download';
 import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
 import type { AppUpdateCheckResult, AppUpdaterStrategy } from './updater-strategy';
@@ -96,15 +97,15 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
         return context.latestKnownUpdate;
     } catch (error: unknown) {
         const offline = isNetworkLikeError(error);
-        const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown; stack?: unknown }) : null;
+        const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown }) : null;
         context.latestKnownUpdate = {
             ...initial,
-            error: String(errObj?.message || error || ''),
+            error: sanitizeUserPaths(String(errObj?.message || error || '')),
             fallbackReason: offline ? 'offline' : 'error',
             offline,
             source: offline ? 'offline' : 'error'
         };
-        await context.appendUpdateLog(`checkForAppUpdate error=${String(errObj?.stack || error || '')}`);
+        await context.appendUpdateLog(`checkForAppUpdate error=${formatSanitizedErrorForLog(error)}`);
         return context.latestKnownUpdate;
     }
 }

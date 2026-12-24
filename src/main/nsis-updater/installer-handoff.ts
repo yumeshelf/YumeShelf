@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
+import { formatSanitizedErrorForLog } from '../../shared/path-sanitizer';
 import type { AppUpdateSummary } from '../app-updates/release-utils';
 import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
 import { writeAtomicJson, type AtomicWriteOptions } from '../core/shared-io';
-import { normalizeText } from './runtime';
+import { formatInstallerLaunchLog, normalizeText } from './runtime';
 import { pickReleaseName, pickReleaseNotes, type NsisUpdateInfoLike } from './update-info';
 
 export interface PostUpdateMarkerMetadata {
@@ -37,6 +38,8 @@ export interface InstallerHandoffConfig {
     getAllWindows?: () => Array<{ isDestroyed(): boolean; hide(): void }>;
     postUpdateMarkerFile: string;
     releasePageUrl: string;
+    spawnFn?: typeof spawn;
+    quitDelayMs?: number;
 }
 
 export interface LaunchInstallerOptions {
@@ -69,7 +72,9 @@ export function createInstallerHandoff({
     emitStatus,
     getAllWindows,
     postUpdateMarkerFile,
-    releasePageUrl
+    releasePageUrl,
+    spawnFn,
+    quitDelayMs
 }: InstallerHandoffConfig): InstallerHandoff {
     async function launchInstallerAndQuit({
         installerPath,
@@ -92,14 +97,19 @@ export function createInstallerHandoff({
                 }
             });
         } catch (hideError: unknown) {
-            await appendUpdateLog(`${logPrefix} window-hide-error error=${String(hideError)}`);
+            await appendUpdateLog(`${logPrefix} window-hide-error error=${formatSanitizedErrorForLog(hideError)}`);
         }
 
         try {
-            const child = spawn(installerPath, ['--updated', '/S', '--force-run'], {
+            const child = (spawnFn ?? spawn)(installerPath, ['--updated', '/S', '--force-run'], {
                 detached: true,
                 stdio: 'ignore',
                 windowsHide: true
+            });
+            child.on('error', (spawnError: Error) => {
+                void appendUpdateLog(
+                    `${logPrefix} spawn-error error=${formatSanitizedErrorForLog(spawnError)}`
+                );
             });
             child.unref();
             if (typeof onAfterLaunch === 'function') {
@@ -112,22 +122,21 @@ export function createInstallerHandoff({
                     ...statusPatch
                 }
             });
-            await appendUpdateLog(`${logPrefix} launched pid=${child.pid || 'unknown'} installer=${installerPath}`);
-            setTimeout(() => {
+            await appendUpdateLog(formatInstallerLaunchLog(logPrefix, child.pid, installerPath));
+            const timer = setTimeout(() => {
                 try {
                     app.quit();
                 } catch (error: unknown) {
-                    const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
-                    void appendUpdateLog(`${logPrefix} quit-failed error=${String(errObj?.stack || error || '')}`);
+                    void appendUpdateLog(`${logPrefix} quit-failed error=${formatSanitizedErrorForLog(error)}`);
                 }
-            }, 80);
+            }, quitDelayMs ?? 80);
+            timer.unref?.();
             return {
                 launched: true,
                 pid: child.pid || null
             };
         } catch (error: unknown) {
-            const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
-            await appendUpdateLog(`${logPrefix} launch-failed error=${String(errObj?.stack || error || '')}`);
+            await appendUpdateLog(`${logPrefix} launch-failed error=${formatSanitizedErrorForLog(error)}`);
             throw error;
         }
     }

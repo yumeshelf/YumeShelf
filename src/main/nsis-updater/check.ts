@@ -1,3 +1,4 @@
+import { formatSafeUrlForLog } from '../core/http-download';
 import { pickReleaseName, pickReleaseNotes, type NsisUpdateInfoLike } from './update-info';
 import type { DownloadedState, FeedOverride, UpdaterState, UpdaterStateFiles } from './state-files';
 import type { UpdaterRuntimeInfo } from './runtime';
@@ -76,7 +77,8 @@ export async function checkForUpdates(context: CheckForUpdatesContext): Promise<
     const updateInfo = result?.updateInfo || null;
     
     if (VERBOSE_UPDATE_LOG) {
-        await appendUpdateLog(`nsis-updater check-result current=${app.getVersion()} candidate=${updateInfo?.version || ''} releaseName=${updateInfo?.releaseName || ''} releaseDate=${updateInfo?.releaseDate || ''} feed=${feedOverride?.url || runtime.provider}`);
+        const safeFeed = feedOverride?.url ? formatSafeUrlForLog(feedOverride.url) : runtime.provider;
+        await appendUpdateLog(`nsis-updater check-result current=${app.getVersion()} candidate=${updateInfo?.version || ''} releaseName=${updateInfo?.releaseName || ''} releaseDate=${updateInfo?.releaseDate || ''} feed=${safeFeed}`);
     }
     
     if (!updateInfo?.version || compareVersions(updateInfo.version, app.getVersion()) <= 0) {

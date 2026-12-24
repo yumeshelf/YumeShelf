@@ -1,4 +1,5 @@
-import { downloadBuffer } from '../core/http-download';
+import { downloadBuffer, formatSafeUrlForLog } from '../core/http-download';
+import { formatSanitizedErrorForLog } from '../../shared/path-sanitizer';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
     compareAppReleaseVersions,
@@ -43,6 +44,10 @@ export interface FeedResolver {
     resolvePackagedFeedOverride(options: { currentVersion: string; runtime: FeedRuntimeInfo }): Promise<PackagedFeedOverride | null>;
 }
 
+function sanitizeTagForLog(tagName: unknown): string {
+    return String(tagName ?? '').split(/[?#]/)[0];
+}
+
 export function setupFeedResolver({
     startupNetworkTimeoutMs,
     appendUpdateLog,
@@ -56,7 +61,8 @@ export function setupFeedResolver({
         let releases: NormalizedRelease[] = [];
         try {
             const buffer = await downloadBufferFn(APP_UPDATE_RELEASES_API_URL, {
-                timeoutMs: startupNetworkTimeoutMs
+                timeoutMs: startupNetworkTimeoutMs,
+                requireHttps: true
             });
             const raw: unknown = JSON.parse(buffer.toString('utf8'));
             releases = Array.isArray(raw)
@@ -76,12 +82,16 @@ export function setupFeedResolver({
                     })
                 : [];
         } catch (err: unknown) {
-            const errObj = typeof err === 'object' && err !== null ? (err as { message?: unknown }) : null;
-            await appendVerboseUpdateLog(`resolveReleaseFeed failed: ${String(errObj?.message || err)}`);
+            const logFn = appendUpdateLog ?? appendVerboseUpdateLog;
+            const errObj = typeof err === 'object' && err !== null
+                ? (err as { code?: unknown })
+                : null;
+            const code = errObj?.code ? ` code=${String(errObj.code)}` : '';
+            await logFn(`resolveReleaseFeed failed${code} error=${formatSanitizedErrorForLog(err)}`);
             return [];
         }
 
-        await appendVerboseUpdateLog(`resolveReleaseFeed includePrerelease=${includePrerelease} count=${releases.length} tags=${JSON.stringify(releases.slice(0, 5).map(release => ({ tag: release.tagName, version: release.version })))}`);
+        await appendVerboseUpdateLog(`resolveReleaseFeed includePrerelease=${includePrerelease} count=${releases.length} tags=${JSON.stringify(releases.slice(0, 5).map(release => ({ tag: sanitizeTagForLog(release.tagName), version: sanitizeTagForLog(release.version) })))}`);
         return releases;
     }
 
@@ -116,17 +126,25 @@ export function setupFeedResolver({
         }
 
         const releases = await resolveReleaseFeed({ includePrerelease: true });
-        await appendVerboseUpdateLog(`resolvePackagedFeedOverride candidates current=${currentVersion} releases=${JSON.stringify(releases.slice(0, 5).map(release => ({ tag: release.tagName, version: release.version })))}`);
+        await appendVerboseUpdateLog(`resolvePackagedFeedOverride candidates current=${currentVersion} releases=${JSON.stringify(releases.slice(0, 5).map(release => ({ tag: sanitizeTagForLog(release.tagName), version: sanitizeTagForLog(release.version) })))}`);
         const targetRelease = releases.find(release => compareAppReleaseVersions(release.version, currentVersion) > 0);
         if (!targetRelease) {
             await appendVerboseUpdateLog(`resolvePackagedFeedOverride none current=${currentVersion}`);
             return null;
         }
 
+        const safeTagName = targetRelease.tagName;
+        if (!safeTagName || safeTagName === '.' || safeTagName === '..' || /[/\\?#\x00-\x1f\x7f]/.test(safeTagName)) {
+            await appendVerboseUpdateLog(
+                `resolvePackagedFeedOverride skip-invalid-tag current=${currentVersion} tag=${JSON.stringify(sanitizeTagForLog(safeTagName))}`
+            );
+            return null;
+        }
+
         const expectedManifest = isDarwin ? 'latest-mac.yml' : 'latest.yml';
         const hasLatestManifest = targetRelease.assets.some(asset => readAssetName(asset).toLowerCase() === expectedManifest);
         if (!hasLatestManifest) {
-            await appendVerboseUpdateLog(`resolvePackagedFeedOverride skip-missing-manifest current=${currentVersion} target=${targetRelease.version} tag=${targetRelease.tagName} manifest=${expectedManifest}`);
+            await appendVerboseUpdateLog(`resolvePackagedFeedOverride skip-missing-manifest current=${currentVersion} target=${targetRelease.version} tag=${sanitizeTagForLog(safeTagName)} manifest=${expectedManifest}`);
             return null;
         }
 
@@ -134,9 +152,9 @@ export function setupFeedResolver({
             channel: isDarwin ? 'prerelease-github-mac' : 'prerelease-github-generic',
             provider: 'generic',
             release: targetRelease,
-            url: `https://github.com/yumeshelf/YumeShelf/releases/download/${targetRelease.tagName}`
+            url: `https://github.com/yumeshelf/YumeShelf/releases/download/${encodeURIComponent(safeTagName)}`
         };
-        await appendVerboseUpdateLog(`resolvePackagedFeedOverride selected current=${currentVersion} target=${targetRelease.version} tag=${targetRelease.tagName} url=${override.url}`);
+        await appendVerboseUpdateLog(`resolvePackagedFeedOverride selected current=${currentVersion} target=${targetRelease.version} tag=${sanitizeTagForLog(safeTagName)} url=${formatSafeUrlForLog(override.url)}`);
         return override;
     }
 

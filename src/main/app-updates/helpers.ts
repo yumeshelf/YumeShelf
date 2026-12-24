@@ -1,5 +1,5 @@
-import * as fs from 'node:fs/promises';
-import { ensureDir } from '../core/shared-io';
+import { appendRotatingLogLine } from '../core/shared-io';
+import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
     formatStackedReleaseNotes,
@@ -21,6 +21,7 @@ export const VERBOSE_UPDATE_LOG = process.env.YUMESHELF_UPDATE_DEBUG === '1';
 export interface AppUpdateLogContext {
     updateCacheDir: string;
     updateLogFile: string;
+    maxLogBytes?: number;
 }
 
 export interface AppUpdateStrategyHolder {
@@ -36,9 +37,15 @@ export interface AppUpdateEnrichContext {
 }
 
 export async function appendUpdateLog(context: AppUpdateLogContext, message: string): Promise<void> {
-    await ensureDir(context.updateCacheDir);
-    const line = `[${new Date().toISOString()}] ${message}\n`;
-    await fs.appendFile(context.updateLogFile, line, 'utf8');
+    try {
+        const line = `[${new Date().toISOString()}] ${sanitizeUserPaths(message)}\n`;
+        await appendRotatingLogLine(context.updateLogFile, line, {
+            dirPath: context.updateCacheDir,
+            maxBytes: context.maxLogBytes
+        });
+    } catch {
+        // Non-blocking diagnostic sink: log I/O failures must not abort updater flows.
+    }
 }
 
 export async function appendVerboseUpdateLog(context: AppUpdateLogContext, message: string): Promise<void> {
@@ -121,8 +128,7 @@ export async function enrichUpdateInfo(
                 enriched.releaseUrl = sanitizeHttpsReleaseUrl(newerReleases[0].htmlUrl, enriched.releaseUrl);
             }
         } catch (error: unknown) {
-            const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
-            await appendUpdateLog(context, `enrichUpdateInfo release-refresh-failed error=${String(errObj?.stack || error || '')}`);
+            await appendUpdateLog(context, `enrichUpdateInfo release-refresh-failed error=${formatSanitizedErrorForLog(error)}`);
         }
     }
 

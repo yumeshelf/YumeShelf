@@ -7,7 +7,7 @@ import {
     type DownloadFileFs
 } from '../core/http-download';
 import { VerifiedArtifactDownloader } from '../app-updates/verified-downloader';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { resolvePlatform, type PlatformInput } from '../../shared/path-subsumption';
 import type { AppUpdateSummary, AppUpdateSummaryInput } from '../app-updates/release-utils';
 import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
@@ -294,10 +294,7 @@ export async function downloadUpdate(
                 effectiveError = new Error('Download timed out or aborted');
             }
             const reason = classifyErrorReason(effectiveError);
-            const effObj = typeof effectiveError === 'object' && effectiveError !== null
-                ? (effectiveError as { stack?: unknown })
-                : null;
-            await appendUpdateLog(`nsis-updater download-failed reason=${reason} error=${sanitizeUserPaths(String(effObj?.stack || effectiveError || ''))}`);
+            await appendUpdateLog(`nsis-updater download-failed reason=${reason} error=${formatSanitizedErrorForLog(effectiveError)}`);
 
             const sanitizedErrorMessage = sanitizeUserPaths(String(errObj?.message || error || ''));
 

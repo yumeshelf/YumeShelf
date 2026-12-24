@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type {
     AppUpdateSummary,
     AppUpdateSummaryInput,
@@ -116,7 +117,7 @@ export async function installDownloadedUpdateNow(
         } catch {}
         const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown }) : null;
         return {
-            error: String(errObj?.message || error || ''),
+            error: sanitizeUserPaths(String(errObj?.message || error || '')),
             ok: false,
             reason: 'launch-failed'
         };
@@ -319,10 +320,10 @@ export async function beginDeferredInstallOnLaunch(context: InstallContext): Pro
             await fs.unlink(postUpdateMarkerFile);
         } catch {}
         await clearDeferredInstallState();
-        const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown; message?: unknown }) : null;
-        await appendUpdateLog(`deferred-install launch-failed error=${String(errObj?.stack || error || '')}`);
+        const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown }) : null;
+        await appendUpdateLog(`deferred-install launch-failed error=${formatSanitizedErrorForLog(error)}`);
         return {
-            error: String(errObj?.message || error || ''),
+            error: sanitizeUserPaths(String(errObj?.message || error || '')),
             launched: false,
             pending: false,
             reason: 'launch-failed'

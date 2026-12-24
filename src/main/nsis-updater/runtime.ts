@@ -1,3 +1,6 @@
+import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { formatSafeUrlForLog } from '../core/http-download';
+
 export interface UpdaterRuntimeInfo {
     channel: string;
     provider: string;
@@ -45,6 +48,58 @@ export function classifyErrorReason(error: unknown): string {
 
 export function delay(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+}
+
+export interface UpdaterLogger {
+    debug(message: unknown): void;
+    error(message: unknown): void;
+    info(message: unknown): void;
+    warn(message: unknown): void;
+}
+
+export function createUpdaterLogger(
+    appendUpdateLog: (message: string) => unknown,
+    verboseUpdateLog: boolean
+): UpdaterLogger {
+    function forward(level: string, message: unknown): void {
+        if (level === 'debug' && !verboseUpdateLog) return;
+        const text = normalizeText(message, '');
+        if (!text) return;
+        void appendUpdateLog(`nsis-updater:${level} ${text}`);
+    }
+
+    return {
+        debug(message: unknown) {
+            forward('debug', message);
+        },
+        error(message: unknown) {
+            forward('error', message);
+        },
+        info(message: unknown) {
+            forward('info', message);
+        },
+        warn(message: unknown) {
+            forward('warn', message);
+        }
+    };
+}
+
+export function formatFeedConfigLog(
+    currentVersion: string,
+    runtimeChannel: string,
+    feedUrl: string,
+    targetVersion?: unknown,
+    tagName?: unknown
+): string {
+    return `nsis-updater feed-config current=${currentVersion} runtime=${runtimeChannel} provider=generic url=${formatSafeUrlForLog(feedUrl)} target=${normalizeText(targetVersion, '')} tag=${normalizeText(tagName, '')}`;
+}
+
+export function formatInstallerLaunchLog(
+    logPrefix: string,
+    pid: number | string | undefined,
+    installerPath: string
+): string {
+    return `${logPrefix} launched pid=${pid || 'unknown'} installer=${sanitizeUserPaths(installerPath)}`;
 }
 
 export function resolveUpdaterRuntime(app: { isPackaged: boolean }, isFakeRun: () => boolean): UpdaterRuntimeInfo {

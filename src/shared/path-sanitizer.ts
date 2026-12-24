@@ -64,6 +64,18 @@ export function extractSanitizedCauseChain(err: unknown, maxDepth = 5): Sanitize
   return chain;
 }
 
+export function formatSanitizedErrorForLog(error: unknown): string {
+  const chain = extractSanitizedCauseChain(error);
+  if (chain.length === 0) return 'Unknown error';
+  return chain
+    .map((entry, index) => {
+      const prefix = index === 0 ? '' : `causedBy[${index}]=`;
+      const detail = entry.stack || entry.message || 'Unknown error';
+      return `${prefix}${detail}`;
+    })
+    .join(' | ');
+}
+
 export function registerGlobalErrorSanitizer(
   targetWindow: Window | any = typeof window !== 'undefined' ? window : undefined,
   prefix: string = '[Renderer]'

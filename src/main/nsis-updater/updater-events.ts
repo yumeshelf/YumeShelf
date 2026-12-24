@@ -1,3 +1,4 @@
+import { formatSanitizedErrorForLog } from '../../shared/path-sanitizer';
 import { normalizeText, type UpdaterRuntimeInfo } from './runtime';
 import type { NsisUpdateInfoLike } from './update-info';
 
@@ -38,6 +39,6 @@ export function attachUpdaterEventLogging({
     });
 
     updater.on('error', (error: Error) => {
-        void appendUpdateLog(`nsis-updater error=${String(error?.stack || error || '')}`);
+        void appendUpdateLog(`nsis-updater error=${formatSanitizedErrorForLog(error)}`);
     });
 }

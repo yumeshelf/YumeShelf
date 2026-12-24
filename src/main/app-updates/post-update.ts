@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { formatSanitizedErrorForLog } from '../../shared/path-sanitizer';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
     sanitizeHttpsReleaseUrl,
@@ -121,8 +122,7 @@ export function setupPostUpdateMarker({
                 }
             }
         } catch (error: unknown) {
-            const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
-            await appendUpdateLog(`consumePostUpdateMarker refresh-failed error=${String(errObj?.stack || error || '')}`);
+            await appendUpdateLog(`consumePostUpdateMarker refresh-failed error=${formatSanitizedErrorForLog(error)}`);
         }
 
         await appendVerboseUpdateLog(`consumePostUpdateMarker notice=${JSON.stringify({
