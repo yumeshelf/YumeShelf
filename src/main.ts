@@ -197,6 +197,8 @@ const saveFolderResolver = {
 const saveEditorService = createSaveEditorService({
     libraryState,
     saveFolderResolver,
+    customMappingDir: path.join(paths.userDataDir, 'save-mappings'),
+    translationsDir: paths.translationsDir,
     translationCache: saveEditorTranslationCache
 });
 

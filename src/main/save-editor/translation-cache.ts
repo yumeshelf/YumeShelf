@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { isSuspiciousIdentityTranslation } from '@yumeshelf/translator';
 import type { TranslationCache } from '@yumeshelf/translator/types';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
-import { resilientRename } from './fs-utils';
+import { resilientRename } from '../core/resilient-rename';
 
 export const DEFAULT_MAX_CACHE_ENTRIES_PER_LANG = 50_000;
 const CURRENT_SCHEMA_VERSION = 2;
