@@ -56,6 +56,7 @@ export interface NsisUpdaterServiceConfig {
     resolveFeedOverride?: (options: { currentVersion: string; runtime: UpdaterRuntimeInfo }) => Promise<FeedOverride | null>;
     updateCacheDir: string;
     postUpdateMarkerFile: string;
+    installHandoffMarkerFile?: string;
     downloadFileImpl?: typeof downloadFile;
     httpClient?: Pick<typeof http, 'get'>;
     httpsClient?: Pick<typeof https, 'get'>;
@@ -91,6 +92,7 @@ export function createNsisUpdaterService({
     resolveFeedOverride,
     updateCacheDir,
     postUpdateMarkerFile,
+    installHandoffMarkerFile,
     downloadFileImpl,
     httpClient,
     httpsClient,
@@ -175,6 +177,7 @@ export function createNsisUpdaterService({
         delay,
         emitStatus,
         postUpdateMarkerFile,
+        installHandoffMarkerFile,
         releasePageUrl
     });
 

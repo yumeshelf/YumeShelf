@@ -98,6 +98,7 @@ export interface AppUpdaterStrategyOptions {
     ensureDir?: (dirPath: string) => Promise<void>;
     releasePageUrl?: string;
     postUpdateMarkerFile?: string;
+    installHandoffMarkerFile?: string;
 }
 
 export interface AppUpdaterStrategy {
@@ -176,6 +177,7 @@ export class NsisUpdaterStrategyAdapter implements AppUpdaterStrategy {
                 resolveFeedOverride: serviceOrOptions.resolveFeedOverride,
                 updateCacheDir: serviceOrOptions.updateCacheDir || path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache'),
                 postUpdateMarkerFile: serviceOrOptions.postUpdateMarkerFile || path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache', 'post-update.json'),
+                installHandoffMarkerFile: serviceOrOptions.installHandoffMarkerFile,
                 downloadTimeoutMs: serviceOrOptions.downloadTimeoutMs,
                 downloadFileImpl: serviceOrOptions.downloadFile,
                 httpClient: serviceOrOptions.httpClient,

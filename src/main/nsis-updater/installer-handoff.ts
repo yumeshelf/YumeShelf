@@ -3,6 +3,7 @@ import { formatSanitizedErrorForLog } from '../../shared/path-sanitizer';
 import type { AppUpdateSummary } from '../app-updates/release-utils';
 import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
 import { writeAtomicJson, type AtomicWriteOptions } from '../core/shared-io';
+import { writeInstallerContract } from '../core/installer-contract-io';
 import { formatInstallerLaunchLog, normalizeText } from './runtime';
 import { pickReleaseName, pickReleaseNotes, type NsisUpdateInfoLike } from './update-info';
 
@@ -37,6 +38,8 @@ export interface InstallerHandoffConfig {
     emitStatus: (payload: AppUpdateStatusPayload) => void;
     getAllWindows?: () => Array<{ isDestroyed(): boolean; hide(): void }>;
     postUpdateMarkerFile: string;
+    installHandoffMarkerFile?: string;
+    writeInstallerContractFn?: typeof writeInstallerContract;
     releasePageUrl: string;
     spawnFn?: typeof spawn;
     quitDelayMs?: number;
@@ -72,6 +75,8 @@ export function createInstallerHandoff({
     emitStatus,
     getAllWindows,
     postUpdateMarkerFile,
+    installHandoffMarkerFile,
+    writeInstallerContractFn,
     releasePageUrl,
     spawnFn,
     quitDelayMs
@@ -98,6 +103,24 @@ export function createInstallerHandoff({
             });
         } catch (hideError: unknown) {
             await appendUpdateLog(`${logPrefix} window-hide-error error=${formatSanitizedErrorForLog(hideError)}`);
+        }
+
+        if (installHandoffMarkerFile) {
+            try {
+                await (writeInstallerContractFn ?? writeInstallerContract)(
+                    installHandoffMarkerFile,
+                    {
+                        install: {
+                            source: installerPath,
+                            deleteSetupFile: true
+                        }
+                    },
+                    atomicWriteOptions
+                );
+                await appendUpdateLog(`${logPrefix} handoff-marker-written path=${installHandoffMarkerFile}`);
+            } catch (markerError: unknown) {
+                await appendUpdateLog(`${logPrefix} handoff-marker-write-failed error=${formatSanitizedErrorForLog(markerError)}`);
+            }
         }
 
         try {
