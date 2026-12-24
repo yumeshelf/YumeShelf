@@ -120,11 +120,16 @@ export function shouldIncludePrereleaseReleases(...versions: string[]): boolean 
     return versions.some(version => isPrereleaseVersion(version));
 }
 
-export function readAssetLabel(asset: any): string {
+export interface ReleaseAssetLike {
+    name?: string | null;
+    label?: string | null;
+}
+
+export function readAssetLabel(asset: ReleaseAssetLike | null | undefined): string {
     return String(asset?.label || asset?.name || '').trim();
 }
 
-export function readAssetName(asset: any): string {
+export function readAssetName(asset: ReleaseAssetLike | null | undefined): string {
     return String(asset?.name || asset?.label || '').trim();
 }
 
@@ -161,9 +166,9 @@ export function normalizeReleaseNotesForReview(value: string | null | undefined)
         const headingLevel = Math.min(3, Math.max(1, Number(level) || 1));
         return `\n\n${'#'.repeat(headingLevel)} ${normalizeInlineHtmlToMarkdown(text).trim()}\n\n`;
     });
-    normalized = normalized.replace(/<(ul|ol)[^>]*>([\s\S]*?)<\/\1>/gi, (_match, _tag, inner) => {
+    normalized = normalized.replace(/<(ul|ol)[^>]*>([\s\S]*?)<\/\1>/gi, (_match, _tag, inner: string) => {
         const items = Array.from(inner.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi))
-            .map((entry: any) => `- ${normalizeInlineHtmlToMarkdown(entry[1]).trim()}`)
+            .map((entry: RegExpMatchArray) => `- ${normalizeInlineHtmlToMarkdown(entry[1]).trim()}`)
             .filter(Boolean);
         return items.length > 0 ? `\n${items.join('\n')}\n` : '\n';
     });
@@ -177,27 +182,32 @@ export function normalizeReleaseNotesForReview(value: string | null | undefined)
     return normalized;
 }
 
-export function normalizeRelease(raw: any, fallbackReleasePageUrl: string): any {
-    const tagName = String(raw?.tag_name || raw?.tagName || '').trim();
+export function normalizeRelease(raw: unknown, fallbackReleasePageUrl: string): NormalizedRelease {
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const tagName = String(r.tag_name || r.tagName || '').trim();
     const version = extractVersion(tagName);
-    const assets = Array.isArray(raw?.assets) ? raw.assets.map((asset: any) => ({
-        name: readAssetName(asset),
-        label: readAssetLabel(asset),
-        browserDownloadUrl: String(asset?.browser_download_url || asset?.url || '').trim()
-    })) : [];
+    const rawAssets = Array.isArray(r.assets) ? r.assets : [];
+    const assets: ReleaseAsset[] = rawAssets.map((asset: unknown) => {
+        const a = (asset && typeof asset === 'object' ? asset : {}) as Record<string, unknown>;
+        return {
+            name: readAssetName({ name: typeof a.name === 'string' ? a.name : null, label: typeof a.label === 'string' ? a.label : null }),
+            label: readAssetLabel({ name: typeof a.name === 'string' ? a.name : null, label: typeof a.label === 'string' ? a.label : null }),
+            browserDownloadUrl: String(a.browser_download_url || a.url || '').trim()
+        };
+    });
 
     return {
         assets,
-        body: normalizeReleaseNotesForReview(raw?.body || raw?.releaseNotes || ''),
-        htmlUrl: String(raw?.html_url || raw?.url || fallbackReleasePageUrl).trim(),
-        name: String(raw?.name || '').trim(),
-        publishedAt: raw?.published_at ? String(raw.published_at) : null,
+        body: normalizeReleaseNotesForReview(String(r.body || r.releaseNotes || '')),
+        htmlUrl: String(r.html_url || r.url || fallbackReleasePageUrl).trim(),
+        name: String(r.name || '').trim(),
+        publishedAt: r.published_at ? String(r.published_at) : null,
         tagName,
         version
     };
 }
 
-export function getReleaseDisplayName(release: any): string {
+export function getReleaseDisplayName(release: { name?: string | null; version?: string | null } | null | undefined): string {
     return String(release?.name || '').trim() || `YumeShelf v${String(release?.version || '').trim()}`;
 }
 

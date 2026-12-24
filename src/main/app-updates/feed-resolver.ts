@@ -4,15 +4,32 @@ import {
     compareAppReleaseVersions,
     normalizeRelease,
     readAssetName,
-    isPrereleaseVersion
+    isPrereleaseVersion,
+    type NormalizedRelease
 } from './release-utils';
 
 export { APP_UPDATE_RELEASE_PAGE_URL };
 export const APP_UPDATE_RELEASES_API_URL = 'https://api.github.com/repos/yumeshelf/YumeShelf/releases?per_page=25';
 
+export interface FeedRuntimeInfo {
+    channel?: string;
+    provider?: string;
+    supported?: boolean;
+    usesDevConfig?: boolean;
+}
+
+export interface PackagedFeedOverride {
+    channel: string;
+    provider: string;
+    release: NormalizedRelease;
+    url: string;
+}
+
 export interface FeedResolverOptions {
     startupNetworkTimeoutMs: number;
+    appendUpdateLog?: (message: string) => Promise<void>;
     appendVerboseUpdateLog: (message: string) => Promise<void>;
+    downloadBufferImpl?: typeof downloadBuffer;
 }
 
 export interface ResolveFeedOptions {
@@ -20,28 +37,35 @@ export interface ResolveFeedOptions {
 }
 
 export interface FeedResolver {
-    resolveReleaseFeed(options?: ResolveFeedOptions): Promise<any[]>;
-    resolveLatestRelease(options?: ResolveFeedOptions): Promise<any>;
-    resolveNewerReleases(fromVersion: string, toVersion?: string | null, options?: ResolveFeedOptions): Promise<any[]>;
-    resolvePackagedFeedOverride(options: { currentVersion: string; runtime: any }): Promise<any>;
+    resolveReleaseFeed(options?: ResolveFeedOptions): Promise<NormalizedRelease[]>;
+    resolveLatestRelease(options?: ResolveFeedOptions): Promise<NormalizedRelease | null>;
+    resolveNewerReleases(fromVersion: string, toVersion?: string | null, options?: ResolveFeedOptions): Promise<NormalizedRelease[]>;
+    resolvePackagedFeedOverride(options: { currentVersion: string; runtime: FeedRuntimeInfo }): Promise<PackagedFeedOverride | null>;
 }
 
 export function setupFeedResolver({
     startupNetworkTimeoutMs,
-    appendVerboseUpdateLog
+    appendUpdateLog,
+    appendVerboseUpdateLog,
+    downloadBufferImpl
 }: FeedResolverOptions): FeedResolver {
-    async function resolveReleaseFeed(options: ResolveFeedOptions = {}): Promise<any[]> {
+    const downloadBufferFn = downloadBufferImpl ?? downloadBuffer;
+
+    async function resolveReleaseFeed(options: ResolveFeedOptions = {}): Promise<NormalizedRelease[]> {
         const includePrerelease = options.includePrerelease === true;
-        let releases: any[] = [];
+        let releases: NormalizedRelease[] = [];
         try {
-            const buffer = await downloadBuffer(APP_UPDATE_RELEASES_API_URL, {
+            const buffer = await downloadBufferFn(APP_UPDATE_RELEASES_API_URL, {
                 timeoutMs: startupNetworkTimeoutMs
             });
-            const raw = JSON.parse(buffer.toString('utf8'));
+            const raw: unknown = JSON.parse(buffer.toString('utf8'));
             releases = Array.isArray(raw)
                 ? raw
-                    .filter(release => !release?.draft && (includePrerelease || !release?.prerelease))
-                    .map(release => normalizeRelease(release, APP_UPDATE_RELEASE_PAGE_URL))
+                    .filter((release: unknown) => {
+                        const r = (release && typeof release === 'object' ? release : {}) as { draft?: unknown; prerelease?: unknown };
+                        return !r.draft && (includePrerelease || !r.prerelease);
+                    })
+                    .map((release: unknown) => normalizeRelease(release, APP_UPDATE_RELEASE_PAGE_URL))
                     .filter(release => !!release.version)
                     .sort((left, right) => {
                         const versionDelta = compareAppReleaseVersions(right.version, left.version);
@@ -51,8 +75,9 @@ export function setupFeedResolver({
                         return String(right.tagName || '').localeCompare(String(left.tagName || ''));
                     })
                 : [];
-        } catch (err: any) {
-            await appendVerboseUpdateLog(`resolveReleaseFeed failed: ${err?.message || err}`);
+        } catch (err: unknown) {
+            const errObj = typeof err === 'object' && err !== null ? (err as { message?: unknown }) : null;
+            await appendVerboseUpdateLog(`resolveReleaseFeed failed: ${String(errObj?.message || err)}`);
             return [];
         }
 
@@ -60,12 +85,12 @@ export function setupFeedResolver({
         return releases;
     }
 
-    async function resolveLatestRelease(options: ResolveFeedOptions = {}): Promise<any> {
+    async function resolveLatestRelease(options: ResolveFeedOptions = {}): Promise<NormalizedRelease | null> {
         const releases = await resolveReleaseFeed(options);
         return releases[0] || null;
     }
 
-    async function resolveNewerReleases(fromVersion: string, toVersion: string | null = null, options: ResolveFeedOptions = {}): Promise<any[]> {
+    async function resolveNewerReleases(fromVersion: string, toVersion: string | null = null, options: ResolveFeedOptions = {}): Promise<NormalizedRelease[]> {
         const releases = await resolveReleaseFeed(options);
         return releases.filter((release) => {
             if (compareAppReleaseVersions(release.version, fromVersion) <= 0) {
@@ -78,8 +103,8 @@ export function setupFeedResolver({
         });
     }
 
-    async function resolvePackagedFeedOverride({ currentVersion, runtime }: { currentVersion: string; runtime: any }): Promise<any> {
-        const isDarwin = runtime?.channel === 'mac' || runtime?.channel === 'dmg';
+    async function resolvePackagedFeedOverride({ currentVersion, runtime }: { currentVersion: string; runtime: FeedRuntimeInfo }): Promise<PackagedFeedOverride | null> {
+        const isDarwin = runtime?.channel === 'mac';
         const isNsis = runtime?.channel === 'nsis';
         if (!isNsis && !isDarwin) {
             await appendVerboseUpdateLog(`resolvePackagedFeedOverride skip-non-supported current=${currentVersion} runtime=${JSON.stringify(runtime || null)}`);
@@ -99,13 +124,13 @@ export function setupFeedResolver({
         }
 
         const expectedManifest = isDarwin ? 'latest-mac.yml' : 'latest.yml';
-        const hasLatestManifest = targetRelease.assets.some((asset: any) => readAssetName(asset).toLowerCase() === expectedManifest);
+        const hasLatestManifest = targetRelease.assets.some(asset => readAssetName(asset).toLowerCase() === expectedManifest);
         if (!hasLatestManifest) {
             await appendVerboseUpdateLog(`resolvePackagedFeedOverride skip-missing-manifest current=${currentVersion} target=${targetRelease.version} tag=${targetRelease.tagName} manifest=${expectedManifest}`);
             return null;
         }
 
-        const override = {
+        const override: PackagedFeedOverride = {
             channel: isDarwin ? 'prerelease-github-mac' : 'prerelease-github-generic',
             provider: 'generic',
             release: targetRelease,

@@ -1,6 +1,17 @@
+import type { AppUpdateSummary, AppUpdateSummaryInput } from './release-utils';
+import type { AppUpdateCheckResult, AppUpdaterActionResult, AppUpdaterStrategy } from './updater-strategy';
 import { getEffectiveUpdaterStrategy } from './helpers';
 
-export async function startBackgroundDownload(context: any): Promise<any> {
+export interface DownloadInstallContext {
+    app: { getVersion(): string };
+    latestKnownUpdate: AppUpdateCheckResult | null;
+    appendUpdateLog(message: string): Promise<void>;
+    checkForAppUpdate(): Promise<AppUpdateCheckResult>;
+    summarizeAppUpdate(update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary;
+    updaterStrategy?: AppUpdaterStrategy;
+}
+
+export async function startBackgroundDownload(context: DownloadInstallContext): Promise<AppUpdaterActionResult> {
     const update = context.latestKnownUpdate || await context.checkForAppUpdate();
     await context.appendUpdateLog(`startBackgroundDownload update=${JSON.stringify(context.summarizeAppUpdate(update))}`);
     if (!update?.available) {
@@ -45,7 +56,7 @@ export async function startBackgroundDownload(context: any): Promise<any> {
     };
 }
 
-export async function restartAndInstallDownloadedUpdate(context: any): Promise<any> {
+export async function restartAndInstallDownloadedUpdate(context: DownloadInstallContext): Promise<AppUpdaterActionResult> {
     const update = context.latestKnownUpdate || await context.checkForAppUpdate();
     await context.appendUpdateLog(`restartAndInstallDownloadedUpdate update=${JSON.stringify(context.summarizeAppUpdate(update))}`);
     if (!update?.available) {
@@ -65,7 +76,7 @@ export async function restartAndInstallDownloadedUpdate(context: any): Promise<a
     return result;
 }
 
-export async function scheduleInstallOnNextLaunch(context: any): Promise<any> {
+export async function scheduleInstallOnNextLaunch(context: DownloadInstallContext): Promise<AppUpdaterActionResult> {
     const update = context.latestKnownUpdate || await context.checkForAppUpdate();
     await context.appendUpdateLog(`scheduleInstallOnNextLaunch update=${JSON.stringify(context.summarizeAppUpdate(update))}`);
     if (!update?.available) {

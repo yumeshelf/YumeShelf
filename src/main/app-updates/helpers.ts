@@ -1,51 +1,72 @@
 import * as fs from 'node:fs/promises';
 import { ensureDir } from '../core/shared-io';
 import {
+    APP_UPDATE_RELEASE_PAGE_URL,
     formatStackedReleaseNotes,
     getReleaseDisplayName,
     normalizeReleaseNotesForReview,
-    shouldIncludePrereleaseReleases
+    shouldIncludePrereleaseReleases,
+    type AppUpdateSummary,
+    type AppUpdateSummaryInput
 } from './release-utils';
-import { APP_UPDATE_RELEASE_PAGE_URL } from './feed-resolver';
-import { AppUpdaterStrategy, NoopUpdaterStrategy, NsisUpdaterStrategyAdapter } from './updater-strategy';
+import type { FeedResolver } from './feed-resolver';
+import type { RuntimeUpdateStrategy } from './runtime-strategy';
+import type { AppUpdateCheckResult, AppUpdaterStrategy } from './updater-strategy';
+import { NoopUpdaterStrategy, NsisUpdaterStrategyAdapter } from './updater-strategy';
+import type { NsisUpdaterService } from '../nsis-updater';
 
 export const VERBOSE_UPDATE_LOG = process.env.YUMESHELF_UPDATE_DEBUG === '1';
 
-export async function appendUpdateLog(context: any, message: string): Promise<void> {
+export interface AppUpdateLogContext {
+    updateCacheDir: string;
+    updateLogFile: string;
+}
+
+export interface AppUpdateStrategyHolder {
+    updaterStrategy?: AppUpdaterStrategy | null;
+    nsisUpdaterService?: NsisUpdaterService | AppUpdaterStrategy | null;
+}
+
+export interface AppUpdateEnrichContext {
+    app: { getVersion(): string };
+    resolver: Pick<FeedResolver, 'resolveNewerReleases'>;
+    updateCacheDir: string;
+    updateLogFile: string;
+}
+
+export async function appendUpdateLog(context: AppUpdateLogContext, message: string): Promise<void> {
     await ensureDir(context.updateCacheDir);
     const line = `[${new Date().toISOString()}] ${message}\n`;
     await fs.appendFile(context.updateLogFile, line, 'utf8');
 }
 
-export async function appendVerboseUpdateLog(context: any, message: string): Promise<void> {
+export async function appendVerboseUpdateLog(context: AppUpdateLogContext, message: string): Promise<void> {
     if (!VERBOSE_UPDATE_LOG) return;
     await appendUpdateLog(context, message);
 }
 
-export async function logDebug(context: any, message: string): Promise<void> {
+export async function logDebug(context: AppUpdateLogContext, message: string): Promise<void> {
     await appendVerboseUpdateLog(context, `debug ${message}`);
 }
 
-export function getEffectiveUpdaterStrategy(context: any): AppUpdaterStrategy {
+export function getEffectiveUpdaterStrategy(context: AppUpdateStrategyHolder | null | undefined): AppUpdaterStrategy {
     if (!context) return new NoopUpdaterStrategy();
     if (context.updaterStrategy) return context.updaterStrategy;
     if (context.nsisUpdaterService) {
         const strategy = context.nsisUpdaterService instanceof NsisUpdaterStrategyAdapter
             ? context.nsisUpdaterService
-            : new NsisUpdaterStrategyAdapter(context.nsisUpdaterService);
-        if (typeof context === 'object') {
-            context.updaterStrategy = strategy;
-        }
+            : 'checkForUpdates' in context.nsisUpdaterService && 'downloadUpdate' in context.nsisUpdaterService && 'installDownloadedUpdateNow' in context.nsisUpdaterService && 'summarizeUpdateState' in context.nsisUpdaterService
+                ? (context.nsisUpdaterService as AppUpdaterStrategy)
+                : new NsisUpdaterStrategyAdapter(context.nsisUpdaterService as NsisUpdaterService);
+        context.updaterStrategy = strategy;
         return strategy;
     }
     const fallback = new NoopUpdaterStrategy();
-    if (typeof context === 'object') {
-        context.updaterStrategy = fallback;
-    }
+    context.updaterStrategy = fallback;
     return fallback;
 }
 
-export function summarizeAppUpdate(context: any, update: any): any {
+export function summarizeAppUpdate(context: AppUpdateStrategyHolder, update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary {
     const updater = getEffectiveUpdaterStrategy(context);
     return updater.summarizeUpdateState({
         available: !!update?.available,
@@ -61,8 +82,12 @@ export function summarizeAppUpdate(context: any, update: any): any {
     });
 }
 
-export async function enrichUpdateInfo(context: any, update: any, runtimeStrategy: any): Promise<any> {
-    const enriched = {
+export async function enrichUpdateInfo(
+    context: AppUpdateEnrichContext,
+    update: AppUpdateCheckResult,
+    runtimeStrategy: Pick<RuntimeUpdateStrategy, 'channel'>
+): Promise<AppUpdateCheckResult> {
+    const enriched: AppUpdateCheckResult = {
         ...update,
         available: !!update?.available,
         canSelfUpdate: !!update?.canSelfUpdate,
@@ -94,8 +119,9 @@ export async function enrichUpdateInfo(context: any, update: any, runtimeStrateg
                 enriched.releaseNotes = formatStackedReleaseNotes(newerReleases);
                 enriched.releaseUrl = newerReleases[0].htmlUrl || enriched.releaseUrl;
             }
-        } catch (error: any) {
-            await appendUpdateLog(context, `enrichUpdateInfo release-refresh-failed error=${String(error?.stack || error || '')}`);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
+            await appendUpdateLog(context, `enrichUpdateInfo release-refresh-failed error=${String(errObj?.stack || error || '')}`);
         }
     }
 

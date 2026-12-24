@@ -1,23 +1,25 @@
-import { resolveRuntimeUpdateStrategy } from './runtime-strategy';
-import { isFakeVersionRun } from '../nsis-updater';
-import { APP_UPDATE_RELEASE_PAGE_URL } from './feed-resolver';
+import { resolveRuntimeUpdateStrategy, type RuntimeUpdateStrategy } from './runtime-strategy';
+import { isFakeVersionRun, type NsisUpdaterService } from '../nsis-updater';
+import { APP_UPDATE_RELEASE_PAGE_URL, type AppUpdateSummary, type AppUpdateSummaryInput } from './release-utils';
 import { isNetworkLikeError } from '../core/http-download';
-import { AppUpdaterStrategy } from './updater-strategy';
+import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
+import type { AppUpdateCheckResult, AppUpdaterStrategy } from './updater-strategy';
 import { getEffectiveUpdaterStrategy } from './helpers';
 
 export interface AppUpdateCheckContext {
-    app: any;
-    latestKnownUpdate: any;
+    app: { isPackaged: boolean; getVersion(): string };
+    latestKnownUpdate: AppUpdateCheckResult | null;
+    platform?: NodeJS.Platform;
     appendUpdateLog(message: string): Promise<void>;
-    nsisUpdaterService?: any;
+    nsisUpdaterService?: NsisUpdaterService | AppUpdaterStrategy | null;
     updaterStrategy?: AppUpdaterStrategy;
-    enrichUpdateInfo(update: any, runtimeStrategy: any): Promise<any>;
-    summarizeAppUpdate(update: any): any;
-    broadcastStatus?: (payload: any) => void;
+    enrichUpdateInfo(update: AppUpdateCheckResult, runtimeStrategy: RuntimeUpdateStrategy): Promise<AppUpdateCheckResult>;
+    summarizeAppUpdate(update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary;
+    broadcastStatus?: (payload: AppUpdateStatusPayload) => void;
 }
 
-export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise<any> {
-    const initial = {
+export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise<AppUpdateCheckResult> {
+    const initial: AppUpdateCheckResult = {
         attempted: true,
         available: false,
         canSelfUpdate: false,
@@ -87,16 +89,17 @@ export async function checkForAppUpdate(context: AppUpdateCheckContext): Promise
         });
         await context.appendUpdateLog(`checkForAppUpdate available strategy=${JSON.stringify(runtimeStrategy)} result=${JSON.stringify(context.summarizeAppUpdate(context.latestKnownUpdate))}`);
         return context.latestKnownUpdate;
-    } catch (error: any) {
+    } catch (error: unknown) {
         const offline = isNetworkLikeError(error);
+        const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown; stack?: unknown }) : null;
         context.latestKnownUpdate = {
             ...initial,
-            error: String(error?.message || error || ''),
+            error: String(errObj?.message || error || ''),
             fallbackReason: offline ? 'offline' : 'error',
             offline,
             source: offline ? 'offline' : 'error'
         };
-        await context.appendUpdateLog(`checkForAppUpdate error=${String(error?.stack || error || '')}`);
+        await context.appendUpdateLog(`checkForAppUpdate error=${String(errObj?.stack || error || '')}`);
         return context.latestKnownUpdate;
     }
 }

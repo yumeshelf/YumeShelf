@@ -3,15 +3,25 @@ import * as https from 'node:https';
 import * as path from 'node:path';
 import type { downloadFile, DownloadFileFs } from '../core/http-download';
 import type { PlatformInput } from '../../shared/path-subsumption';
+import type { AppUpdateStatusPayload } from '../../shared/types/ipc';
 import { ensureDir } from '../core/shared-io';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
     compareAppReleaseVersions,
     defaultDeferredInstallLifecycle,
     formatDefaultAppUpdateSummary,
-    pickExpectedSha512
+    pickExpectedSha512,
+    type AppUpdateSummary,
+    type AppUpdateSummaryInput,
+    type DeferredInstallPrepareResult,
+    type DeferredInstallRunResult
 } from './release-utils';
-import { createNsisUpdaterService } from '../nsis-updater';
+import {
+    createNsisUpdaterService,
+    type NsisUpdaterAppLike,
+    type NsisUpdaterService
+} from '../nsis-updater';
+import type { FeedRuntimeInfo, PackagedFeedOverride } from './feed-resolver';
 import { MacUpdaterStrategyAdapter } from './mac-strategy';
 
 export {
@@ -24,14 +34,20 @@ export {
 export interface AppUpdateCheckResult {
     attempted: boolean;
     available: boolean;
+    actionState?: 'ready' | 'scheduled' | 'failed' | 'installed';
+    artifactFileName?: string;
+    artifactUrl?: string;
     canSelfUpdate?: boolean;
     checksumSha256?: string | null;
+    checksumSha512?: string | null;
     deferredUntilNextLaunch?: boolean;
     downloadable?: boolean;
     downloadReady?: boolean;
-    error?: any;
+    error?: string | null;
     fallbackReason?: string | null;
+    manifest?: unknown;
     offline?: boolean;
+    provider?: string;
     releaseName?: string;
     releaseNotes?: string;
     releaseUrl?: string;
@@ -39,22 +55,39 @@ export interface AppUpdateCheckResult {
     source?: string;
     timedOut?: boolean;
     version?: string | null;
-    [key: string]: any;
 }
 
 export interface AppUpdaterActionResult {
     ok: boolean;
     reason?: string;
+    error?: string;
+    alreadyReady?: boolean;
+    installerPath?: string;
+    artifactPath?: string;
+    update?: AppUpdateSummary;
     [key: string]: any;
 }
 
+export interface AppUpdaterReleaseMetadata {
+    fromVersion?: string;
+    releaseName?: string;
+    releaseNotes?: string;
+    releaseUrl?: string;
+    version?: string | null;
+}
+
+export interface AppUpdaterStrategyApp extends NsisUpdaterAppLike {
+    getPath(name: 'userData'): string;
+}
+
 export interface AppUpdaterStrategyOptions {
-    app?: any;
-    broadcastStatus?: (status: any) => void;
+    app?: AppUpdaterStrategyApp;
+    broadcastStatus?: (status: AppUpdateStatusPayload) => void;
     updateCacheDir?: string;
-    resolveFeedOverride?: (options?: any) => Promise<any>;
+    feedUrl?: string;
+    resolveFeedOverride?: (options: { currentVersion: string; runtime: FeedRuntimeInfo }) => Promise<PackagedFeedOverride | null>;
     compareVersions?: (a: string, b: string) => number;
-    execCommand?: (command: string, args: string[], options?: any) => Promise<{ stdout: string; stderr: string; exitCode?: number }>;
+    execCommand?: (command: string, args: string[], options?: Record<string, unknown>) => Promise<{ stdout: string; stderr: string; exitCode?: number }>;
     downloadTimeoutMs?: number;
     fetch?: typeof fetch;
     downloadFile?: typeof downloadFile;
@@ -67,18 +100,17 @@ export interface AppUpdaterStrategyOptions {
     ensureDir?: (dirPath: string) => Promise<void>;
     releasePageUrl?: string;
     postUpdateMarkerFile?: string;
-    [key: string]: any;
 }
 
 export interface AppUpdaterStrategy {
     checkForUpdates(): Promise<AppUpdateCheckResult>;
-    downloadUpdate(releaseMetadata?: any): Promise<AppUpdaterActionResult>;
-    installDownloadedUpdateNow(releaseMetadata?: any): Promise<AppUpdaterActionResult>;
-    summarizeUpdateState(update: any): any;
-    scheduleInstallOnNextLaunch?(releaseMetadata?: any): Promise<AppUpdaterActionResult>;
-    beginDeferredInstallOnLaunch?(): Promise<any>;
-    prepareDeferredInstallOnLaunch?(): Promise<any>;
-    runDeferredInstallOnLaunch?(): Promise<any>;
+    downloadUpdate(releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult>;
+    installDownloadedUpdateNow(releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult>;
+    summarizeUpdateState(update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary;
+    scheduleInstallOnNextLaunch?(releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult>;
+    beginDeferredInstallOnLaunch?(): Promise<DeferredInstallRunResult>;
+    prepareDeferredInstallOnLaunch?(): Promise<DeferredInstallPrepareResult>;
+    runDeferredInstallOnLaunch?(): Promise<DeferredInstallRunResult>;
     dispose?(): void;
 }
 
@@ -96,31 +128,31 @@ export class NoopUpdaterStrategy implements AppUpdaterStrategy {
         };
     }
 
-    async downloadUpdate(_releaseMetadata?: any): Promise<AppUpdaterActionResult> {
+    async downloadUpdate(_releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult> {
         return UNSUPPORTED_ACTION_RESULT;
     }
 
-    async installDownloadedUpdateNow(_releaseMetadata?: any): Promise<AppUpdaterActionResult> {
+    async installDownloadedUpdateNow(_releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult> {
         return UNSUPPORTED_ACTION_RESULT;
     }
 
-    async scheduleInstallOnNextLaunch(_releaseMetadata?: any): Promise<AppUpdaterActionResult> {
+    async scheduleInstallOnNextLaunch(_releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult> {
         return UNSUPPORTED_ACTION_RESULT;
     }
 
-    async prepareDeferredInstallOnLaunch(): Promise<any> {
+    async prepareDeferredInstallOnLaunch(): Promise<DeferredInstallPrepareResult> {
         return defaultDeferredInstallLifecycle.prepareDeferredInstallOnLaunch();
     }
 
-    async beginDeferredInstallOnLaunch(): Promise<any> {
+    async beginDeferredInstallOnLaunch(): Promise<DeferredInstallRunResult> {
         return defaultDeferredInstallLifecycle.beginDeferredInstallOnLaunch();
     }
 
-    async runDeferredInstallOnLaunch(): Promise<any> {
+    async runDeferredInstallOnLaunch(): Promise<DeferredInstallRunResult> {
         return defaultDeferredInstallLifecycle.runDeferredInstallOnLaunch();
     }
 
-    summarizeUpdateState(update: any): any {
+    summarizeUpdateState(update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary {
         return formatDefaultAppUpdateSummary(update);
     }
 
@@ -130,12 +162,12 @@ export class NoopUpdaterStrategy implements AppUpdaterStrategy {
 }
 
 export class NsisUpdaterStrategyAdapter implements AppUpdaterStrategy {
-    private readonly service: any;
+    private readonly service: NsisUpdaterService | undefined;
 
-    constructor(serviceOrOptions?: any) {
-        if (serviceOrOptions && typeof serviceOrOptions.checkForUpdates === 'function') {
+    constructor(serviceOrOptions?: NsisUpdaterService | AppUpdaterStrategyOptions) {
+        if (serviceOrOptions && 'checkForUpdates' in serviceOrOptions && typeof serviceOrOptions.checkForUpdates === 'function') {
             this.service = serviceOrOptions;
-        } else if (serviceOrOptions) {
+        } else if (serviceOrOptions && !('checkForUpdates' in serviceOrOptions) && serviceOrOptions.app) {
             this.service = createNsisUpdaterService({
                 app: serviceOrOptions.app,
                 appendUpdateLog: serviceOrOptions.appendUpdateLog || (() => {}),
@@ -144,8 +176,8 @@ export class NsisUpdaterStrategyAdapter implements AppUpdaterStrategy {
                 ensureDir: serviceOrOptions.ensureDir || ensureDir,
                 releasePageUrl: serviceOrOptions.releasePageUrl || APP_UPDATE_RELEASE_PAGE_URL,
                 resolveFeedOverride: serviceOrOptions.resolveFeedOverride,
-                updateCacheDir: serviceOrOptions.updateCacheDir || (serviceOrOptions.app ? path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache') : ''),
-                postUpdateMarkerFile: serviceOrOptions.postUpdateMarkerFile || (serviceOrOptions.app ? path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache', 'post-update.json') : ''),
+                updateCacheDir: serviceOrOptions.updateCacheDir || path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache'),
+                postUpdateMarkerFile: serviceOrOptions.postUpdateMarkerFile || path.join(serviceOrOptions.app.getPath('userData'), 'app-update-cache', 'post-update.json'),
                 downloadTimeoutMs: serviceOrOptions.downloadTimeoutMs,
                 downloadFileImpl: serviceOrOptions.downloadFile,
                 httpClient: serviceOrOptions.httpClient,
@@ -161,59 +193,85 @@ export class NsisUpdaterStrategyAdapter implements AppUpdaterStrategy {
         if (!this.service) {
             return { attempted: true, available: false, fallbackReason: 'unsupported-platform' };
         }
-        return this.service.checkForUpdates();
+        const result = await this.service.checkForUpdates();
+        return {
+            attempted: true,
+            available: result.available,
+            canSelfUpdate: result.canSelfUpdate,
+            deferredUntilNextLaunch: result.deferredUntilNextLaunch,
+            downloadable: result.downloadable,
+            downloadReady: result.downloadReady,
+            provider: result.provider,
+            releaseName: result.releaseName,
+            releaseNotes: result.releaseNotes,
+            releaseUrl: result.releaseUrl,
+            selfApplicable: result.selfApplicable,
+            version: result.version
+        };
     }
 
-    async downloadUpdate(releaseMetadata?: any): Promise<AppUpdaterActionResult> {
+    async downloadUpdate(releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult> {
         if (!this.service) {
             return { ok: false, reason: 'unsupported-platform' };
         }
         return this.service.downloadUpdate(releaseMetadata);
     }
 
-    async installDownloadedUpdateNow(releaseMetadata?: any): Promise<AppUpdaterActionResult> {
+    async installDownloadedUpdateNow(releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult> {
         if (!this.service) {
             return { ok: false, reason: 'unsupported-platform' };
         }
-        return this.service.installDownloadedUpdateNow(releaseMetadata);
+        return this.service.installDownloadedUpdateNow({
+            fromVersion: releaseMetadata?.fromVersion,
+            releaseName: releaseMetadata?.releaseName,
+            releaseNotes: releaseMetadata?.releaseNotes,
+            releaseUrl: releaseMetadata?.releaseUrl,
+            version: releaseMetadata?.version ?? undefined
+        });
     }
 
-    async scheduleInstallOnNextLaunch(releaseMetadata?: any): Promise<AppUpdaterActionResult> {
+    async scheduleInstallOnNextLaunch(releaseMetadata?: AppUpdaterReleaseMetadata): Promise<AppUpdaterActionResult> {
         if (!this.service) {
             return { ok: false, reason: 'unsupported-platform' };
         }
-        return this.service.scheduleInstallOnNextLaunch(releaseMetadata);
+        return this.service.scheduleInstallOnNextLaunch({
+            fromVersion: releaseMetadata?.fromVersion,
+            releaseName: releaseMetadata?.releaseName,
+            releaseNotes: releaseMetadata?.releaseNotes,
+            releaseUrl: releaseMetadata?.releaseUrl,
+            version: releaseMetadata?.version ?? undefined
+        });
     }
 
-    async prepareDeferredInstallOnLaunch(): Promise<any> {
+    async prepareDeferredInstallOnLaunch(): Promise<DeferredInstallPrepareResult> {
         if (!this.service || typeof this.service.prepareDeferredInstallOnLaunch !== 'function') {
             return { pending: false };
         }
         return this.service.prepareDeferredInstallOnLaunch();
     }
 
-    async beginDeferredInstallOnLaunch(): Promise<any> {
+    async beginDeferredInstallOnLaunch(): Promise<DeferredInstallRunResult> {
         if (!this.service || typeof this.service.beginDeferredInstallOnLaunch !== 'function') {
             return { ok: false, reason: 'unsupported' };
         }
         return this.service.beginDeferredInstallOnLaunch();
     }
 
-    async runDeferredInstallOnLaunch(): Promise<any> {
+    async runDeferredInstallOnLaunch(): Promise<DeferredInstallRunResult> {
         if (!this.service || typeof this.service.runDeferredInstallOnLaunch !== 'function') {
             return { ok: false, reason: 'unsupported' };
         }
         return this.service.runDeferredInstallOnLaunch();
     }
 
-    summarizeUpdateState(update: any): any {
+    summarizeUpdateState(update: AppUpdateSummaryInput | null | undefined): AppUpdateSummary {
         if (this.service && typeof this.service.summarizeUpdateState === 'function') {
             return this.service.summarizeUpdateState(update);
         }
         return formatDefaultAppUpdateSummary(update);
     }
 
-    getService(): any {
+    getService(): NsisUpdaterService | undefined {
         return this.service;
     }
 

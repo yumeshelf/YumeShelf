@@ -1,23 +1,38 @@
 import * as fs from 'node:fs/promises';
 import {
+    APP_UPDATE_RELEASE_PAGE_URL,
     shouldIncludePrereleaseReleases,
     getReleaseDisplayName,
     formatStackedReleaseNotes,
     normalizeReleaseNotesForReview
 } from './release-utils';
-import { APP_UPDATE_RELEASE_PAGE_URL } from './feed-resolver';
+import type { FeedResolver } from './feed-resolver';
+
+export interface PostUpdateNotice {
+    actionState: 'installed';
+    available: false;
+    deferredUntilNextLaunch: false;
+    fromVersion: string;
+    installed: true;
+    installedAt: string | null;
+    releaseName: string;
+    releaseNotes: string;
+    releaseUrl: string;
+    selfApplicable: true;
+    version: string;
+}
 
 export interface PostUpdateMarkerOptions {
-    app: any;
+    app: { getVersion(): string };
     postUpdateMarkerFile: string;
     compareVersions: (left: string, right: string) => number;
-    resolver: any;
+    resolver: Pick<FeedResolver, 'resolveNewerReleases' | 'resolveLatestRelease'>;
     appendUpdateLog: (message: string) => Promise<void>;
     appendVerboseUpdateLog: (message: string) => Promise<void>;
 }
 
 export interface PostUpdateMarkerService {
-    consumePostUpdateMarker(): Promise<any>;
+    consumePostUpdateMarker(): Promise<PostUpdateNotice | null>;
 }
 
 export function setupPostUpdateMarker({
@@ -28,29 +43,31 @@ export function setupPostUpdateMarker({
     appendUpdateLog,
     appendVerboseUpdateLog
 }: PostUpdateMarkerOptions): PostUpdateMarkerService {
-    async function consumePostUpdateMarker(): Promise<any> {
+    async function consumePostUpdateMarker(): Promise<PostUpdateNotice | null> {
         const markerExists = await fs.access(postUpdateMarkerFile).then(() => true).catch(() => false);
         await appendVerboseUpdateLog(`consumePostUpdateMarker begin exists=${markerExists}`);
         if (!markerExists) {
             return null;
         }
 
-        let marker: any = null;
+        let marker: unknown = null;
         try {
             const rawText = await fs.readFile(postUpdateMarkerFile, 'utf8');
             const sanitizedText = rawText.replace(/^\uFEFF/, '');
             const hasBom = rawText.codePointAt(0) === 0xFEFF;
             await appendVerboseUpdateLog(`consumePostUpdateMarker raw length=${rawText.length} hasBom=${hasBom}`);
             marker = JSON.parse(sanitizedText);
-        } catch (error: any) {
-            await appendUpdateLog(`consumePostUpdateMarker parse-failed error=${String(error?.stack || error || '')}`);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
+            await appendUpdateLog(`consumePostUpdateMarker parse-failed error=${String(errObj?.stack || error || '')}`);
         }
 
         try {
             await fs.unlink(postUpdateMarkerFile);
             await appendVerboseUpdateLog('consumePostUpdateMarker deleted-marker-file');
-        } catch (error: any) {
-            await appendUpdateLog(`consumePostUpdateMarker delete-failed error=${String(error?.message || error || '')}`);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null ? (error as { message?: unknown }) : null;
+            await appendUpdateLog(`consumePostUpdateMarker delete-failed error=${String(errObj?.message || error || '')}`);
         }
 
         if (!marker || typeof marker !== 'object') {
@@ -58,17 +75,18 @@ export function setupPostUpdateMarker({
             return null;
         }
 
-        const rawVersion = marker.toVersion || marker.version;
-        const notice: any = {
+        const record = marker as Record<string, unknown>;
+        const rawVersion = record.toVersion || record.version;
+        const notice: PostUpdateNotice = {
             actionState: 'installed',
             available: false,
             deferredUntilNextLaunch: false,
-            fromVersion: marker.fromVersion ? String(marker.fromVersion) : '',
+            fromVersion: record.fromVersion ? String(record.fromVersion) : '',
             installed: true,
-            installedAt: marker.installedAt ? String(marker.installedAt) : null,
-            releaseName: marker.releaseName ? String(marker.releaseName) : '',
-            releaseNotes: normalizeReleaseNotesForReview(marker.releaseNotes || ''),
-            releaseUrl: marker.releaseUrl ? String(marker.releaseUrl) : APP_UPDATE_RELEASE_PAGE_URL,
+            installedAt: record.installedAt ? String(record.installedAt) : null,
+            releaseName: record.releaseName ? String(record.releaseName) : '',
+            releaseNotes: normalizeReleaseNotesForReview(String(record.releaseNotes || '')),
+            releaseUrl: record.releaseUrl ? String(record.releaseUrl) : APP_UPDATE_RELEASE_PAGE_URL,
             selfApplicable: true,
             version: rawVersion ? String(rawVersion) : ''
         };
@@ -101,8 +119,9 @@ export function setupPostUpdateMarker({
                     notice.releaseUrl = latestRelease.htmlUrl || notice.releaseUrl;
                 }
             }
-        } catch (error: any) {
-            await appendUpdateLog(`consumePostUpdateMarker refresh-failed error=${String(error?.stack || error || '')}`);
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null ? (error as { stack?: unknown }) : null;
+            await appendUpdateLog(`consumePostUpdateMarker refresh-failed error=${String(errObj?.stack || error || '')}`);
         }
 
         await appendVerboseUpdateLog(`consumePostUpdateMarker notice=${JSON.stringify({
