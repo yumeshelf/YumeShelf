@@ -2,27 +2,43 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readInstallerContract } from './core/installer-contract-io';
+import { appendRotatingLogLine } from './core/shared-io';
+import { sanitizeUserPaths } from '../shared/path-sanitizer';
+import {
+    normalizePathForPlatform,
+    resolvePlatform,
+    type PlatformInput
+} from '../shared/path-subsumption';
 
-function toBoolean(value: any, fallback = false): boolean {
-    const normalized = String(value || '').trim().toLowerCase();
+const INSTALLER_BASENAME_RE = /^(yumeshelf).*\.(exe|dmg|appimage|deb|rpm|zip)$/i;
+const WINDOWS_LOCAL_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+
+function toBoolean(value: unknown, fallback = false): boolean {
+    const normalized = String(value ?? '').trim().toLowerCase();
     if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
     if (normalized === 'false' || normalized === '0' || normalized === 'no') return false;
     return fallback;
 }
 
-function normalizePath(value: any): string {
-    let str = path.normalize(String(value || '').trim());
-    while (str.endsWith('\\') || str.endsWith('/')) {
-        str = str.slice(0, -1);
-    }
-    return str.toLowerCase();
+export interface InstallHandoffFs {
+    mkdir(dirPath: string, options?: { recursive?: boolean }): Promise<string | undefined | void>;
+    appendFile(filePath: string, data: string, encoding: BufferEncoding): Promise<void>;
+    unlink(filePath: string): Promise<void>;
+    readFile(path: string, encoding: BufferEncoding): Promise<string>;
+    lstat(filePath: string): Promise<{ isSymbolicLink(): boolean; isFile(): boolean }>;
+    stat?(filePath: string): Promise<{ isFile(): boolean; size: number }>;
+    rename?(oldPath: string, newPath: string): Promise<void>;
 }
 
 export interface InstallHandoffServiceOptions {
-    app: any;
+    app: Pick<Electron.App, 'getPath'>;
     markerFile: string;
     fallbackMarkerFiles?: string[];
     logFile?: string;
+    maxLogBytes?: number;
+    targetPlatform?: PlatformInput;
+    fs?: InstallHandoffFs;
+    delayFn?: (ms: number) => Promise<void>;
 }
 
 export interface InstallHandoffResult {
@@ -37,36 +53,65 @@ export interface InstallHandoffService {
     consumeManualInstallHandoff(): Promise<InstallHandoffResult | null>;
 }
 
+const defaultFs: InstallHandoffFs = {
+    mkdir: (dirPath, options) => fs.mkdir(dirPath, options),
+    appendFile: (filePath, data, encoding) => fs.appendFile(filePath, data, encoding),
+    unlink: (filePath) => fs.unlink(filePath),
+    readFile: (filePath, encoding) => fs.readFile(filePath, encoding),
+    lstat: (filePath) => fs.lstat(filePath),
+    stat: (filePath) => fs.stat(filePath),
+    rename: (oldPath, newPath) => fs.rename(oldPath, newPath)
+};
+
 export function createInstallHandoffService({
     app,
     markerFile,
     fallbackMarkerFiles = [],
-    logFile = ''
+    logFile = '',
+    maxLogBytes,
+    targetPlatform,
+    fs: fsOverride,
+    delayFn = (ms: number) => delay(ms)
 }: InstallHandoffServiceOptions): InstallHandoffService {
-    const markerCandidates = Array.from(new Set(
-        [markerFile, ...fallbackMarkerFiles]
-            .map((value) => String(value || '').trim())
-            .filter(Boolean)
-            .map((value) => normalizePath(value))
-    ));
+    const fsImpl = fsOverride ?? defaultFs;
+    const resolvedPlatform = resolvePlatform(targetPlatform);
+
+    const seenMarkerKeys = new Set<string>();
+    const markerCandidates: string[] = [];
+    for (const value of [markerFile, ...fallbackMarkerFiles]) {
+        const trimmed = String(value ?? '').trim();
+        if (!trimmed) continue;
+        const dedupeKey = normalizePathForPlatform(trimmed, resolvedPlatform);
+        if (!dedupeKey || seenMarkerKeys.has(dedupeKey)) continue;
+        seenMarkerKeys.add(dedupeKey);
+        markerCandidates.push(trimmed);
+    }
 
     async function writeLog(message: string): Promise<void> {
         if (!logFile) return;
         try {
-            await fs.mkdir(path.dirname(logFile), { recursive: true });
-            await fs.appendFile(logFile, `[${new Date().toISOString()}] ${message}\n`, 'utf8');
+            const line = `[${new Date().toISOString()}] ${sanitizeUserPaths(message)}\n`;
+            await appendRotatingLogLine(logFile, line, {
+                dirPath: path.dirname(logFile),
+                maxBytes: maxLogBytes,
+                fs: fsImpl
+            });
         } catch {}
     }
 
-    async function readAvailableContract(): Promise<{ contract: any; markerPath: string } | null> {
+    async function readAvailableContract(): Promise<{ contract: Record<string, Record<string, string>>; markerPath: string } | null> {
         for (const candidate of markerCandidates) {
             try {
-                const contract = await readInstallerContract(candidate);
+                const contract = await readInstallerContract(candidate, { fs: fsImpl });
                 await writeLog(`marker_read_success path=${candidate}`);
                 return { contract, markerPath: candidate };
-            } catch (error: any) {
-                const errorMessage = String(error?.code || error?.message || error || '');
-                await writeLog(`marker_read_miss path=${candidate} error=${errorMessage}`);
+            } catch (error: unknown) {
+                const errObj = typeof error === 'object' && error !== null
+                    ? (error as { code?: unknown; message?: unknown })
+                    : null;
+                const code = String(errObj?.code ?? '');
+                const errorMessage = sanitizeUserPaths(String(errObj?.message ?? error ?? ''));
+                await writeLog(`marker_read_miss path=${candidate} code=${code || 'unknown'} error=${errorMessage}`);
             }
         }
         return null;
@@ -75,12 +120,16 @@ export function createInstallHandoffService({
     async function deleteMarkerFiles(): Promise<void> {
         for (const candidate of markerCandidates) {
             try {
-                await fs.unlink(candidate);
+                await fsImpl.unlink(candidate);
                 await writeLog(`marker_deleted path=${candidate}`);
-            } catch (error: any) {
-                const code = String(error?.code || '');
-                if (code && code !== 'ENOENT') {
-                    await writeLog(`marker_delete_failed path=${candidate} error=${String(error?.message || error || '')}`);
+            } catch (error: unknown) {
+                const errObj = typeof error === 'object' && error !== null
+                    ? (error as { code?: unknown; message?: unknown })
+                    : null;
+                const code = String(errObj?.code ?? '');
+                if (code !== 'ENOENT') {
+                    const errorMessage = sanitizeUserPaths(String(errObj?.message ?? error ?? ''));
+                    await writeLog(`marker_delete_failed path=${candidate} code=${code || 'unknown'} error=${errorMessage}`);
                 }
             }
         }
@@ -111,7 +160,7 @@ export function createInstallHandoffService({
         }
 
         const currentExePath = app.getPath('exe');
-        if (normalizePath(installerPath) === normalizePath(currentExePath)) {
+        if (normalizePathForPlatform(installerPath, resolvedPlatform) === normalizePathForPlatform(currentExePath, resolvedPlatform)) {
             await writeLog(`cleanup_skipped_same_exe installerPath=${installerPath}`);
             return {
                 cleaned: false,
@@ -121,25 +170,68 @@ export function createInstallHandoffService({
             };
         }
 
+        const p = resolvedPlatform === 'win32' ? path.win32 : path.posix;
+        const normalized = p.normalize(installerPath);
+        const hasControlChars = /[\0\r\n]/.test(installerPath);
+        const hasTrailingSeparator = /[\\/]$/.test(installerPath);
+        const isAbsolute = resolvedPlatform === 'win32'
+            ? WINDOWS_LOCAL_DRIVE_RE.test(installerPath) && p.isAbsolute(installerPath)
+            : p.isAbsolute(installerPath);
+        const isRoot = p.parse(normalized).root === normalized;
+        const isAllowedInstallerName = INSTALLER_BASENAME_RE.test(p.basename(installerPath));
+
+        if (hasControlChars || hasTrailingSeparator || !isAbsolute || isRoot || !isAllowedInstallerName) {
+            await writeLog(`cleanup_skipped_invalid_path installerPath=${installerPath}`);
+            return {
+                cleaned: false,
+                markerPath,
+                installerPath,
+                shouldDeleteSetupFile
+            };
+        }
+
+        try {
+            const stat = await fsImpl.lstat(installerPath);
+            if (stat.isSymbolicLink() || !stat.isFile()) {
+                await writeLog(`cleanup_skipped_non_regular_file installerPath=${installerPath}`);
+                return { cleaned: false, markerPath, installerPath, shouldDeleteSetupFile };
+            }
+        } catch (error: unknown) {
+            const errObj = typeof error === 'object' && error !== null
+                ? (error as { code?: unknown; message?: unknown })
+                : null;
+            const code = String(errObj?.code ?? '');
+            if (code === 'ENOENT') {
+                await writeLog(`cleanup_already_missing installerPath=${installerPath}`);
+                return { cleaned: true, markerPath, installerPath, shouldDeleteSetupFile };
+            }
+            const errorMessage = sanitizeUserPaths(String(errObj?.message ?? error ?? ''));
+            await writeLog(`cleanup_lstat_failed installerPath=${installerPath} code=${code || 'unknown'} error=${errorMessage}`);
+            return { cleaned: false, error: errorMessage, markerPath, installerPath, shouldDeleteSetupFile };
+        }
+
         const retryDelaysMs = [0, 400, 1200, 3000, 7000];
         for (let index = 0; index < retryDelaysMs.length; index += 1) {
             const waitMs = retryDelaysMs[index];
             if (waitMs > 0) {
-                await delay(waitMs);
+                await delayFn(waitMs);
             }
             try {
-                await fs.unlink(installerPath);
+                await fsImpl.unlink(installerPath);
                 await writeLog(`cleanup_success installerPath=${installerPath} attempt=${index + 1}`);
-                console.log(`[INSTALL-HANDOFF] removed installer source ${installerPath}`);
+                console.log(sanitizeUserPaths(`[INSTALL-HANDOFF] removed installer source ${installerPath}`));
                 return {
                     cleaned: true,
                     markerPath,
                     installerPath,
                     shouldDeleteSetupFile
                 };
-            } catch (error: any) {
-                const errorCode = String(error?.code || '');
-                const errorMessage = String(error?.message || error || '');
+            } catch (error: unknown) {
+                const errObj = typeof error === 'object' && error !== null
+                    ? (error as { code?: unknown; message?: unknown })
+                    : null;
+                const errorCode = String(errObj?.code ?? '');
+                const errorMessage = sanitizeUserPaths(String(errObj?.message ?? error ?? ''));
                 if (errorCode === 'ENOENT') {
                     await writeLog(`cleanup_already_missing installerPath=${installerPath} attempt=${index + 1}`);
                     return {
@@ -149,9 +241,9 @@ export function createInstallHandoffService({
                         shouldDeleteSetupFile
                     };
                 }
-                await writeLog(`cleanup_retry installerPath=${installerPath} attempt=${index + 1} waitMs=${waitMs} error=${errorCode || errorMessage}`);
+                await writeLog(`cleanup_retry installerPath=${installerPath} attempt=${index + 1} waitMs=${waitMs} code=${errorCode || 'unknown'} error=${errorMessage}`);
                 if (index === retryDelaysMs.length - 1) {
-                    console.warn(`[INSTALL-HANDOFF] failed to remove installer source ${installerPath}: ${errorMessage}`);
+                    console.warn(sanitizeUserPaths(`[INSTALL-HANDOFF] failed to remove installer source ${installerPath}: ${errorMessage}`));
                     return {
                         cleaned: false,
                         error: errorMessage,
