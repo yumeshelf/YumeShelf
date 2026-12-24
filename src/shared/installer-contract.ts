@@ -1,5 +1,6 @@
-import * as fs from 'node:fs/promises';
 import { isPlainObject, isSafeRecordKey } from './object-guards';
+
+export type InstallerContractPayload = Record<string, Record<string, unknown>>;
 
 export function escapeIniValue(value: unknown): string {
     return String(value ?? '')
@@ -47,7 +48,7 @@ export function parseInstallerContract(
 }
 
 export function serializeInstallerContract(
-    sections: Record<string, Record<string, unknown>>
+    sections: InstallerContractPayload
 ): string {
     const chunks: string[] = [];
     for (const [sectionName, sectionValues] of Object.entries(sections || {})) {
@@ -65,19 +66,4 @@ export function serializeInstallerContract(
         chunks.push('');
     }
     return `${chunks.join('\n').trim()}\n`;
-}
-
-export async function readInstallerContract(
-    filePath: string
-): Promise<Record<string, Record<string, string>>> {
-    const rawText = await fs.readFile(filePath, 'utf8');
-    return parseInstallerContract(rawText);
-}
-
-export async function writeInstallerContract(
-    filePath: string,
-    sections: Record<string, Record<string, unknown>>
-): Promise<void> {
-    const output = serializeInstallerContract(sections);
-    await fs.writeFile(filePath, output, 'utf8');
 }

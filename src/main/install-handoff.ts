@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readInstallerContract } from '../shared/installer-contract';
+import { readInstallerContract } from './core/installer-contract-io';
 
 function toBoolean(value: any, fallback = false): boolean {
     const normalized = String(value || '').trim().toLowerCase();

@@ -79,9 +79,9 @@ function buildResilientRenameFs(adapter?: AtomicFsAdapter): ResilientRenameFs | 
     return { promises: promisesAdapter };
 }
 
-async function writeAtomicString(
+export async function writeAtomicString(
     filePath: string,
-    json: string,
+    content: string,
     options?: AtomicWriteOptions
 ): Promise<void> {
     const parentDir = path.dirname(filePath);
@@ -93,7 +93,7 @@ async function writeAtomicString(
     }
 
     if (options?.fs && typeof options.fs.rename !== 'function') {
-        await options.fs.writeFile(filePath, json);
+        await options.fs.writeFile(filePath, content);
         return;
     }
 
@@ -117,13 +117,13 @@ async function writeAtomicString(
     try {
         if (openFn) {
             handle = await openFn(tmpPath, 'w');
-            await handle.writeFile(json, 'utf8');
+            await handle.writeFile(content, 'utf8');
             await handle.sync();
             const openHandle = handle;
             handle = undefined;
             await openHandle.close();
         } else {
-            await options!.fs!.writeFile(tmpPath, json);
+            await options!.fs!.writeFile(tmpPath, content);
         }
 
         await resilientRename(tmpPath, filePath, maxAttempts, initialBackoffMs, renameFs);
