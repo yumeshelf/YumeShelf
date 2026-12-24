@@ -17,12 +17,12 @@ import { FileTranslationCache } from './translation-cache';
 import {
   SaveDataEngine,
   type LoadSaveOptions,
-  type SaveFormatStrategy,
+  type SaveFormatOverride,
   type WriteSaveOptions,
 } from './engine';
 
-export type SaveFormat = SaveFormatStrategy;
-export type { LoadSaveOptions, SaveFormatStrategy, WriteSaveOptions };
+export type SaveFormat = SaveFormatOverride;
+export type { LoadSaveOptions, SaveFormatOverride, WriteSaveOptions };
 
 export interface WriteSaveDataPayload {
   gameKey: string;
@@ -132,63 +132,6 @@ async function exists(p: string, fsImpl: typeof fs.promises): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-async function loadMetadata(
-  dataDir: string,
-  langDataDir: string | null,
-  fsImpl: typeof fs.promises = fs.promises
-) {
-  const metadata: any = {
-    variables: [],
-    switches: [],
-    items: {},
-    weapons: {},
-    armors: {},
-    gameTitle: '',
-  };
-
-  try {
-    async function getFilePath(fileName: string) {
-      if (langDataDir) {
-        const lp = path.join(langDataDir, fileName);
-        if (await exists(lp, fsImpl)) return lp;
-      }
-      return path.join(dataDir, fileName);
-    }
-
-    const systemPath = await getFilePath('System.json');
-    if (await exists(systemPath, fsImpl)) {
-      const system = JSON.parse(await fsImpl.readFile(systemPath, 'utf8'));
-      metadata.variables = system.variables || [];
-      metadata.switches = system.switches || [];
-      metadata.gameTitle = system.gameTitle || '';
-    }
-
-    async function loadItemType(fileName: string, target: Record<string, any>) {
-      const p = await getFilePath(fileName);
-      if (await exists(p, fsImpl)) {
-        const list = JSON.parse(await fsImpl.readFile(p, 'utf8'));
-        list.forEach((item: any) => {
-          if (item?.id) {
-            target[item.id] = {
-              name: item.name,
-              description: item.description,
-              iconIndex: item.iconIndex,
-            };
-          }
-        });
-      }
-    }
-
-    await loadItemType('Items.json', metadata.items);
-    await loadItemType('Weapons.json', metadata.weapons);
-    await loadItemType('Armors.json', metadata.armors);
-  } catch (err: any) {
-    console.warn('[SAVE-EDITOR] Failed to load metadata:', sanitizeUserPaths(err?.message || String(err)));
-  }
-
-  return metadata;
 }
 
 export function resolveEffectiveSaveEngine(
@@ -334,7 +277,6 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
 
   const engine = new SaveDataEngine({
     getGamePaths,
-    loadMetadata: (dataDir, langDataDir) => loadMetadata(dataDir, langDataDir, fsImpl),
     platform: config.platform,
     nowProvider: config.nowProvider,
     fs: config.fs,

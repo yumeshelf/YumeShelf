@@ -10,61 +10,38 @@ import {
   type CanonicalSaveStrategy,
   type JsonSchemaDialect,
   type SaveCodecOptions,
+  type SaveFormatOverride,
+  type SaveMetadataDto,
   type SaveSchemaOptions,
+  type SaveWorkspaceGamePaths,
+  type SaveWorkspaceLoadOptions,
 } from '@yumeshelf/engine';
+import { adaptFileSystem } from '../library-state/scanner';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { formatSaveTooLargeError } from '../../shared/save-size-limit';
 import SaveMappingManager from './mapping-manager';
 import { resilientRename, sweepOrphanedSaveTmpFiles } from './fs-utils';
 import { recoverFromEs3KeyFailure } from './es3-recovery';
-
-// Import all format strategies
-import rpgMakerMz from './formats/rpg-maker-mz';
-import rpgMakerMv from './formats/rpg-maker-mv';
-import rpgMakerRgss from './formats/rpg-maker-rgss';
-import unrealGvas from './formats/unreal-gvas';
-import rpgWolfSav from './formats/rpg-wolf-sav';
 import unityMonoBin from './formats/unity-mono-bin';
-import unityUtage from './formats/unity-utage';
-import unityEs3 from './formats/unity-es3';
-import unityAesJson from './formats/unity-aes-json';
-import renpy from './formats/renpy';
-import tincDoubleAesJson from './formats/tinc-double-aes-json';
-import simpleKeyedJson from './formats/simple-keyed-json';
-import pureJson from './formats/pure-json';
-import bakinSgs from './formats/bakin-sgs';
-import flashSol from './formats/flash-sol';
 
-const DEFAULT_FORMATS_BY_STRATEGY = {
-  'rpg-maker-mz': rpgMakerMz,
-  'rpg-maker-mv': rpgMakerMv,
-  'rpg-maker-rgss': rpgMakerRgss,
-  'unreal-gvas': unrealGvas,
-  'wolf-sav': rpgWolfSav,
+const MAX_METADATA_CACHE_ENTRIES = 16;
+
+interface MetadataCacheEntry {
+  readonly metadata: SaveMetadataDto;
+  readonly sourcePath: string;
+  readonly mtimeMs: number;
+}
+
+const DEFAULT_STRATEGY_OVERRIDES: Readonly<Partial<Record<CanonicalSaveStrategy, SaveFormatOverride>>> = {
   'unity-binary-formatter': unityMonoBin,
-  'unity-utage': unityUtage,
-  'unity-es3': unityEs3,
-  'unity-aes-json': unityAesJson,
-  'renpy-pickle': renpy,
-  'tinc-double-aes-json': tincDoubleAesJson,
-  'keyed-json': simpleKeyedJson,
-  'pure-json': pureJson,
-  'bakin-sgs': bakinSgs,
-  'flash-sol': flashSol,
-} satisfies Record<CanonicalSaveStrategy, SaveFormatStrategy>;
+};
 
-const DEFAULT_FORMAT_BY_STRATEGY: ReadonlyMap<CanonicalSaveStrategy, SaveFormatStrategy> = new Map(
-  Object.entries(DEFAULT_FORMATS_BY_STRATEGY) as Array<[CanonicalSaveStrategy, SaveFormatStrategy]>
-);
+export type { SaveFormatOverride, SaveWorkspaceGamePaths, SaveWorkspaceLoadOptions };
 
-export type LoadSaveOptions = SaveCodecOptions & {
+export type LoadSaveOptions = SaveWorkspaceLoadOptions & {
   fsPromises?: typeof fs | typeof fs.promises;
   fs?: typeof fs;
-  maxDecompressedBytes?: number;
-  resolveEs3Candidates?: (signal?: AbortSignal) => Promise<string[]>;
-  onEs3CandidateMatched?: (password: string) => void;
   signal?: AbortSignal;
-  shouldCancel?: () => boolean;
 };
 
 export type WriteSaveOptions = SaveCodecOptions & {
@@ -80,25 +57,12 @@ export type WriteSaveOptions = SaveCodecOptions & {
   shouldCancel?: () => boolean;
 };
 
-export interface SaveFormatStrategy {
-  strategy?: string;
-  match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean;
-  decode(rawData: Buffer, paths?: any, fileName?: string): Promise<any>;
-  encode(jsonData: any, paths?: any, fileName?: string): Promise<Buffer>;
-  metadata?(jsonData: any, paths?: any, fileName?: string, options?: LoadSaveOptions): Promise<any>;
-}
-
-export interface GamePaths {
-  exeDir: string;
-  saveDir: string;
-  dataDir: string;
-  langDataDir: string | null;
-  engine?: string;
-}
+export type GamePaths = SaveWorkspaceGamePaths;
 
 export interface SaveDataEngineConfig {
   getGamePaths(gameKey: string): Promise<GamePaths | null>;
-  loadMetadata(dataDir: string, langDataDir: string | null): Promise<any>;
+  loadMetadata?(dataDir: string, langDataDir: string | null): Promise<SaveMetadataDto>;
+  strategyOverrides?: Readonly<Partial<Record<CanonicalSaveStrategy, SaveFormatOverride>>>;
   platform?: NodeJS.Platform;
   nowProvider?: () => number;
   fs?: typeof fs;
@@ -156,33 +120,21 @@ function snapshotDialectArray(
 }
 
 export class SaveDataEngine {
-  private readonly formats: SaveFormatStrategy[];
-  private readonly defaultFormatByStrategy: ReadonlyMap<CanonicalSaveStrategy, SaveFormatStrategy> | null;
+  private readonly strategyOverrides: Readonly<Partial<Record<CanonicalSaveStrategy, SaveFormatOverride>>>;
+  private readonly customFormats: SaveFormatOverride[] | null;
   private readonly config: SaveDataEngineConfig;
+  private readonly metadataCache = new Map<string, MetadataCacheEntry>();
   public lastSweepPromise: Promise<void> | null = null;
   private readonly writeQueues = new Map<string, Promise<unknown>>();
   private tempCounter = 0;
 
-  constructor(config: SaveDataEngineConfig, customFormats?: SaveFormatStrategy[]) {
+  constructor(config: SaveDataEngineConfig, customFormats?: SaveFormatOverride[]) {
     this.config = config;
-    this.defaultFormatByStrategy = customFormats ? null : DEFAULT_FORMAT_BY_STRATEGY;
-    this.formats = customFormats || [
-      rpgMakerMz,
-      rpgMakerMv,
-      rpgMakerRgss,
-      unrealGvas,
-      rpgWolfSav,
-      unityMonoBin,
-      unityUtage,
-      unityEs3,
-      unityAesJson,
-      renpy,
-      tincDoubleAesJson,
-      simpleKeyedJson,
-      pureJson,
-      bakinSgs,
-      flashSol,
-    ];
+    this.strategyOverrides = {
+      ...DEFAULT_STRATEGY_OVERRIDES,
+      ...(config.strategyOverrides ?? {}),
+    };
+    this.customFormats = customFormats ?? null;
   }
 
   private resolveFsPromises(overrideFs?: typeof fs | typeof fs.promises): typeof fs.promises {
@@ -230,26 +182,178 @@ export class SaveDataEngine {
   private findFormatWithStrategy(
     fileName: string,
     rawData?: Buffer,
-    jsonData?: any,
-    options?: any
-  ): { format: SaveFormatStrategy; strategy?: string } {
-    if (this.defaultFormatByStrategy) {
-      const strategy = YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options);
-      const matched = strategy ? this.defaultFormatByStrategy.get(strategy) : undefined;
+    jsonData?: unknown,
+    options?: SaveCodecOptions
+  ): { override?: SaveFormatOverride; strategy: CanonicalSaveStrategy | null } {
+    if (this.customFormats) {
+      const matched = this.customFormats.find((f) => f.match?.(fileName, rawData, jsonData, options));
       if (!matched) {
         throw new Error(`Unsupported save file format for file: ${fileName}`);
       }
-      return { format: matched, strategy: strategy ?? undefined };
+      const strategy = YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options);
+      return { override: matched, strategy };
     }
-    const matched = this.formats.find((f) => f.match(fileName, rawData, jsonData, options));
-    if (!matched) {
+    const strategy = YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options);
+    if (!strategy) {
       throw new Error(`Unsupported save file format for file: ${fileName}`);
     }
-    return { format: matched, strategy: matched.strategy };
+    return { override: this.strategyOverrides[strategy], strategy };
   }
 
-  findFormat(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): SaveFormatStrategy {
-    return this.findFormatWithStrategy(fileName, rawData, jsonData, options).format;
+  private buildMetadataCacheKey(
+    strategy: CanonicalSaveStrategy,
+    paths: GamePaths,
+    fileName: string
+  ): string {
+    const ext = path.extname(fileName ?? '').toLowerCase();
+    return `${strategy}::${paths.exeDir ?? ''}::${paths.dataDir ?? ''}::${paths.saveDir ?? ''}::${ext}`;
+  }
+
+  private async loadStrategyMetadata(
+    strategy: CanonicalSaveStrategy | null,
+    override: SaveFormatOverride | undefined,
+    decodedData: unknown,
+    paths: GamePaths,
+    fileName: string,
+    options: LoadSaveOptions,
+    fsImpl: typeof fs.promises
+  ): Promise<SaveMetadataDto> {
+    if (typeof override?.metadata === 'function') {
+      return override.metadata(decodedData, paths, fileName, options);
+    }
+
+    const fsProvider = adaptFileSystem(fsImpl);
+
+    if (strategy === 'rpg-maker-mv' || strategy === 'rpg-maker-mz') {
+      if (typeof this.config.loadMetadata === 'function') {
+        return this.config.loadMetadata(paths.dataDir, paths.langDataDir);
+      }
+      return YumeEngine.loadRpgMakerMvMzMetadata(
+        { dataDir: paths.dataDir, langDataDir: paths.langDataDir },
+        fsProvider,
+        { logger: options?.logger }
+      );
+    }
+
+    if (strategy === 'rpg-maker-rgss' || strategy === 'wolf-sav') {
+      const cacheKey = this.buildMetadataCacheKey(strategy, paths, fileName);
+      const cached = this.metadataCache.get(cacheKey);
+      if (cached) {
+        try {
+          const stat = await fsImpl.stat(cached.sourcePath);
+          if (stat.mtimeMs === cached.mtimeMs) {
+            this.metadataCache.delete(cacheKey);
+            this.metadataCache.set(cacheKey, cached);
+            return cached.metadata;
+          }
+        } catch {
+          // Stale or inaccessible sourcePath; evict and reload below
+        }
+        this.metadataCache.delete(cacheKey);
+      }
+
+      const result =
+        strategy === 'rpg-maker-rgss'
+          ? await YumeEngine.loadRpgMakerRgssMetadataWithSource(
+              {
+                exeDir: paths.exeDir,
+                dataDir: paths.dataDir,
+                saveDir: paths.saveDir,
+                saveFileName: fileName,
+              },
+              fsProvider,
+              { logger: options?.logger }
+            )
+          : await YumeEngine.loadWolfRpgMetadataWithSource(
+              {
+                exeDir: paths.exeDir,
+                gameTitle:
+                  decodedData && typeof decodedData === 'object' && 'gameTitle' in decodedData
+                    ? String((decodedData as Record<string, unknown>).gameTitle ?? '')
+                    : undefined,
+              },
+              fsProvider,
+              { logger: options?.logger }
+            );
+
+      if (
+        typeof result.sourcePath === 'string' &&
+        result.sourcePath.length > 0 &&
+        typeof result.mtimeMs === 'number'
+      ) {
+        if (this.metadataCache.has(cacheKey)) {
+          this.metadataCache.delete(cacheKey);
+        } else if (this.metadataCache.size >= MAX_METADATA_CACHE_ENTRIES) {
+          const oldestKey = this.metadataCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.metadataCache.delete(oldestKey);
+          }
+        }
+        this.metadataCache.set(cacheKey, {
+          metadata: result.metadata,
+          sourcePath: result.sourcePath,
+          mtimeMs: result.mtimeMs,
+        });
+      }
+
+      return result.metadata;
+    }
+
+    return {};
+  }
+
+  private async decodeWithStrategy(
+    strategy: CanonicalSaveStrategy | null,
+    override: SaveFormatOverride | undefined,
+    rawData: Buffer,
+    paths: SaveWorkspaceGamePaths,
+    decodeContext: SaveCodecOptions,
+    fileName: string
+  ): Promise<unknown> {
+    if (override) {
+      const overridePaths: SaveWorkspaceGamePaths = {
+        ...decodeContext,
+        ...paths,
+        ...(decodeContext.engine !== undefined ? { engine: decodeContext.engine } : {}),
+      } as SaveWorkspaceGamePaths;
+      return override.decode(rawData, overridePaths, fileName);
+    }
+    if (!strategy) {
+      throw new Error(`Unsupported save file format for file: ${fileName}`);
+    }
+    const decoded = await YumeEngine.decodeSaveFile(strategy, rawData, {
+      fileName,
+      options: decodeContext,
+    });
+    if (strategy === 'wolf-sav' && decoded && typeof decoded === 'object') {
+      (decoded as Record<string, unknown>).fileName = fileName;
+    }
+    return decoded;
+  }
+
+  private async encodeWithStrategy(
+    strategy: CanonicalSaveStrategy | null,
+    override: SaveFormatOverride | undefined,
+    cleanData: unknown,
+    paths: SaveWorkspaceGamePaths,
+    encodeContext: SaveCodecOptions,
+    fileName: string
+  ): Promise<Buffer> {
+    if (override) {
+      const overridePaths: SaveWorkspaceGamePaths = {
+        ...encodeContext,
+        ...paths,
+        ...(encodeContext.engine !== undefined ? { engine: encodeContext.engine } : {}),
+      } as SaveWorkspaceGamePaths;
+      return override.encode(cleanData, overridePaths, fileName);
+    }
+    if (!strategy) {
+      throw new Error(`Unsupported save file format for file: ${fileName}`);
+    }
+    return YumeEngine.encodeSaveFile(strategy, cleanData, {
+      fileName,
+      options: encodeContext,
+    });
   }
 
   async listSaveFiles(gameKey: string): Promise<string[]> {
@@ -283,9 +387,9 @@ export class SaveDataEngine {
       }
 
       if (
-        this.defaultFormatByStrategy
-          ? YumeEngine.isSupportedSaveFile(name)
-          : this.formats.some((fmt) => fmt.match(name))
+        this.customFormats
+          ? this.customFormats.some((fmt) => fmt.match?.(name))
+          : YumeEngine.isSupportedSaveFile(name)
       ) {
         files.push(name);
         continue;
@@ -387,8 +491,12 @@ export class SaveDataEngine {
       }
 
       const { safePaths } = normalizeGamePathsForContext(paths);
-      const decodeContext = { ...codecOptions, ...safePaths };
-      let { format: activeFormat, strategy: activeStrategy } = this.findFormatWithStrategy(
+      const decodeContext = {
+        ...codecOptions,
+        ...safePaths,
+        langDataDir: safePaths.langDataDir ?? undefined,
+      };
+      let { override: activeOverride, strategy: activeStrategy } = this.findFormatWithStrategy(
         fileName,
         rawData,
         undefined,
@@ -397,14 +505,21 @@ export class SaveDataEngine {
 
       let decodedData: any;
       try {
-        decodedData = await activeFormat.decode(rawData, decodeContext, fileName);
+        decodedData = await this.decodeWithStrategy(
+          activeStrategy,
+          activeOverride,
+          rawData,
+          paths,
+          decodeContext,
+          fileName
+        );
       } catch (initialErr: unknown) {
         const recovered = await recoverFromEs3KeyFailure({
           operation: 'loadSave',
           gameKey,
           fileName,
           rawBuffer: rawData,
-          activeStrategy: activeFormat.strategy || activeStrategy,
+          activeStrategy: activeStrategy ?? undefined,
           initialErr,
           resolveEs3Candidates,
           onEs3CandidateMatched,
@@ -417,14 +532,21 @@ export class SaveDataEngine {
             engine: 'unity',
           },
           retryEs3WithPassword: (candidate) =>
-            activeFormat.decode(rawData, { ...decodeContext, password: candidate }, fileName),
+            this.decodeWithStrategy(
+              activeStrategy,
+              activeOverride,
+              rawData,
+              paths,
+              { ...decodeContext, password: candidate },
+              fileName
+            ),
           tryUnityAesFallback: (aesOpts) =>
             YumeEngine.decodeSaveFile('unity-aes-json', rawData, { fileName, options: aesOpts }),
         });
         decodedData = recovered.value;
         if (recovered.recoveredAs === 'unity-aes-json') {
-          activeFormat = unityAesJson;
           activeStrategy = 'unity-aes-json';
+          activeOverride = this.strategyOverrides['unity-aes-json'];
         }
       }
 
@@ -447,17 +569,21 @@ export class SaveDataEngine {
         }
       }
 
-      const metadata =
-        typeof activeFormat.metadata === 'function'
-          ? await activeFormat.metadata(decodedData, paths, fileName, {
-              ...decodeContext,
-              langDataDir: decodeContext.langDataDir ?? undefined,
-              fsPromises: fsImpl,
-            })
-          : await this.config.loadMetadata(paths.dataDir, paths.langDataDir);
+      const metadata = await this.loadStrategyMetadata(
+        activeStrategy,
+        activeOverride,
+        decodedData,
+        paths,
+        fileName,
+        {
+          ...decodeContext,
+          langDataDir: decodeContext.langDataDir ?? undefined,
+          fsPromises: fsImpl,
+        },
+        fsImpl
+      );
 
       const detected =
-        activeFormat.strategy ||
         activeStrategy ||
         YumeEngine.detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
       const resolvedStrategy = normalizeSaveStrategy(detected || fileName);
@@ -579,15 +705,18 @@ export class SaveDataEngine {
         if (rawBuffer.length === 0) {
           throw new Error(`Target save file on disk is empty (0 bytes): ${fileName}`);
         }
-        const encodeContext = { ...codecInputOptions, ...safePaths };
-        const { format: activeFormat, strategy: activeStrategy } = this.findFormatWithStrategy(
+        const encodeContext = {
+          ...codecInputOptions,
+          ...safePaths,
+          langDataDir: safePaths.langDataDir ?? undefined,
+        };
+        const { strategy: activeStrategy } = this.findFormatWithStrategy(
           fileName,
           rawBuffer,
           undefined,
           encodeContext
         );
         const detectedStrategy =
-          activeFormat.strategy ||
           activeStrategy ||
           YumeEngine.detectSaveStrategy(fileName, rawBuffer, undefined, encodeContext) ||
           fileName;
@@ -616,7 +745,7 @@ export class SaveDataEngine {
             gameKey,
             fileName,
             rawBuffer,
-            activeStrategy: activeFormat.strategy || activeStrategy,
+            activeStrategy: activeStrategy ?? undefined,
             initialErr,
             resolveEs3Candidates,
             onEs3CandidateMatched,
@@ -645,10 +774,26 @@ export class SaveDataEngine {
           outputBuffer = recovered.value;
         }
       } else {
-        const encodeContext = { ...codecInputOptions, ...safePaths };
-        const format = this.findFormat(fileName, undefined, updatesOrData, encodeContext);
+        const encodeContext = {
+          ...codecInputOptions,
+          ...safePaths,
+          langDataDir: safePaths.langDataDir ?? undefined,
+        };
+        const { override, strategy } = this.findFormatWithStrategy(
+          fileName,
+          undefined,
+          updatesOrData,
+          encodeContext
+        );
         const cleanData = this.sanitizeSaveData(updatesOrData);
-        outputBuffer = await format.encode(cleanData, encodeContext, fileName);
+        outputBuffer = await this.encodeWithStrategy(
+          strategy,
+          override,
+          cleanData,
+          paths,
+          encodeContext,
+          fileName
+        );
       }
 
       if (!outputBuffer || outputBuffer.length === 0) {
@@ -715,7 +860,7 @@ export class SaveDataEngine {
     if (!paths) throw new Error('Could not resolve game paths');
 
     if (!(isUnityEngine(paths.engine) && YumeEngine.isUnitySniffableSaveName(trimmedNewName))) {
-      this.findFormat(trimmedNewName);
+      this.findFormatWithStrategy(trimmedNewName);
     }
 
     const oldPath = this.resolveSafePath(paths.saveDir, oldFileName);

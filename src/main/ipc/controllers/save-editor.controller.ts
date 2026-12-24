@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
+import { isValidSaveUpdateKey } from '@yumeshelf/engine';
 import { TranslationError, redactSecrets, validateEndpointUrl } from '@yumeshelf/translator';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import { RegisterIpcOptions } from '../types';
@@ -13,7 +14,6 @@ import type { UpdateTranslationConfigPatch } from '../../save-editor/translation
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_FILENAME_REGEX = /^(?!(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$)[^\\/:*?"<>|\x00-\x1f]+(?<![. ])$/i;
-const QUALIFIED_KEY_REGEX = /^[a-zA-Z0-9_-]+:[^\0\r\n\t]+$/;
 const BCP47_REGEX = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
 
 const ALLOWED_SAVE_OPTIONS = new Set([
@@ -690,20 +690,13 @@ export class SaveEditorIpcController {
 
             const sanitizedUpdates: Record<string, any> = Object.create(null);
             for (const [rawKey, value] of rawEntries) {
-                if (typeof rawKey !== 'string' || !QUALIFIED_KEY_REGEX.test(rawKey)) {
-                    continue;
-                }
-
-                const colonIdx = rawKey.indexOf(':');
-                const tabId = rawKey.slice(0, colonIdx);
-                const fieldKey = rawKey.slice(colonIdx + 1);
-
-                if (
-                    DANGEROUS_KEYS.has(tabId) ||
-                    DANGEROUS_KEYS.has(fieldKey) ||
-                    fieldKey.split(/[.:/\\[\]]/).some((seg) => DANGEROUS_KEYS.has(seg))
-                ) {
-                    continue;
+                if (!isValidSaveUpdateKey(rawKey)) {
+                    console.warn('[IPC][save-editor:write-data] Rejecting batch with invalid update key:', {
+                        abort_reason: 'INVALID_UPDATE_KEY',
+                        gameKey: sanitizeUserPaths(gameKey),
+                        fileName: sanitizeUserPaths(fileName),
+                    });
+                    return { ok: false, error: 'invalid-payload' };
                 }
 
                 const isScalar =
@@ -713,19 +706,15 @@ export class SaveEditorIpcController {
                     (typeof value === 'number' && Number.isFinite(value));
 
                 if (!isScalar) {
-                    continue;
+                    console.warn('[IPC][save-editor:write-data] Rejecting batch with non-scalar update value:', {
+                        abort_reason: 'INVALID_UPDATE_VALUE',
+                        gameKey: sanitizeUserPaths(gameKey),
+                        fileName: sanitizeUserPaths(fileName),
+                    });
+                    return { ok: false, error: 'invalid-payload' };
                 }
 
                 sanitizedUpdates[rawKey] = value;
-            }
-
-            if (Object.keys(sanitizedUpdates).length === 0) {
-                console.warn('[IPC][save-editor:write-data] All update keys stripped during sanitization:', {
-                    abort_reason: 'ALL_KEYS_STRIPPED',
-                    gameKey: sanitizeUserPaths(gameKey),
-                    fileName: sanitizeUserPaths(fileName),
-                });
-                return { ok: false, error: 'invalid-payload' };
             }
 
             try {
