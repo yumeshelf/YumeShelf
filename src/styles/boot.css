@@ -93,9 +93,11 @@
     inset: 0 auto 0 -34%;
     width: 34%;
     border-radius: inherit;
-    background: linear-gradient(90deg, rgba(86, 187, 255, 0.3), rgba(86, 187, 255, 1));
+    background: linear-gradient(90deg, rgba(86, 187, 255, 0.25), rgba(86, 187, 255, 1), rgba(86, 187, 255, 0.25));
     box-shadow: 0 0 18px rgba(86, 187, 255, 0.28);
-    animation: loading-progress-indeterminate 1.25s ease-in-out infinite;
+    transform-origin: left center;
+    will-change: transform;
+    animation: loading-progress-indeterminate 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @keyframes loading-spin {
@@ -104,8 +106,18 @@
 }
 
 @keyframes loading-progress-indeterminate {
-    0% { transform: translateX(0); }
-    100% { transform: translateX(300%); }
+    0% {
+        transform: translateX(0) scaleX(0.45);
+    }
+    40% {
+        transform: translateX(110%) scaleX(1.35);
+    }
+    75% {
+        transform: translateX(260%) scaleX(1);
+    }
+    100% {
+        transform: translateX(395%) scaleX(0.45);
+    }
 }
 
 @media (max-width: 900px) {
@@ -130,5 +142,11 @@
     .loading-spinner,
     .loading-progress-bar {
         animation: none;
+    }
+
+    .loading-overlay .loading-progress-bar {
+        left: 0;
+        width: 100%;
+        opacity: 0.45;
     }
 }
