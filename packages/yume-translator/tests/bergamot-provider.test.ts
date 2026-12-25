@@ -1,8 +1,8 @@
 import { EventEmitter, getEventListeners } from 'node:events';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TranslationError, TranslationPipeline } from '@yumeshelf/translator';
-import type { TranslationLogger } from '@yumeshelf/translator/types';
-import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
+import { afterEach, describe, it, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { TranslationError, TranslationPipeline } from '../dist/index.js';
+import type { TranslationLogger } from '../dist/index.js';
 import {
   BERGAMOT_MODEL_MANIFEST,
   BergamotTranslationProvider,
@@ -17,10 +17,44 @@ import {
   type BergamotWorkerResponse,
 } from '@yumeshelf/translator/bergamot';
 
+const winUserDirRegex =
+  /(?:[a-zA-Z]:(?:\\\\|\\|\/)(?:Users|Documents and Settings)(?:\\\\|\\|\/)[^\\\/":,;*?<>|\r\n]+)(?=(?:\\\\|\\|\/|"|'|`|\)|\]|:|,|;|\r?\n|$))/gi;
+const macUserDirRegex =
+  /(?:\/Users\/[^/":,;*?<>|\r\n]+)(?=(?:\/|"|'|`|\)|\]|:|,|;|\r?\n|$))/gi;
+const linuxUserDirRegex =
+  /(?:\/home\/[^/":,;*?<>|\r\n]+)(?=(?:\/|"|'|`|\)|\]|:|,|;|\r?\n|$))/g;
+
+function sanitizeMessage(text: string): string {
+  return text
+    .replace(winUserDirRegex, '<USER_DIR>')
+    .replace(macUserDirRegex, '<USER_DIR>')
+    .replace(linuxUserDirRegex, '<USER_DIR>');
+}
+
+async function advanceTimersAsync(ms: number): Promise<void> {
+  mock.timers.tick(ms);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function flushTurns(count = 2): Promise<void> {
+  for (let i = 0; i < count; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+function createDeferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 class FakeUtilityProcess extends EventEmitter implements BergamotWorkerProcess {
   readonly pid?: number;
   readonly sentMessages: BergamotWorkerRequest[] = [];
-  readonly killSpy = vi.fn<() => boolean>(() => {
+  readonly killSpy = mock.fn<() => boolean>(() => {
     if (this.autoExitOnKill) {
       queueMicrotask(() => this.emitExit(0));
     }
@@ -64,7 +98,7 @@ function makeFakeModelManager(installedPairs: readonly string[]) {
   const installedSet = new Set(installedPairs);
   return {
     manifest: BERGAMOT_MODEL_MANIFEST,
-    listModels: vi.fn(async (): Promise<BergamotModelListItem[]> =>
+    listModels: mock.fn(async (): Promise<BergamotModelListItem[]> =>
       BERGAMOT_MODEL_MANIFEST.map((entry) => ({
         pairId: entry.pairId,
         from: entry.from,
@@ -77,7 +111,7 @@ function makeFakeModelManager(installedPairs: readonly string[]) {
           : { kind: 'not-installed' as const },
       }))
     ),
-    getInstalledModelFiles: vi.fn(async (pairId: string) => {
+    getInstalledModelFiles: mock.fn(async (pairId: string) => {
       if (!installedSet.has(pairId)) return null;
       return {
         pairId,
@@ -91,59 +125,69 @@ function makeFakeModelManager(installedPairs: readonly string[]) {
 
 function makeLogger() {
   return {
-    warn: vi.fn<(message: string, context?: Readonly<Record<string, unknown>>) => void>(),
-    error: vi.fn<(message: string, context?: Readonly<Record<string, unknown>>) => void>(),
-  };
+    warn: mock.fn<(message: string, context?: Readonly<Record<string, unknown>>) => void>(),
+    error: mock.fn<(message: string, context?: Readonly<Record<string, unknown>>) => void>(),
+  } satisfies TranslationLogger;
 }
 
 afterEach(() => {
-  vi.useRealTimers();
+  mock.timers.reset();
 });
 
 describe('resolveBergamotWasmAssets', () => {
   it('resolves unpackaged dev paths and rewrites packaged app.asar paths across POSIX and Windows separators', () => {
-    expect(
-      resolveBergamotWasmAssets('/repo/node_modules/@browsermt/bergamot-translator/package.json')
-    ).toEqual({
-      workerScriptPath: '/repo/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.js',
-      wasmPath: '/repo/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.wasm',
-    });
+    assert.deepEqual(
+      resolveBergamotWasmAssets('/repo/node_modules/@browsermt/bergamot-translator/package.json'),
+      {
+        workerScriptPath:
+          '/repo/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.js',
+        wasmPath:
+          '/repo/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.wasm',
+      }
+    );
 
-    expect(
-      resolveBergamotWasmAssets('/opt/YumeShelf/resources/app.asar/node_modules/@browsermt/bergamot-translator/package.json')
-    ).toEqual({
-      workerScriptPath:
-        '/opt/YumeShelf/resources/app.asar.unpacked/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.js',
-      wasmPath:
-        '/opt/YumeShelf/resources/app.asar.unpacked/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.wasm',
-    });
+    assert.deepEqual(
+      resolveBergamotWasmAssets(
+        '/opt/YumeShelf/resources/app.asar/node_modules/@browsermt/bergamot-translator/package.json'
+      ),
+      {
+        workerScriptPath:
+          '/opt/YumeShelf/resources/app.asar.unpacked/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.js',
+        wasmPath:
+          '/opt/YumeShelf/resources/app.asar.unpacked/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.wasm',
+      }
+    );
 
-    expect(
+    assert.deepEqual(
       resolveBergamotWasmAssets(
         'C:\\Program Files\\YumeShelf\\resources\\app.asar\\node_modules\\@browsermt\\bergamot-translator\\package.json'
-      )
-    ).toEqual({
-      workerScriptPath:
-        'C:\\Program Files\\YumeShelf\\resources\\app.asar.unpacked\\node_modules\\@browsermt\\bergamot-translator\\worker\\bergamot-translator-worker.js',
-      wasmPath:
-        'C:\\Program Files\\YumeShelf\\resources\\app.asar.unpacked\\node_modules\\@browsermt\\bergamot-translator\\worker\\bergamot-translator-worker.wasm',
-    });
+      ),
+      {
+        workerScriptPath:
+          'C:\\Program Files\\YumeShelf\\resources\\app.asar.unpacked\\node_modules\\@browsermt\\bergamot-translator\\worker\\bergamot-translator-worker.js',
+        wasmPath:
+          'C:\\Program Files\\YumeShelf\\resources\\app.asar.unpacked\\node_modules\\@browsermt\\bergamot-translator\\worker\\bergamot-translator-worker.wasm',
+      }
+    );
 
     // Unrelated segments containing app.asar prefix are not mutated
-    expect(
-      resolveBergamotWasmAssets('/opt/my-app.asar.bak/node_modules/@browsermt/bergamot-translator/package.json')
-    ).toEqual({
-      workerScriptPath:
-        '/opt/my-app.asar.bak/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.js',
-      wasmPath:
-        '/opt/my-app.asar.bak/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.wasm',
-    });
+    assert.deepEqual(
+      resolveBergamotWasmAssets(
+        '/opt/my-app.asar.bak/node_modules/@browsermt/bergamot-translator/package.json'
+      ),
+      {
+        workerScriptPath:
+          '/opt/my-app.asar.bak/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.js',
+        wasmPath:
+          '/opt/my-app.asar.bak/node_modules/@browsermt/bergamot-translator/worker/bergamot-translator-worker.wasm',
+      }
+    );
   });
 });
 
 describe('bergamot-worker LRU model cache & message handler', () => {
   it('caps loaded models at MAX_LOADED_MODELS = 2, evicts and disposes oldest pair before loading 3rd, and reports loadedPairs', async () => {
-    expect(MAX_LOADED_MODELS).toBe(2);
+    assert.equal(MAX_LOADED_MODELS, 2);
     const disposedOrder: string[] = [];
     const responses: BergamotWorkerResponse[] = [];
 
@@ -171,8 +215,8 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       modelDir: '/m/en-vi',
       texts: ['a'],
     });
-    expect(handler.getLoadedPairs()).toEqual(['ja-en', 'en-vi']);
-    expect(disposedOrder).toEqual([]);
+    assert.deepEqual(handler.getLoadedPairs(), ['ja-en', 'en-vi']);
+    assert.deepEqual(disposedOrder, []);
 
     // Loading 3rd pair must evict and dispose 'ja-en'
     await handler.handleMessage({
@@ -182,13 +226,13 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       modelDir: '/m/zh-en',
       texts: ['中'],
     });
-    expect(disposedOrder).toEqual(['ja-en']);
-    expect(handler.getLoadedPairs()).toEqual(['en-vi', 'zh-en']);
-    expect(responses[2]).toMatchObject({
-      type: 'result',
-      requestId: 'r3',
-      loadedPairs: ['en-vi', 'zh-en'],
-    });
+    assert.deepEqual(disposedOrder, ['ja-en']);
+    assert.deepEqual(handler.getLoadedPairs(), ['en-vi', 'zh-en']);
+    assert.equal(responses[2].type, 'result');
+    if (responses[2].type === 'result') {
+      assert.equal(responses[2].requestId, 'r3');
+      assert.deepEqual(responses[2].loadedPairs, ['en-vi', 'zh-en']);
+    }
   });
 
   it('deduplicates concurrent same-pair loads and prevents evicting models currently in use', async () => {
@@ -200,23 +244,31 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       'en-vi': [],
       'zh-en': [],
     };
-    const translateStarted: Record<string, Promise<void>> = {};
-    const markStarted: Record<string, () => void> = {};
-
-    for (const pair of ['ja-en', 'en-vi', 'zh-en']) {
-      translateStarted[pair] = new Promise<void>((resolve) => {
-        markStarted[pair] = resolve;
-      });
-    }
+    const loadStarted: Record<string, ReturnType<typeof createDeferred>> = {
+      'ja-en': createDeferred(),
+      'en-vi': createDeferred(),
+      'zh-en': createDeferred(),
+    };
+    const loadGate: Record<string, ReturnType<typeof createDeferred>> = {
+      'ja-en': createDeferred(),
+      'en-vi': createDeferred(),
+      'zh-en': createDeferred(),
+    };
+    const translateStarted: Record<string, ReturnType<typeof createDeferred>> = {
+      'ja-en': createDeferred(),
+      'en-vi': createDeferred(),
+      'zh-en': createDeferred(),
+    };
 
     const handler = createBergamotWorkerMessageHandler({
       maxLoadedModels: 2,
       loadModel: async (pairId): Promise<BergamotLoadedModel> => {
         loadCalls.push(pairId);
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        loadStarted[pairId]?.resolve();
+        await loadGate[pairId]?.promise;
         return {
           translate: async (texts) => {
-            markStarted[pairId]?.();
+            translateStarted[pairId]?.resolve();
             await new Promise<void>((resolve) => {
               releaseTranslates[pairId]?.push(resolve);
             });
@@ -253,9 +305,13 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       texts: ['a'],
     });
 
-    await Promise.all([translateStarted['ja-en'], translateStarted['en-vi']]);
-    expect(loadCalls.filter((id) => id === 'ja-en')).toHaveLength(1);
-    expect(handler.getLoadedPairs()).toHaveLength(2);
+    await Promise.all([loadStarted['ja-en'].promise, loadStarted['en-vi'].promise]);
+    loadGate['ja-en'].resolve();
+    loadGate['en-vi'].resolve();
+
+    await Promise.all([translateStarted['ja-en'].promise, translateStarted['en-vi'].promise]);
+    assert.equal(loadCalls.filter((id) => id === 'ja-en').length, 1);
+    assert.equal(handler.getLoadedPairs().length, 2);
 
     // 3rd distinct pair must wait while both loaded models are in use (no eviction yet)
     const p4 = handler.handleMessage({
@@ -265,21 +321,23 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       modelDir: '/m/zh-en',
       texts: ['中'],
     });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(disposed).toEqual([]);
-    expect(loadCalls.includes('zh-en')).toBe(false);
+    await flushTurns(2);
+    assert.deepEqual(disposed, []);
+    assert.equal(loadCalls.includes('zh-en'), false);
 
     // Releasing en-vi allows zh-en to evict en-vi while ja-en is still in use
     for (const release of releaseTranslates['en-vi']) release();
     await p3;
-    await translateStarted['zh-en'];
-    expect(disposed).toEqual(['en-vi']);
-    expect(handler.getLoadedPairs()).toEqual(['ja-en', 'zh-en']);
+    await loadStarted['zh-en'].promise;
+    loadGate['zh-en'].resolve();
+    await translateStarted['zh-en'].promise;
+    assert.deepEqual(disposed, ['en-vi']);
+    assert.deepEqual(handler.getLoadedPairs(), ['ja-en', 'zh-en']);
 
     for (const release of releaseTranslates['ja-en']) release();
     for (const release of releaseTranslates['zh-en']) release();
     await Promise.all([p1, p2, p4]);
-    expect(responses.filter((r) => r.type === 'result')).toHaveLength(4);
+    assert.equal(responses.filter((r) => r.type === 'result').length, 4);
   });
 
   it('includes loadedPairs on error responses and updates BergamotWorkerHost tracking even on error', async () => {
@@ -301,12 +359,12 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       modelDir: '/m/ja-en',
       texts: ['あ'],
     });
-    expect(responses[0]).toMatchObject({
-      type: 'error',
-      requestId: 'err-1',
-      code: 'TRANSLATE_FAILED',
-      loadedPairs: ['ja-en'],
-    });
+    assert.equal(responses[0].type, 'error');
+    if (responses[0].type === 'error') {
+      assert.equal(responses[0].requestId, 'err-1');
+      assert.equal(responses[0].code, 'TRANSLATE_FAILED');
+      assert.deepEqual(responses[0].loadedPairs, ['ja-en']);
+    }
 
     // Verify BergamotWorkerHost updates loadedPairs on error responses
     const host = new BergamotWorkerHost({
@@ -328,8 +386,8 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       },
     });
 
-    await expect(host.translate('ja-en', '/m/ja-en', ['あ'])).rejects.toThrow('WASM decode error');
-    expect(host.getStatus().loadedPairs).toEqual(['ja-en']);
+    await assert.rejects(host.translate('ja-en', '/m/ja-en', ['あ']), /WASM decode error/);
+    assert.deepEqual(host.getStatus().loadedPairs, ['ja-en']);
     await host.dispose();
   });
 });
@@ -337,7 +395,7 @@ describe('bergamot-worker LRU model cache & message handler', () => {
 describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
   it('enforces single-flight spawn for concurrent translate() calls and updates loadedPairs from worker responses', async () => {
     const procs: FakeUtilityProcess[] = [];
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(1001);
       proc.onPostMessage = (msg, p) => {
         if (msg.type === 'translate') {
@@ -360,59 +418,63 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
       host.translate('ja-en', '/m/ja-en', ['銀']),
     ]);
 
-    expect(spawnProcess).toHaveBeenCalledTimes(1);
-    expect(r1).toEqual(['TR:金']);
-    expect(r2).toEqual(['TR:銀']);
-    expect(host.getStatus()).toMatchObject({
-      loaded: true,
-      loadedPairs: ['ja-en'],
-      pid: 1001,
-    });
+    assert.equal(spawnProcess.mock.callCount(), 1);
+    assert.deepEqual(r1, ['TR:金']);
+    assert.deepEqual(r2, ['TR:銀']);
+    const status = host.getStatus();
+    assert.equal(status.loaded, true);
+    assert.deepEqual(status.loadedPairs, ['ja-en']);
+    assert.equal(status.pid, 1001);
 
     await host.dispose();
   });
 
   it('rejects pre-aborted AbortSignal with ABORTED without spawning a worker', async () => {
-    const spawnProcess = vi.fn();
+    const spawnProcess = mock.fn(() => new FakeUtilityProcess(1002));
     const host = new BergamotWorkerHost({ spawnProcess });
     const controller = new AbortController();
     controller.abort();
 
-    await expect(host.translate('ja-en', '/m/ja-en', ['金'], controller.signal)).rejects.toSatisfy(
+    await assert.rejects(
+      host.translate('ja-en', '/m/ja-en', ['金'], controller.signal),
       (err: unknown) => err instanceof TranslationError && err.code === 'ABORTED'
     );
-    expect(spawnProcess).not.toHaveBeenCalled();
+    assert.equal(spawnProcess.mock.callCount(), 0);
   });
 
   it('rejects with WORKER_CRASHED when worker exits before ready and logs sanitized error diagnostics', async () => {
     const logger = makeLogger();
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(2002);
       queueMicrotask(() => proc.emitExit(137));
       return proc;
     });
 
     const host = new BergamotWorkerHost({ spawnProcess, logger });
-    await expect(host.translate('ja-en', '/m/ja-en', ['金'])).rejects.toSatisfy(
+    await assert.rejects(
+      host.translate('ja-en', '/m/ja-en', ['金']),
       (err: unknown) => err instanceof TranslationError && err.code === 'WORKER_CRASHED'
     );
 
-    expect(logger.error).toHaveBeenCalledWith(
-      '[bergamot-worker] Unexpected worker exit',
-      expect.objectContaining({
-        exitCode: 137,
-        pid: 2002,
-        pendingRequests: 0,
+    assert.ok(
+      logger.error.mock.calls.some((call) => {
+        const [msg, ctx] = call.arguments;
+        return (
+          msg === '[bergamot-worker] Unexpected worker exit' &&
+          ctx?.exitCode === 137 &&
+          ctx?.pid === 2002 &&
+          ctx?.pendingRequests === 0
+        );
       })
     );
   });
 
   it('times out worker startup at startTimeoutMs, escalates through stopping, rejects WORKER_CRASHED, and allows clean respawn', async () => {
-    vi.useFakeTimers();
+    mock.timers.enable({ apis: ['setTimeout'] });
     const logger = makeLogger();
     let spawnCount = 0;
 
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       spawnCount += 1;
       const proc = new FakeUtilityProcess(3000 + spawnCount);
       if (spawnCount === 2) {
@@ -440,32 +502,45 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
     });
 
     const first = host.translate('ja-en', '/m/ja-en', ['金']);
-    const firstAssert = expect(first).rejects.toSatisfy(
+    const firstAssert = assert.rejects(
+      first,
       (err: unknown) => err instanceof TranslationError && err.code === 'WORKER_CRASHED'
     );
 
-    await vi.advanceTimersByTimeAsync(5_000);
+    await advanceTimersAsync(5_000);
     await firstAssert;
 
     // Flush microtask for child.kill() -> exit
-    await vi.advanceTimersByTimeAsync(10);
+    await advanceTimersAsync(10);
 
-    expect(logger.error).toHaveBeenCalledWith(
-      '[bergamot-worker] Worker startup timed out',
-      expect.objectContaining({ pid: 3001, startTimeoutMs: 5_000 })
+    assert.ok(
+      logger.error.mock.calls.some((call) => {
+        const [msg, ctx] = call.arguments;
+        return (
+          msg === '[bergamot-worker] Worker startup timed out' &&
+          ctx?.pid === 3001 &&
+          ctx?.startTimeoutMs === 5_000
+        );
+      })
     );
 
     // Subsequent call cleanly respawns
     const second = await host.translate('ja-en', '/m/ja-en', ['金']);
-    expect(second).toEqual(['OK:金']);
-    expect(spawnProcess).toHaveBeenCalledTimes(2);
+    assert.deepEqual(second, ['OK:金']);
+    assert.equal(spawnProcess.mock.callCount(), 2);
     await host.dispose();
   });
 
   it('rejects in-flight translate() with ABORTED (not WORKER_CRASHED) on unload(), and blocks post-dispose spawns', async () => {
     const procs: FakeUtilityProcess[] = [];
-    const spawnProcess = vi.fn(() => {
+    const translateDispatched = createDeferred();
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(4001);
+      proc.onPostMessage = (msg) => {
+        if (msg.type === 'translate') {
+          translateDispatched.resolve();
+        }
+      };
       procs.push(proc);
       queueMicrotask(() => proc.emitReady());
       return proc;
@@ -475,24 +550,26 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
     const inFlight = host.translate('ja-en', '/m/ja-en', ['金']);
 
     // Wait for worker ready + translate message dispatched
-    await new Promise((r) => setTimeout(r, 10));
+    await translateDispatched.promise;
     const unloadPromise = host.unload();
 
-    await expect(inFlight).rejects.toSatisfy(
+    await assert.rejects(
+      inFlight,
       (err: unknown) => err instanceof TranslationError && err.code === 'ABORTED'
     );
     await unloadPromise;
-    expect(host.getStatus().loaded).toBe(false);
+    assert.equal(host.getStatus().loaded, false);
 
     await host.dispose();
-    await expect(host.translate('ja-en', '/m/ja-en', ['金'])).rejects.toSatisfy(
+    await assert.rejects(
+      host.translate('ja-en', '/m/ja-en', ['金']),
       (err: unknown) => err instanceof TranslationError && err.code === 'ABORTED'
     );
-    expect(spawnProcess).toHaveBeenCalledTimes(1);
+    assert.equal(spawnProcess.mock.callCount(), 1);
   });
 
   it('cleans up AbortSignal listeners across multiple sequential chunks (zero listener leaks)', async () => {
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(5001);
       proc.onPostMessage = (msg, p) => {
         if (msg.type === 'translate') {
@@ -514,12 +591,12 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
       await host.translate('ja-en', '/m/ja-en', [`item-${i}`], controller.signal);
     }
 
-    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
     await host.dispose();
   });
 
   it('sanitizes user paths in worker error responses', async () => {
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(5100);
       proc.onPostMessage = (msg, p) => {
         if (msg.type === 'translate') {
@@ -527,7 +604,8 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
             type: 'error',
             requestId: msg.requestId,
             code: 'MODEL_LOAD_FAILED',
-            message: 'Failed to open C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\models\\ja-en\\model.bin',
+            message:
+              'Failed to open C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\models\\ja-en\\model.bin',
           });
         }
       };
@@ -535,11 +613,11 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
       return proc;
     });
 
-    const host = new BergamotWorkerHost({ spawnProcess, sanitizeMessage: sanitizeUserPaths });
-    await expect(host.translate('ja-en', '/m/ja-en', ['金'])).rejects.toSatisfy((err: unknown) => {
+    const host = new BergamotWorkerHost({ spawnProcess, sanitizeMessage });
+    await assert.rejects(host.translate('ja-en', '/m/ja-en', ['金']), (err: unknown) => {
       if (!(err instanceof TranslationError)) return false;
-      expect(err.message).toContain('<USER_DIR>');
-      expect(err.message).not.toContain('alice');
+      assert.ok(err.message.includes('<USER_DIR>'));
+      assert.ok(!err.message.includes('alice'));
       return true;
     });
     await host.dispose();
@@ -548,7 +626,7 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
   it('recovers cleanly with respawn after unexpected mid-flight crash', async () => {
     const logger = makeLogger();
     let count = 0;
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       count += 1;
       const proc = new FakeUtilityProcess(6000 + count);
       proc.onPostMessage = (msg, p) => {
@@ -571,30 +649,38 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
 
     const host = new BergamotWorkerHost({ spawnProcess, logger });
 
-    await expect(host.translate('ja-en', '/m/ja-en', ['金'])).rejects.toSatisfy(
+    await assert.rejects(
+      host.translate('ja-en', '/m/ja-en', ['金']),
       (err: unknown) => err instanceof TranslationError && err.code === 'WORKER_CRASHED'
     );
-    expect(logger.error).toHaveBeenCalledWith(
-      '[bergamot-worker] Unexpected worker exit',
-      expect.objectContaining({ exitCode: 139, pid: 6001, pendingRequests: 1 })
+    assert.ok(
+      logger.error.mock.calls.some((call) => {
+        const [msg, ctx] = call.arguments;
+        return (
+          msg === '[bergamot-worker] Unexpected worker exit' &&
+          ctx?.exitCode === 139 &&
+          ctx?.pid === 6001 &&
+          ctx?.pendingRequests === 1
+        );
+      })
     );
 
     const recovered = await host.translate('ja-en', '/m/ja-en', ['金']);
-    expect(recovered).toEqual(['Gold']);
-    expect(spawnProcess).toHaveBeenCalledTimes(2);
+    assert.deepEqual(recovered, ['Gold']);
+    assert.equal(spawnProcess.mock.callCount(), 2);
     await host.dispose();
   });
 
   it('escalates two-stage teardown (zero-arg child.kill() -> killGraceMs -> forceKillPid) and handles ESRCH cleanly', async () => {
-    vi.useFakeTimers();
+    mock.timers.enable({ apis: ['setTimeout'] });
     const logger = makeLogger();
     const procs: FakeUtilityProcess[] = [];
 
-    const forceKillPid = vi.fn((_pid: number) => {
+    const forceKillPid = mock.fn((_pid: number) => {
       throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
     });
 
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(7001);
       proc.autoExitOnKill = false; // Simulate hung worker ignoring SIGTERM
       procs.push(proc);
@@ -612,34 +698,41 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
 
     const controller = new AbortController();
     const reqPromise = host.translate('ja-en', '/m/ja-en', ['金'], controller.signal);
-    await vi.advanceTimersByTimeAsync(10);
+    await advanceTimersAsync(10);
 
     // Abort mid-flight on hung worker
     controller.abort();
-    const reqAssert = expect(reqPromise).rejects.toSatisfy(
+    const reqAssert = assert.rejects(
+      reqPromise,
       (err: unknown) => err instanceof TranslationError && err.code === 'ABORTED'
     );
 
     // Advance past cancelGraceMs (200ms) -> triggers stage 1 child.kill() with 0 args
-    await vi.advanceTimersByTimeAsync(200);
+    await advanceTimersAsync(200);
     await reqAssert;
-    expect(procs[0].killSpy).toHaveBeenCalledTimes(1);
-    expect(procs[0].killSpy).toHaveBeenCalledWith();
+    assert.equal(procs[0].killSpy.mock.callCount(), 1);
+    assert.equal(procs[0].killSpy.mock.calls[0].arguments.length, 0);
 
     // Advance past killGraceMs (300ms) -> triggers stage 2 forceKillPid(7001) with ESRCH
-    await vi.advanceTimersByTimeAsync(300);
-    expect(forceKillPid).toHaveBeenCalledWith(7001);
-    expect(logger.warn).toHaveBeenCalledWith(
-      '[bergamot-worker] Escalating to SIGKILL after grace timeout',
-      expect.objectContaining({ pid: 7001, reason: 'cancel-escalation' })
+    await advanceTimersAsync(300);
+    assert.ok(forceKillPid.mock.calls.some((call) => call.arguments[0] === 7001));
+    assert.ok(
+      logger.warn.mock.calls.some((call) => {
+        const [msg, ctx] = call.arguments;
+        return (
+          msg === '[bergamot-worker] Escalating to SIGKILL after grace timeout' &&
+          ctx?.pid === 7001 &&
+          ctx?.reason === 'cancel-escalation'
+        );
+      })
     );
-    expect(host.getStatus().loaded).toBe(false);
+    assert.equal(host.getStatus().loaded, false);
   });
 
   it('auto-unloads on idle timeout, resets on activity, and reschedules armed timer on setIdleTimeoutMs()', async () => {
-    vi.useFakeTimers();
+    mock.timers.enable({ apis: ['setTimeout'] });
     const procs: FakeUtilityProcess[] = [];
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(8001);
       proc.onPostMessage = (msg, p) => {
         if (msg.type === 'translate') {
@@ -661,55 +754,61 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
     });
 
     await host.translate('ja-en', '/m/ja-en', ['金']);
-    expect(host.getStatus().loaded).toBe(true);
+    assert.equal(host.getStatus().loaded, true);
 
     // Reschedule armed idle timer from 10_000ms down to 2_000ms
     host.setIdleTimeoutMs(2_000);
-    expect(host.getStatus().idleTimeoutMs).toBe(2_000);
+    assert.equal(host.getStatus().idleTimeoutMs, 2_000);
 
-    await vi.advanceTimersByTimeAsync(1_900);
-    expect(host.getStatus().loaded).toBe(true);
+    await advanceTimersAsync(1_900);
+    assert.equal(host.getStatus().loaded, true);
 
-    await vi.advanceTimersByTimeAsync(200);
-    expect(procs[0].killSpy).toHaveBeenCalledTimes(1);
-    expect(host.getStatus().loaded).toBe(false);
+    await advanceTimersAsync(200);
+    assert.equal(procs[0].killSpy.mock.callCount(), 1);
+    assert.equal(host.getStatus().loaded, false);
   });
 });
 
 describe('BergamotTranslationProvider & FileTranslationCache integration', () => {
   it('exposes single-threaded ProviderBatchLimits and handles empty/noop pass-through with zero worker spawns', async () => {
-    const spawnProcess = vi.fn();
+    const spawnProcess = mock.fn(() => new FakeUtilityProcess(8500));
     const workerHost = new BergamotWorkerHost({ spawnProcess });
     const modelManager = makeFakeModelManager(['ja-en']);
     const provider = new BergamotTranslationProvider({ modelManager, workerHost });
 
-    expect(provider.limits.maxConcurrency).toBe(1);
-    expect(provider.limits.interChunkDelayMs).toBe(0);
-    expect(provider.limits.maxItemsPerBatch).toBeLessThanOrEqual(50);
+    assert.equal(provider.limits.maxConcurrency, 1);
+    assert.equal(provider.limits.interChunkDelayMs, 0);
+    assert.ok(provider.limits.maxItemsPerBatch <= 50);
 
     const controller = new AbortController();
-    expect(
-      await provider.translateChunk([], { targetLang: 'en', signal: controller.signal, deadlineMs: Date.now() + 5000 })
-    ).toEqual([]);
+    assert.deepEqual(
+      await provider.translateChunk([], {
+        targetLang: 'en',
+        signal: controller.signal,
+        deadlineMs: Date.now() + 5000,
+      }),
+      []
+    );
 
     const noopProvider = new BergamotTranslationProvider({
       modelManager,
       workerHost,
       detectSourceLang: () => 'en-US',
     });
-    expect(
+    assert.deepEqual(
       await noopProvider.translateChunk(['Health', 'Mana'], {
         targetLang: 'en',
         signal: controller.signal,
         deadlineMs: Date.now() + 5000,
-      })
-    ).toEqual(['Health', 'Mana']);
-    expect(spawnProcess).not.toHaveBeenCalled();
+      }),
+      ['Health', 'Mana']
+    );
+    assert.equal(spawnProcess.mock.callCount(), 0);
   });
 
   it('executes direct single-hop and two-hop English pivot translation preserving 1-to-1 ordering', async () => {
     const calls: Array<{ pairId: string; texts: readonly string[] }> = [];
-    const spawnProcess = vi.fn(() => {
+    const spawnProcess = mock.fn(() => {
       const proc = new FakeUtilityProcess(9001);
       proc.onPostMessage = (msg, p) => {
         if (msg.type === 'translate') {
@@ -740,71 +839,80 @@ describe('BergamotTranslationProvider & FileTranslationCache integration', () =>
       signal: controller.signal,
       deadlineMs: Date.now() + 5000,
     });
-    expect(direct).toEqual(['Gold', 'Sword']);
+    assert.deepEqual(direct, ['Gold', 'Sword']);
 
     const pivot = await provider.translateChunk(['ゴールド', '剣'], {
       targetLang: 'vi',
       signal: controller.signal,
       deadlineMs: Date.now() + 5000,
     });
-    expect(pivot).toEqual(['Vàng', 'Kiếm']);
-    expect(calls.slice(-2).map((c) => c.pairId)).toEqual(['ja-en', 'en-vi']);
+    assert.deepEqual(pivot, ['Vàng', 'Kiếm']);
+    assert.deepEqual(
+      calls.slice(-2).map((c) => c.pairId),
+      ['ja-en', 'en-vi']
+    );
 
     await workerHost.dispose();
   });
 
   it('fails fast with INVALID_RESPONSE when pivot hop 1 returns wrong length without dispatching hop 2', async () => {
-    const translateSpy = vi.fn(async () => ['OnlyOne']);
+    const translateSpy = mock.fn(async () => ['OnlyOne']);
     const workerHost = {
-      ensureReady: vi.fn(async () => {}),
+      ensureReady: mock.fn(async () => {}),
       translate: translateSpy,
     };
     const modelManager = makeFakeModelManager(['ja-en', 'en-vi']);
     const provider = new BergamotTranslationProvider({ modelManager, workerHost });
 
-    await expect(
+    await assert.rejects(
       provider.translateChunk(['ゴールド', '剣'], {
         targetLang: 'vi',
         signal: new AbortController().signal,
         deadlineMs: Date.now() + 5000,
-      })
-    ).rejects.toSatisfy((err: unknown) => err instanceof TranslationError && err.code === 'INVALID_RESPONSE');
+      }),
+      (err: unknown) => err instanceof TranslationError && err.code === 'INVALID_RESPONSE'
+    );
 
-    expect(translateSpy).toHaveBeenCalledTimes(1);
-    expect(translateSpy).toHaveBeenCalledWith('ja-en', '/models/ja-en', ['ゴールド', '剣'], expect.any(AbortSignal));
+    assert.equal(translateSpy.mock.callCount(), 1);
+    const args = translateSpy.mock.calls[0].arguments as unknown[];
+    assert.equal(args[0], 'ja-en');
+    assert.equal(args[1], '/models/ja-en');
+    assert.deepEqual(args[2], ['ゴールド', '剣']);
+    assert.ok(args[3] instanceof AbortSignal);
   });
 
   it('honors AbortSignal between pivot hops without dispatching hop 2', async () => {
     const controller = new AbortController();
-    const translateSpy = vi.fn(async () => {
+    const translateSpy = mock.fn(async () => {
       controller.abort();
       return ['Gold'];
     });
     const workerHost = {
-      ensureReady: vi.fn(async () => {}),
+      ensureReady: mock.fn(async () => {}),
       translate: translateSpy,
     };
     const modelManager = makeFakeModelManager(['ja-en', 'en-vi']);
     const provider = new BergamotTranslationProvider({ modelManager, workerHost });
 
-    await expect(
+    await assert.rejects(
       provider.translateChunk(['ゴールド'], {
         targetLang: 'vi',
         signal: controller.signal,
         deadlineMs: Date.now() + 5000,
-      })
-    ).rejects.toSatisfy((err: unknown) => err instanceof TranslationError && err.code === 'ABORTED');
+      }),
+      (err: unknown) => err instanceof TranslationError && err.code === 'ABORTED'
+    );
 
-    expect(translateSpy).toHaveBeenCalledTimes(1);
+    assert.equal(translateSpy.mock.callCount(), 1);
   });
 
   it('throws MODEL_MISSING with exact missingPairs for missing direct or pivot models, and validates testConnection()', async () => {
     let clock = 100;
     const workerHost = {
-      ensureReady: vi.fn(async () => {
+      ensureReady: mock.fn(async () => {
         clock += 25;
       }),
-      translate: vi.fn(),
+      translate: mock.fn(async () => []),
     };
 
     // Missing pivot half
@@ -815,22 +923,23 @@ describe('BergamotTranslationProvider & FileTranslationCache integration', () =>
       now: () => clock,
     });
 
-    await expect(
+    await assert.rejects(
       partialProvider.translateChunk(['ゴールド'], {
         targetLang: 'vi',
         signal: new AbortController().signal,
         deadlineMs: Date.now() + 5000,
-      })
-    ).rejects.toSatisfy((err: unknown) => {
-      if (!(err instanceof TranslationError)) return false;
-      expect(err.code).toBe('MODEL_MISSING');
-      expect(err.missingPairs).toEqual(['en-vi']);
-      return true;
-    });
+      }),
+      (err: unknown) => {
+        if (!(err instanceof TranslationError)) return false;
+        assert.equal(err.code, 'MODEL_MISSING');
+        assert.deepEqual(err.missingPairs, ['en-vi']);
+        return true;
+      }
+    );
 
     // testConnection succeeds when at least one model is installed
     const connOk = await partialProvider.testConnection({ signal: new AbortController().signal });
-    expect(connOk).toEqual({ ok: true, latencyMs: 25 });
+    assert.deepEqual(connOk, { ok: true, latencyMs: 25 });
 
     // testConnection throws MODEL_MISSING when zero models installed
     const emptyManager = makeFakeModelManager([]);
@@ -838,26 +947,27 @@ describe('BergamotTranslationProvider & FileTranslationCache integration', () =>
       modelManager: emptyManager,
       workerHost,
     });
-    await expect(
-      emptyProvider.testConnection({ signal: new AbortController().signal })
-    ).rejects.toSatisfy((err: unknown) => err instanceof TranslationError && err.code === 'MODEL_MISSING');
+    await assert.rejects(
+      emptyProvider.testConnection({ signal: new AbortController().signal }),
+      (err: unknown) => err instanceof TranslationError && err.code === 'MODEL_MISSING'
+    );
   });
 
   it('bypasses worker spawn completely on FileTranslationCache hits', async () => {
-    const spawnProcess = vi.fn();
+    const spawnProcess = mock.fn(() => new FakeUtilityProcess(9500));
     const workerHost = new BergamotWorkerHost({ spawnProcess });
     const modelManager = makeFakeModelManager(['ja-en']);
     const provider = new BergamotTranslationProvider({ modelManager, workerHost });
 
     const cache = {
-      getMany: vi.fn(async () => new Map([['ゴールド', 'Gold']])),
-      setMany: vi.fn(async () => {}),
+      getMany: mock.fn(async () => new Map([['ゴールド', 'Gold']])),
+      setMany: mock.fn(async () => {}),
     };
 
     const pipeline = new TranslationPipeline({ provider, cache });
     const result = await pipeline.translateBatch(['ゴールド'], { targetLang: 'en' });
 
-    expect(result).toEqual({ ゴールド: 'Gold' });
-    expect(spawnProcess).not.toHaveBeenCalled();
+    assert.deepEqual(result, { ゴールド: 'Gold' });
+    assert.equal(spawnProcess.mock.callCount(), 0);
   });
 });
