@@ -34,7 +34,9 @@ export default defineConfig({
                                 normalized === 'packages/yume-translator/src/bergamot/manifest-browser.ts' ||
                                 normalized.endsWith('/packages/yume-translator/src/bergamot/manifest-browser.ts') ||
                                 normalized === 'packages/yume-translator/src/bergamot/model-manifest.ts' ||
-                                normalized.endsWith('/packages/yume-translator/src/bergamot/model-manifest.ts')
+                                normalized.endsWith('/packages/yume-translator/src/bergamot/model-manifest.ts') ||
+                                normalized.startsWith('packages/yume-library/src/identity/') ||
+                                normalized.includes('/packages/yume-library/src/identity/')
                             ) {
                                 return false;
                             }
@@ -45,13 +47,14 @@ export default defineConfig({
                                 normalized.includes('packages/yume-translator/src/') ||
                                 normalized.includes('packages/yume-addons/src/') ||
                                 normalized.includes('packages/yume-playtime/src/') ||
+                                normalized.includes('packages/yume-library/src/') ||
                                 normalized === 'packages/yume-i18n/src/node.ts' ||
                                 normalized.endsWith('/packages/yume-i18n/src/node.ts')
                             );
                         });
                         if (offendingModules.length > 0) {
                             throw new Error(
-                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons/playtime/@yumeshelf/i18n/node modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, @yumeshelf/playtime, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }'), and @yumeshelf/i18n/node is prohibited in renderer bundles.`
+                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons/playtime/@yumeshelf/library/@yumeshelf/library/node/@yumeshelf/i18n/node modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, @yumeshelf/playtime, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }'), and @yumeshelf/library (except @yumeshelf/library/identity) and @yumeshelf/i18n/node are prohibited in renderer bundles.`
                             );
                         }
                     }
@@ -73,7 +76,10 @@ export default defineConfig({
             '@yumeshelf/addons': resolve(__dirname, 'packages/yume-addons/src/index.ts'),
             '@yumeshelf/playtime': resolve(__dirname, 'packages/yume-playtime/src/index.ts'),
             '@yumeshelf/i18n/node': resolve(__dirname, 'packages/yume-i18n/src/node.ts'),
-            '@yumeshelf/i18n': resolve(__dirname, 'packages/yume-i18n/src/index.ts')
+            '@yumeshelf/i18n': resolve(__dirname, 'packages/yume-i18n/src/index.ts'),
+            '@yumeshelf/library/identity': resolve(__dirname, 'packages/yume-library/src/identity/index.ts'),
+            '@yumeshelf/library/node': resolve(__dirname, 'packages/yume-library/src/node.ts'),
+            '@yumeshelf/library': resolve(__dirname, 'packages/yume-library/src/index.ts')
         }
     },
     build: {

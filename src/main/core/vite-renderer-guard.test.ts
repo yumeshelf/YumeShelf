@@ -202,4 +202,79 @@ describe('ban-engine-runtime-in-renderer Vite guard', () => {
     expect(fileCacheIdx).toBeLessThan(typesIdx);
     expect(typesIdx).toBeLessThan(rootIdx);
   });
+
+  it('allows exact @yumeshelf/library/identity modules (POSIX and Windows paths)', () => {
+    const generateBundle = getGuardGenerateBundle();
+    const allowedIds = [
+      'packages/yume-library/src/identity/index.ts',
+      '/repo/packages/yume-library/src/identity/index.ts',
+      'packages\\yume-library\\src\\identity\\index.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-library\\src\\identity\\index.ts',
+      'packages/yume-library/src/identity/path-subsumption.ts',
+      'packages/yume-library/src/identity/object-guards.ts',
+      '/repo/packages/yume-library/src/identity/object-guards.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-library\\src\\identity\\path-subsumption.ts',
+    ];
+
+    for (const moduleId of allowedIds) {
+      expect(() =>
+        generateBundle(
+          {},
+          {
+            'assets/main.js': {
+              type: 'chunk',
+              modules: { [moduleId]: {} },
+            },
+          }
+        )
+      ).not.toThrow();
+    }
+  });
+
+  it('blocks @yumeshelf/library root, /node, storage/categories, and identity lookalikes', () => {
+    const generateBundle = getGuardGenerateBundle();
+    const blockedIds = [
+      'packages/yume-library/src/index.ts',
+      '/repo/packages/yume-library/src/index.ts',
+      'packages\\yume-library\\src\\index.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-library\\src\\index.ts',
+      'packages/yume-library/src/node.ts',
+      '/repo/packages/yume-library/src/node.ts',
+      'packages\\yume-library\\src\\node.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-library\\src\\node.ts',
+      'packages/yume-library/src/categories/category-store.ts',
+      'packages/yume-library/src/storage/atomic-json-store.ts',
+      'packages/yume-library/src/identity-extra/index.ts',
+      '/repo/packages/yume-library/src/identity-evil.ts',
+      'evil-packages/yume-library/src/identity/index.ts',
+    ];
+
+    for (const moduleId of blockedIds) {
+      expect(() =>
+        generateBundle(
+          {},
+          {
+            'assets/main.js': {
+              type: 'chunk',
+              modules: { [moduleId]: {} },
+            },
+          }
+        )
+      ).toThrow(/\[Vite Build Error\].*@yumeshelf\/library/);
+    }
+  });
+
+  it('orders @yumeshelf/library subpath aliases longest-prefix-first', () => {
+    const aliases = viteConfig.resolve?.alias as Record<string, string>;
+    const keys = Object.keys(aliases);
+    const identityIdx = keys.indexOf('@yumeshelf/library/identity');
+    const nodeIdx = keys.indexOf('@yumeshelf/library/node');
+    const rootIdx = keys.indexOf('@yumeshelf/library');
+
+    expect(identityIdx).toBeGreaterThanOrEqual(0);
+    expect(nodeIdx).toBeGreaterThanOrEqual(0);
+    expect(rootIdx).toBeGreaterThanOrEqual(0);
+    expect(identityIdx).toBeLessThan(rootIdx);
+    expect(nodeIdx).toBeLessThan(rootIdx);
+  });
 });

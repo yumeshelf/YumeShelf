@@ -50,6 +50,9 @@ export default defineConfig({
       '@yumeshelf/playtime': path.resolve(__dirname, 'packages/yume-playtime/src/index.ts'),
       '@yumeshelf/i18n/node': path.resolve(__dirname, 'packages/yume-i18n/src/node.ts'),
       '@yumeshelf/i18n': path.resolve(__dirname, 'packages/yume-i18n/src/index.ts'),
+      '@yumeshelf/library/identity': path.resolve(__dirname, 'packages/yume-library/src/identity/index.ts'),
+      '@yumeshelf/library/node': path.resolve(__dirname, 'packages/yume-library/src/node.ts'),
+      '@yumeshelf/library': path.resolve(__dirname, 'packages/yume-library/src/index.ts'),
     },
   },
 });
