@@ -25,7 +25,14 @@
       "import": "./dist/bergamot.js",
       "require": "./dist/bergamot.cjs",
       "default": "./dist/bergamot.js"
-    }
+    },
+    "./file-cache": {
+      "types": "./dist/file-cache/index.d.ts",
+      "import": "./dist/file-cache.js",
+      "require": "./dist/file-cache.cjs",
+      "default": "./dist/file-cache.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"

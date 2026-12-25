@@ -6,6 +6,7 @@ export default defineConfig({
     types: 'src/types.ts',
     retry: 'src/retry.ts',
     bergamot: 'src/bergamot/index.ts',
+    'file-cache': 'src/file-cache/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: false,

@@ -41,6 +41,7 @@ export default defineConfig({
       '@yumeshelf/engine/types': path.resolve(__dirname, 'packages/yume-engine/src/types.ts'),
       '@yumeshelf/engine': path.resolve(__dirname, 'packages/yume-engine/src/index.ts'),
       '@yumeshelf/translator/bergamot': path.resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
+      '@yumeshelf/translator/file-cache': path.resolve(__dirname, 'packages/yume-translator/src/file-cache/index.ts'),
       '@yumeshelf/translator/types': path.resolve(__dirname, 'packages/yume-translator/src/types.ts'),
       '@yumeshelf/translator': path.resolve(__dirname, 'packages/yume-translator/src/index.ts'),
       '@yumeshelf/addons/capabilities': path.resolve(__dirname, 'packages/yume-addons/src/capabilities.ts'),
