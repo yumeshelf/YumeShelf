@@ -666,7 +666,7 @@ export function planBergamotRoute(
   sourceLang: string,
   targetLang: string,
   installedPairIds: ReadonlySet<string> | readonly string[],
-  manifest: readonly BergamotModelManifestEntry[] = BERGAMOT_MODEL_MANIFEST
+  manifest: readonly Pick<BergamotModelManifestEntry, 'pairId'>[] = BERGAMOT_MODEL_MANIFEST
 ): BergamotRoutePlan {
   const src = normalizeLangPrimarySubtag(sourceLang);
   const tgt = normalizeLangPrimarySubtag(targetLang);

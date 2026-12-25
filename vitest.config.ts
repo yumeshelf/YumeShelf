@@ -40,6 +40,7 @@ export default defineConfig({
       '@yumeshelf/engine/save-patch': path.resolve(__dirname, 'packages/yume-engine/src/save-patch/index.ts'),
       '@yumeshelf/engine/types': path.resolve(__dirname, 'packages/yume-engine/src/types.ts'),
       '@yumeshelf/engine': path.resolve(__dirname, 'packages/yume-engine/src/index.ts'),
+      '@yumeshelf/translator/bergamot-manifest': path.resolve(__dirname, 'packages/yume-translator/src/bergamot/manifest-browser.ts'),
       '@yumeshelf/translator/bergamot': path.resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
       '@yumeshelf/translator/file-cache': path.resolve(__dirname, 'packages/yume-translator/src/file-cache/index.ts'),
       '@yumeshelf/translator/types': path.resolve(__dirname, 'packages/yume-translator/src/types.ts'),

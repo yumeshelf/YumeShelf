@@ -20,6 +20,7 @@
       "@yumeshelf/engine/save-patch": ["./packages/yume-engine/src/save-patch/index.ts"],
       "@yumeshelf/engine/types": ["./packages/yume-engine/src/types.ts"],
       "@yumeshelf/engine": ["./packages/yume-engine/src/index.ts"],
+      "@yumeshelf/translator/bergamot-manifest": ["./packages/yume-translator/src/bergamot/manifest-browser.ts"],
       "@yumeshelf/translator/bergamot": ["./packages/yume-translator/src/bergamot/index.ts"],
       "@yumeshelf/translator/file-cache": ["./packages/yume-translator/src/file-cache/index.ts"],
       "@yumeshelf/translator/types": ["./packages/yume-translator/src/types.ts"],

@@ -20,6 +20,12 @@
       "require": "./dist/types.cjs",
       "default": "./dist/types.js"
     },
+    "./bergamot-manifest": {
+      "types": "./dist/bergamot/manifest-browser.d.ts",
+      "import": "./dist/bergamot-manifest.js",
+      "require": "./dist/bergamot-manifest.cjs",
+      "default": "./dist/bergamot-manifest.js"
+    },
     "./bergamot": {
       "types": "./dist/bergamot/index.d.ts",
       "import": "./dist/bergamot.js",

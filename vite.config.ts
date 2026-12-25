@@ -30,7 +30,11 @@ export default defineConfig({
                                 normalized === 'packages/yume-engine/src/save-codecs/update-key.ts' ||
                                 normalized.endsWith('/packages/yume-engine/src/save-codecs/update-key.ts') ||
                                 normalized === 'packages/yume-engine/src/save-codecs/sanitize.ts' ||
-                                normalized.endsWith('/packages/yume-engine/src/save-codecs/sanitize.ts')
+                                normalized.endsWith('/packages/yume-engine/src/save-codecs/sanitize.ts') ||
+                                normalized === 'packages/yume-translator/src/bergamot/manifest-browser.ts' ||
+                                normalized.endsWith('/packages/yume-translator/src/bergamot/manifest-browser.ts') ||
+                                normalized === 'packages/yume-translator/src/bergamot/model-manifest.ts' ||
+                                normalized.endsWith('/packages/yume-translator/src/bergamot/model-manifest.ts')
                             ) {
                                 return false;
                             }
@@ -60,6 +64,7 @@ export default defineConfig({
             '@yumeshelf/engine/save-patch': resolve(__dirname, 'packages/yume-engine/src/save-patch/index.ts'),
             '@yumeshelf/engine/types': resolve(__dirname, 'packages/yume-engine/src/types.ts'),
             '@yumeshelf/engine': resolve(__dirname, 'packages/yume-engine/src/index.ts'),
+            '@yumeshelf/translator/bergamot-manifest': resolve(__dirname, 'packages/yume-translator/src/bergamot/manifest-browser.ts'),
             '@yumeshelf/translator/bergamot': resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
             '@yumeshelf/translator/file-cache': resolve(__dirname, 'packages/yume-translator/src/file-cache/index.ts'),
             '@yumeshelf/translator/types': resolve(__dirname, 'packages/yume-translator/src/types.ts'),
