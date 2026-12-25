@@ -120,33 +120,21 @@ export async function calculateDirectorySize(
       }
 
       const subdirs: string[] = [];
-      const filesToStat: string[] = [];
 
-      for (const name of entries) {
+      await runWithConcurrencyLimit(entries, STAT_CONCURRENCY_LIMIT, async (name) => {
         const fullPath = path.join(currentDir, name).replace(/\\/g, '/');
         try {
           const s = await effectiveFs.stat(fullPath);
           if (s.isDirectory()) {
             subdirs.push(fullPath);
           } else if (s.isFile()) {
-            filesToStat.push(fullPath);
+            totalSize += s.size;
+            fileCount++;
           }
         } catch {
           // Ignore per-entry stat errors
         }
-      }
-
-      if (filesToStat.length > 0) {
-        await runWithConcurrencyLimit(filesToStat, STAT_CONCURRENCY_LIMIT, async (filePath) => {
-          try {
-            const s = await effectiveFs.stat(filePath);
-            totalSize += s.size;
-            fileCount++;
-          } catch {
-            // Ignore
-          }
-        });
-      }
+      });
 
       for (const subdir of subdirs) {
         await walkCustom(subdir);
