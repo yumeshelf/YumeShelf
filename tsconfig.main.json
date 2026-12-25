@@ -6,6 +6,7 @@
     "outDir": "dist",
     "rootDir": "src",
     "noEmit": false,
+    "noEmitOnError": true,
     "allowImportingTsExtensions": false,
     "isolatedModules": false,
     "types": ["node"],
