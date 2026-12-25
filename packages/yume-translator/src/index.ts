@@ -1,4 +1,11 @@
 export {
+  BERGAMOT_DEFAULT_IDLE_TIMEOUT_MS,
+  BERGAMOT_MAX_IDLE_TIMEOUT_MS,
+  BERGAMOT_MIN_IDLE_TIMEOUT_MS,
+  VALID_TRANSLATION_PROVIDERS,
+  normalizeSaveEditorTranslationConfig,
+} from './config-normalizer.js';
+export {
   TranslationError,
   redactErrorCause,
   redactSecrets,
@@ -8,6 +15,17 @@ export {
   createTranslationProvider,
   type CreateTranslationProviderDeps,
 } from './factory.js';
+export {
+  SaveEditorTranslationOrchestrator,
+  createSaveEditorTranslationOrchestrator,
+  type SaveEditorTranslationOrchestratorLibraryPort,
+  type SaveEditorTranslationOrchestratorOptions,
+  type TestProviderResult,
+  type TranslateBatchRequestOptions,
+  type TranslationConfigStatus,
+  type TranslationSecretStorePort,
+  type UpdateTranslationConfigPatch,
+} from './orchestrator.js';
 export { DEFAULT_BATCH_TIMEOUT_MS, TranslationPipeline } from './pipeline.js';
 export {
   classifyScriptBucket,
@@ -31,8 +49,14 @@ export {
 export type {
   ProviderBatchLimits,
   SaveEditorTranslationConfig,
+  SecretPersistenceMode,
+  SecretProviderId,
   TranslateBatchOptions,
   TranslationCache,
+  TranslationCacheFlushResult,
+  TranslationCacheLanguageStats,
+  TranslationCacheStats,
+  TranslationCacheWithStatsPort,
   TranslationErrorCode,
   TranslationLogger,
   TranslationPipelineOptions,
@@ -40,4 +64,5 @@ export type {
   TranslationProvider,
   TranslationProviderId,
   TranslationProviderSecrets,
+  TranslationSecretStatus,
 } from './types.js';
