@@ -12,6 +12,28 @@ export function isDotNetBinaryFormatterMagic(headerBytes: Buffer): boolean {
   );
 }
 
+/**
+ * Returns true when `headerBytes` matches the Hikari Sky XOR-LCG `finfo.bin` header
+ * (uint32 LE length XOR `0xd37ca24e` equals `totalByteLength ?? headerBytes.length`).
+ */
+export function isHikariSkyFinfoMagic(
+  headerBytes: Buffer,
+  totalByteLength?: number
+): boolean {
+  if (!Buffer.isBuffer(headerBytes) || headerBytes.length < 8) {
+    return false;
+  }
+  const expectedLength = totalByteLength ?? headerBytes.length;
+  if (
+    !Number.isInteger(expectedLength) ||
+    expectedLength < 8 ||
+    expectedLength < headerBytes.length
+  ) {
+    return false;
+  }
+  return ((headerBytes.readUInt32LE(0) ^ 0xd37ca24e) >>> 0) === expectedLength;
+}
+
 const NON_ES3_BINARY_MAGICS: readonly Buffer[] = [
   // SQLite 3 database header
   Buffer.from('SQLite format 3', 'ascii'),
@@ -36,14 +58,21 @@ const RUBY_MARSHAL_TYPE_TAGS = new Set([
 /**
  * Returns true when `headerBytes` begins with a known non-ES3 binary format magic.
  * Used internally to prevent `.dat` / extensionless Unity saves from colliding with
- * BinaryFormatter, SQLite, AssetBundle, ZIP, RGSSAD, Ruby Marshal, Flash LSO, or GVAS files.
+ * BinaryFormatter, Hikari Sky finfo, SQLite, AssetBundle, ZIP, RGSSAD, Ruby Marshal, Flash LSO, or GVAS files.
  */
-export function isNonEs3BinaryMagic(headerBytes: Buffer): boolean {
+export function isNonEs3BinaryMagic(
+  headerBytes: Buffer,
+  totalByteLength?: number
+): boolean {
   if (!Buffer.isBuffer(headerBytes) || headerBytes.length < 3) {
     return false;
   }
 
   if (isDotNetBinaryFormatterMagic(headerBytes)) {
+    return true;
+  }
+
+  if (isHikariSkyFinfoMagic(headerBytes, totalByteLength)) {
     return true;
   }
 

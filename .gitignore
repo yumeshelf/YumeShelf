@@ -34,7 +34,6 @@ __pycache__/
 *.bak.md
 scripts/test-*.js
 scripts/wolf-*.js
-scripts/save-converter/
 docs/changelogs/
 docs/Report.md
 .env

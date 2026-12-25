@@ -127,6 +127,10 @@ import {
   parseUnityJsonWithNonFinite,
   stringifyUnityJsonWithNonFinite,
   type UnityNonFiniteJsonOptions,
+  UnityBinaryFormatterSaveCodec,
+  isHikariSkyFinfoMagic,
+  NRBF_WIRE_META,
+  type NrbfWireMeta,
 } from './save-codecs/index.js';
 import {
   StalenessTracker,
@@ -204,6 +208,7 @@ export type {
   FungusVariableSlot,
   FungusDecodedVariableKey,
   UnityNonFiniteJsonOptions,
+  NrbfWireMeta,
   GameEngineType,
   ResolvedSaveDirectory,
   ResolveGameSaveFolderOptions,
@@ -229,6 +234,9 @@ export {
   decodeFungusVariableKey,
   parseUnityJsonWithNonFinite,
   stringifyUnityJsonWithNonFinite,
+  UnityBinaryFormatterSaveCodec,
+  isHikariSkyFinfoMagic,
+  NRBF_WIRE_META,
   profileToEngineType,
   mapStrategyToEngineType,
   resolveGameSaveFolder,

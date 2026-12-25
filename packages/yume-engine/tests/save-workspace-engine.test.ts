@@ -6,13 +6,16 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   DEFAULT_MAX_DECOMPRESSED_BYTES,
+  NRBF_WIRE_META,
   SaveCodecError,
   SaveMappingLoader,
   SaveWorkspaceEngine,
   UnityAesJsonSaveCodec,
+  UnityBinaryFormatterSaveCodec,
   UnityEs3SaveCodec,
   createNodeWritableFileSystem,
   formatSaveTooLargeCodecMessage,
+  isHikariSkyFinfoMagic,
   recoverFromEs3KeyFailure,
   sweepOrphanedTmpFiles,
   type EngineLogger,
@@ -132,25 +135,35 @@ function createMemoryWritableFs(opts: MemoryFsOptions = {}) {
   const renameCalls: Array<{ src: string; dest: string }> = [];
   const chmodCalls: Array<{ filePath: string; mode: number }> = [];
   const openCalls: string[] = [];
+  const readFileCalls: string[] = [];
+  const statCalls: string[] = [];
+  const openHandles: Array<{ filePath: string; readLengths: number[]; closed: boolean }> = [];
 
   const fileSystem: IWritableFileSystem = {
     async open(filePath: string) {
       openCalls.push(filePath);
       const entry = files.get(norm(filePath));
       if (!entry) throw makeErrno('ENOENT', `ENOENT: ${filePath}`);
+      const handleRecord = { filePath, readLengths: [] as number[], closed: false };
+      openHandles.push(handleRecord);
       return {
         async read(offset: number, length: number) {
+          handleRecord.readLengths.push(length);
           return Buffer.from(entry.data.subarray(offset, offset + length));
         },
-        async close() {},
+        async close() {
+          handleRecord.closed = true;
+        },
       };
     },
     async readFile(filePath: string, encoding?: BufferEncoding) {
+      readFileCalls.push(filePath);
       const entry = files.get(norm(filePath));
       if (!entry) throw makeErrno('ENOENT', `ENOENT: ${filePath}`);
       return encoding ? entry.data.toString(encoding) : Buffer.from(entry.data);
     },
     async stat(filePath: string) {
+      statCalls.push(filePath);
       const np = norm(filePath);
       if (dirs.has(np)) {
         return { size: 0, isDirectory: () => true, isFile: () => false, mtimeMs: defaultMtime };
@@ -296,6 +309,9 @@ function createMemoryWritableFs(opts: MemoryFsOptions = {}) {
     renameCalls,
     chmodCalls,
     openCalls,
+    readFileCalls,
+    statCalls,
+    openHandles,
     getText(p: string) {
       return files.get(norm(p))?.data.toString('utf8');
     },
@@ -1284,5 +1300,412 @@ describe('SaveWorkspaceEngine', () => {
     const res = await engine.loadSave('g-aes', 'data.dat');
     assert.equal(res.strategy, 'unity-aes-json');
     assert.ok(matchedCount >= 0);
+  });
+
+  function buildSyntheticNrbfSave(gold: number, playerName: string): Buffer {
+    const lenPrefStr = (s: string) => {
+      const data = Buffer.from(s, 'utf8');
+      const lenBytes: number[] = [];
+      let n = data.length;
+      while (n >= 0x80) {
+        lenBytes.push((n & 0x7f) | 0x80);
+        n >>>= 7;
+      }
+      lenBytes.push(n & 0x7f);
+      return Buffer.concat([Buffer.from(lenBytes), data]);
+    };
+    const i32 = (v: number) => {
+      const b = Buffer.alloc(4);
+      b.writeInt32LE(v, 0);
+      return b;
+    };
+    return Buffer.concat([
+      Buffer.from([0x00]), i32(1), i32(-1), i32(1), i32(0),
+      Buffer.from([0x0c]), i32(2), lenPrefStr('Assembly-CSharp, Version=0.0.0.0'),
+      Buffer.from([0x05]),
+      i32(1), lenPrefStr('PlayerSaveData'), i32(2), lenPrefStr('gold'), lenPrefStr('name'),
+      Buffer.from([0, 1]), // Primitive, String
+      Buffer.from([8]), // Int32
+      i32(2), // libraryId
+      i32(gold),
+      Buffer.from([0x06]), i32(3), lenPrefStr(playerName),
+      Buffer.from([0x0b]),
+    ]);
+  }
+
+  function buildSyntheticFinfoSave(flags: string[]): Buffer {
+    const encodedFlags = flags.map((f) => Buffer.from(f, 'utf8'));
+    const totalBytes = 8 + encodedFlags.reduce((acc, b) => acc + 4 + b.length, 0);
+    const buf = Buffer.alloc(totalBytes);
+    buf.writeUInt32LE(flags.length >>> 0, 4);
+    let pos = 8;
+    for (const fb of encodedFlags) {
+      buf.writeUInt32LE(fb.length >>> 0, pos);
+      pos += 4;
+      fb.copy(buf, pos);
+      pos += fb.length;
+    }
+    buf.writeUInt32LE((totalBytes ^ 0xd37ca24e) >>> 0, 0);
+    let state = 2369738012 >>> 0;
+    for (let i = 4; i < totalBytes; i += 1) {
+      buf[i] ^= state & 0xff;
+      state = ((((state << 3) >>> 0) + 16701) ^ (state >>> 16)) >>> 0;
+    }
+    return buf;
+  }
+
+  const NRBF_MAGIC = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]);
+
+  it('reads originalBuffer from disk on non-surgical NRBF .bin full writes when NRBF_WIRE_META is stripped', async () => {
+    const savePath = path.join(saveDir, 'Save01.bin');
+    const rawNrbf = buildSyntheticNrbfSave(1234, 'Sayuki');
+    const mem = createMemoryWritableFs({ initialFiles: { [savePath]: rawNrbf } });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => makePaths({ engine: 'unity' }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    // Omitted originalBuffer
+    const loaded1 = await engine.loadSave('g-nrbf', 'Save01.bin');
+    const stripped1 = structuredClone(loaded1.data) as Record<string, unknown>;
+    assert.equal((stripped1 as Record<PropertyKey, unknown>)[NRBF_WIRE_META], undefined);
+    stripped1.gold = 9999;
+
+    mem.readFileCalls.length = 0;
+    const res1 = await engine.writeSave('g-nrbf', 'Save01.bin', stripped1, { createBackup: false });
+    assert.equal(res1.ok, true);
+    assert.ok(mem.readFileCalls.some((p) => path.resolve(p) === path.resolve(savePath)));
+    const dec1 = await UnityBinaryFormatterSaveCodec.decode(mem.files.get(path.resolve(savePath))!.data);
+    assert.equal(dec1.gold, 9999);
+    assert.equal(dec1.name, 'Sayuki');
+
+    // Empty 0-byte originalBuffer falls back to disk read
+    const stripped2 = structuredClone(dec1) as Record<string, unknown>;
+    assert.equal((stripped2 as Record<PropertyKey, unknown>)[NRBF_WIRE_META], undefined);
+    stripped2.gold = 5555;
+
+    mem.readFileCalls.length = 0;
+    const res2 = await engine.writeSave('g-nrbf', 'Save01.bin', stripped2, {
+      originalBuffer: Buffer.alloc(0),
+      createBackup: false,
+    });
+    assert.equal(res2.ok, true);
+    assert.ok(mem.readFileCalls.some((p) => path.resolve(p) === path.resolve(savePath)));
+    const dec2 = await UnityBinaryFormatterSaveCodec.decode(mem.files.get(path.resolve(savePath))!.data);
+    assert.equal(dec2.gold, 5555);
+    assert.equal(dec2.name, 'Sayuki');
+
+    // maxBytes enforcement on fallback read
+    await assert.rejects(
+      () =>
+        engine.writeSave('g-nrbf', 'Save01.bin', stripped2, {
+          maxBufferSizeBytes: 8,
+          createBackup: false,
+        }),
+      (err: unknown) => err instanceof Error && err.message.includes(formatSaveTooLargeCodecMessage(mem.files.get(path.resolve(savePath))!.data.length, 8, 'Save file'))
+    );
+  });
+
+  it('round-trips non-.bin Hikari Sky finfo.dat full writes via bounded header probe and enforces maxBufferSizeBytes', async () => {
+    const finfoPath = path.join(saveDir, 'finfo.dat');
+    const rawFinfo = buildSyntheticFinfoSave(['flag_alpha', 'flag_beta', 'flag_gamma']);
+    const mem = createMemoryWritableFs({ initialFiles: { [finfoPath]: rawFinfo } });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => makePaths({ engine: 'unity' }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    const loaded = await engine.loadSave('g-finfo', 'finfo.dat');
+    const stripped = structuredClone(loaded.data) as { $type: string; flag_map: string[] };
+    assert.equal((stripped as Record<PropertyKey, unknown>)[NRBF_WIRE_META], undefined);
+    stripped.flag_map[1] = 'flag_beta_mutated';
+
+    mem.openHandles.length = 0;
+    mem.readFileCalls.length = 0;
+    const res = await engine.writeSave('g-finfo', 'finfo.dat', stripped, { createBackup: false });
+    assert.equal(res.ok, true);
+    assert.ok(mem.readFileCalls.some((p) => path.resolve(p) === path.resolve(finfoPath)));
+    const handles = mem.openHandles.filter((h) => path.resolve(h.filePath) === path.resolve(finfoPath));
+    assert.equal(handles.length, 1);
+    assert.ok(handles[0].closed);
+    assert.ok(handles[0].readLengths.every((len) => len <= 4096));
+
+    const updatedBytes = mem.files.get(path.resolve(finfoPath))!.data;
+    assert.equal(isHikariSkyFinfoMagic(updatedBytes), true);
+    const redecoded = await UnityBinaryFormatterSaveCodec.decode(updatedBytes, { fileName: 'finfo.dat' });
+    assert.deepEqual(redecoded.flag_map, ['flag_alpha', 'flag_beta_mutated', 'flag_gamma']);
+
+    // Rejects with SAVE_TOO_LARGE when maxBufferSizeBytes is smaller than the on-disk file size
+    await assert.rejects(
+      () =>
+        engine.writeSave('g-finfo', 'finfo.dat', stripped, {
+          maxBufferSizeBytes: 12,
+          createBackup: false,
+        }),
+      (err: unknown) => err instanceof Error && /SAVE_TOO_LARGE:/.test(err.message)
+    );
+  });
+
+  it('rejects unsupported large .dat files using only a <=4096-byte prefix probe without calling readFile', async () => {
+    const datPath = path.join(saveDir, 'unknown.dat');
+    const garbage = Buffer.alloc(8192, 0xab);
+    const mem = createMemoryWritableFs({ initialFiles: { [datPath]: garbage } });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => makePaths({ engine: 'unity' }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    await assert.rejects(
+      () =>
+        engine.writeSave(
+          'g-unknown',
+          'unknown.dat',
+          { foo: 'bar' },
+          { maxBufferSizeBytes: 16, createBackup: false }
+        ),
+      (err: unknown) => err instanceof Error && /Unsupported save file format/i.test(err.message)
+    );
+
+    const handles = mem.openHandles.filter((h) => path.resolve(h.filePath) === path.resolve(datPath));
+    assert.equal(handles.length, 1);
+    assert.ok(handles[0].closed);
+    assert.ok(handles[0].readLengths.length >= 1);
+    assert.ok(handles[0].readLengths.every((len) => len <= 4096));
+    assert.equal(
+      mem.readFileCalls.filter((p) => path.resolve(p) === path.resolve(datPath)).length,
+      0
+    );
+  });
+
+  it('skips disk fallback reads when NRBF_WIRE_META is live and options.originalBuffer is omitted', async () => {
+    const savePath = path.join(saveDir, 'Save01.bin');
+    const rawNrbf = buildSyntheticNrbfSave(100, 'Rin');
+    const decoded = await UnityBinaryFormatterSaveCodec.decode(rawNrbf);
+    assert.ok(Boolean((decoded as Record<PropertyKey, unknown>)[NRBF_WIRE_META]));
+    decoded.gold = 250;
+
+    const mem = createMemoryWritableFs({ initialFiles: { [savePath]: rawNrbf } });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => makePaths({ engine: 'unity' }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    const res = await engine.writeSave('g-meta', 'Save01.bin', decoded, { createBackup: false });
+    assert.equal(res.ok, true);
+    assert.equal(
+      mem.openCalls.filter((p) => path.resolve(p) === path.resolve(savePath)).length,
+      0
+    );
+    assert.equal(
+      mem.statCalls.filter((p) => path.resolve(p) === path.resolve(savePath)).length,
+      0
+    );
+    assert.equal(
+      mem.readFileCalls.filter((p) => path.resolve(p) === path.resolve(savePath)).length,
+      0
+    );
+
+    const redecoded = await UnityBinaryFormatterSaveCodec.decode(
+      mem.files.get(path.resolve(savePath))!.data
+    );
+    assert.equal(redecoded.gold, 250);
+    assert.equal(redecoded.name, 'Rin');
+  });
+
+  it('routes stripped NRBF/finfo writes to unity-binary-formatter and preserves unity-aes-json when unityAesKey is supplied or cached', async () => {
+    const keyHex = '0123456789abcdef0123456789abcdef';
+    const ivHex = 'fedcba9876543210fedcba9876543210';
+    const descriptor = {
+      keyHex,
+      ivHex,
+      algorithm: 'aes-128-cbc' as const,
+      ivMode: 'fixed-iv' as const,
+      encoding: 'base64' as const,
+    };
+    const nrbfPath = path.join(saveDir, 'Save01.bin');
+    const finfoPath = path.join(saveDir, 'finfo.dat');
+    const aesPath = path.join(saveDir, 'data.dat');
+    const rawNrbf = buildSyntheticNrbfSave(300, 'Akari');
+    const rawFinfo = buildSyntheticFinfoSave(['f0', 'f1', 'f2']);
+    const rawAes = await UnityAesJsonSaveCodec.encode(
+      { gold: 77 },
+      { options: { unityAesKey: descriptor, engine: 'unity' } }
+    );
+
+    const mem = createMemoryWritableFs({
+      initialFiles: {
+        [nrbfPath]: rawNrbf,
+        [finfoPath]: rawFinfo,
+        [aesPath]: rawAes,
+        [exePath]: 'MZ',
+      },
+    });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => makePaths({ exePath, engine: 'unity' }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    // Populate #unityAesKeyCache via loadSave on data.dat
+    await engine.loadSave('g-mixed', 'data.dat', { unityAesKey: descriptor });
+
+    // (a1) .bin NRBF with stripped meta + cached unityAesKey
+    const nrbfStripped = structuredClone(
+      (await UnityBinaryFormatterSaveCodec.decode(rawNrbf)) as Record<string, unknown>
+    );
+    nrbfStripped.gold = 400;
+    mem.openHandles.length = 0;
+    const nrbfRes = await engine.writeSave('g-mixed', 'Save01.bin', nrbfStripped, {
+      createBackup: false,
+    });
+    assert.equal(nrbfRes.ok, true);
+    const nrbfOut = mem.files.get(path.resolve(nrbfPath))!.data;
+    assert.ok(nrbfOut.subarray(0, NRBF_MAGIC.length).equals(NRBF_MAGIC));
+    const nrbfDec = await UnityBinaryFormatterSaveCodec.decode(nrbfOut);
+    assert.equal(nrbfDec.gold, 400);
+    assert.equal(nrbfDec.name, 'Akari');
+
+    // (a2) non-.bin finfo.dat with stripped meta + cached unityAesKey (and also explicit unityAesKey)
+    const finfoStripped = structuredClone(
+      (await UnityBinaryFormatterSaveCodec.decode(rawFinfo, { fileName: 'finfo.dat' })) as {
+        $type: string;
+        flag_map: string[];
+      }
+    );
+    finfoStripped.flag_map[0] = 'f0_cached';
+    mem.openHandles.length = 0;
+    const finfoRes1 = await engine.writeSave('g-mixed', 'finfo.dat', finfoStripped, {
+      createBackup: false,
+    });
+    assert.equal(finfoRes1.ok, true);
+    const finfoHandles = mem.openHandles.filter(
+      (h) => path.resolve(h.filePath) === path.resolve(finfoPath)
+    );
+    assert.equal(finfoHandles.length, 1);
+    assert.ok(finfoHandles[0].closed);
+    assert.ok(finfoHandles[0].readLengths.every((len) => len <= 4096));
+    const finfoOut1 = mem.files.get(path.resolve(finfoPath))!.data;
+    assert.equal(isHikariSkyFinfoMagic(finfoOut1), true);
+    const finfoDec1 = await UnityBinaryFormatterSaveCodec.decode(finfoOut1, {
+      fileName: 'finfo.dat',
+    });
+    assert.deepEqual(finfoDec1.flag_map, ['f0_cached', 'f1', 'f2']);
+
+    finfoStripped.flag_map[2] = 'f2_explicit';
+    const finfoRes2 = await engine.writeSave('g-mixed', 'finfo.dat', finfoStripped, {
+      unityAesKey: descriptor,
+      createBackup: false,
+    });
+    assert.equal(finfoRes2.ok, true);
+    const finfoDec2 = await UnityBinaryFormatterSaveCodec.decode(
+      mem.files.get(path.resolve(finfoPath))!.data,
+      { fileName: 'finfo.dat' }
+    );
+    assert.deepEqual(finfoDec2.flag_map, ['f0_cached', 'f1', 'f2_explicit']);
+
+    // (b) genuine unity-aes-json data.dat still routes to unity-aes-json without readFile
+    mem.openHandles.length = 0;
+    mem.readFileCalls.length = 0;
+    const aesRes = await engine.writeSave(
+      'g-mixed',
+      'data.dat',
+      { gold: 188 },
+      { unityAesKey: descriptor, createBackup: false }
+    );
+    assert.equal(aesRes.ok, true);
+    assert.equal(
+      mem.readFileCalls.filter((p) => path.resolve(p) === path.resolve(aesPath)).length,
+      0
+    );
+    const aesHandles = mem.openHandles.filter(
+      (h) => path.resolve(h.filePath) === path.resolve(aesPath)
+    );
+    assert.equal(aesHandles.length, 1);
+    assert.ok(aesHandles[0].closed);
+    assert.ok(aesHandles[0].readLengths.every((len) => len <= 4096));
+    const aesLoaded = await engine.loadSave('g-mixed', 'data.dat', { unityAesKey: descriptor });
+    assert.equal(aesLoaded.strategy, 'unity-aes-json');
+    assert.equal((aesLoaded.data as { gold: number }).gold, 188);
+  });
+
+  it('routes non-.bin finfo.dat with caller-supplied non-empty originalBuffer and no unityAesKey in memory with zero disk fallback I/O', async () => {
+    const rawFinfo = buildSyntheticFinfoSave(['orig_a', 'orig_b']);
+    const stripped = structuredClone(
+      (await UnityBinaryFormatterSaveCodec.decode(rawFinfo, { fileName: 'finfo.dat' })) as {
+        $type: string;
+        flag_map: string[];
+      }
+    );
+    assert.equal((stripped as Record<PropertyKey, unknown>)[NRBF_WIRE_META], undefined);
+    stripped.flag_map[0] = 'mem_a';
+
+    // Case 1: savePath does not yet exist on disk
+    const newFinfoPath = path.join(saveDir, 'new_finfo.dat');
+    const memNew = createMemoryWritableFs();
+    const engineNew = new SaveWorkspaceEngine({
+      getGamePaths: async () => makePaths({ engine: 'unity' }),
+      customMappingDir: mappingDir,
+      fileSystem: memNew.fileSystem,
+    });
+    const resNew = await engineNew.writeSave('g-mem-new', 'new_finfo.dat', stripped, {
+      originalBuffer: rawFinfo,
+      createBackup: false,
+    });
+    assert.equal(resNew.ok, true);
+    assert.equal(
+      memNew.openCalls.filter((p) => path.resolve(p) === path.resolve(newFinfoPath)).length,
+      0
+    );
+    assert.equal(
+      memNew.statCalls.filter((p) => path.resolve(p) === path.resolve(newFinfoPath)).length,
+      0
+    );
+    assert.equal(
+      memNew.readFileCalls.filter((p) => path.resolve(p) === path.resolve(newFinfoPath)).length,
+      0
+    );
+    const decNew = await UnityBinaryFormatterSaveCodec.decode(
+      memNew.files.get(path.resolve(newFinfoPath))!.data,
+      { fileName: 'new_finfo.dat' }
+    );
+    assert.deepEqual(decNew.flag_map, ['mem_a', 'orig_b']);
+
+    // Case 2: savePath already exists on disk
+    const existingFinfoPath = path.join(saveDir, 'existing_finfo.dat');
+    const memExisting = createMemoryWritableFs({
+      initialFiles: { [existingFinfoPath]: buildSyntheticFinfoSave(['disk_a', 'disk_b']) },
+    });
+    const engineExisting = new SaveWorkspaceEngine({
+      getGamePaths: async () => makePaths({ engine: 'unity' }),
+      customMappingDir: mappingDir,
+      fileSystem: memExisting.fileSystem,
+    });
+    stripped.flag_map[1] = 'mem_b';
+    const resExisting = await engineExisting.writeSave('g-mem-existing', 'existing_finfo.dat', stripped, {
+      originalBuffer: rawFinfo,
+      createBackup: false,
+    });
+    assert.equal(resExisting.ok, true);
+    assert.equal(
+      memExisting.openCalls.filter((p) => path.resolve(p) === path.resolve(existingFinfoPath)).length,
+      0
+    );
+    assert.equal(
+      memExisting.statCalls.filter((p) => path.resolve(p) === path.resolve(existingFinfoPath)).length,
+      0
+    );
+    assert.equal(
+      memExisting.readFileCalls.filter((p) => path.resolve(p) === path.resolve(existingFinfoPath)).length,
+      0
+    );
+    const decExisting = await UnityBinaryFormatterSaveCodec.decode(
+      memExisting.files.get(path.resolve(existingFinfoPath))!.data,
+      { fileName: 'existing_finfo.dat' }
+    );
+    assert.deepEqual(decExisting.flag_map, ['mem_a', 'mem_b']);
   });
 });

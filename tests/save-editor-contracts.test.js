@@ -5,9 +5,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { YumeEngine, SaveWorkspaceEngine, createNodeWritableFileSystem } = require('@yumeshelf/engine');
-const unityMonoBin = require('../dist/main/save-editor/formats/unity-mono-bin').default;
 
-// 1. Core Format Strategies routed via @yumeshelf/engine (+ unity-mono-bin override until 30.2)
+// 1. Core Format Strategies routed via @yumeshelf/engine
 const makeEngineFormat = (strategyName) => ({
     match: (fileName, rawData, jsonData, options) =>
         YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === strategyName,
@@ -21,7 +20,7 @@ const formats = {
     'rpg-maker-mz': makeEngineFormat('rpg-maker-mz'),
     'rpg-wolf-sav': makeEngineFormat('wolf-sav'),
     'renpy': makeEngineFormat('renpy-pickle'),
-    'unity-mono-bin': unityMonoBin,
+    'unity-binary-formatter': makeEngineFormat('unity-binary-formatter'),
     'pure-json': makeEngineFormat('pure-json'),
     'simple-keyed-json': makeEngineFormat('keyed-json'),
     'bakin-sgs': makeEngineFormat('bakin-sgs'),
@@ -148,8 +147,8 @@ test('RenPy and Unity Format Contracts - File Matching Rules', () => {
     assert.equal(formats['renpy'].match('1-LT1.save'), true);
     assert.equal(formats['renpy'].match('1-LT1.sav'), false);
     
-    assert.equal(formats['unity-mono-bin'].match('global_save.bin'), true);
-    assert.equal(formats['unity-mono-bin'].match('global_save.sav'), false);
+    assert.equal(formats['unity-binary-formatter'].match('global_save.bin'), true);
+    assert.equal(formats['unity-binary-formatter'].match('global_save.sav'), false);
 });
 
 test('Pure JSON Save Format Contract - Plain JSON parsing and round-trip', async () => {

@@ -3,6 +3,8 @@ import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { formatSaveTooLargeCodecMessage, SaveCodecError } from '../saves/errors.js';
 import {
+  NRBF_WIRE_META,
+  UNITY_AES_JSON_WIRE_META,
   applySaveUpdates,
   decodeSaveFile,
   detectSaveStrategy,
@@ -10,6 +12,7 @@ import {
   extractSaveSchema,
   extractUnityEs3PasswordCandidates,
   isCandidateSaveFile,
+  isHikariSkyFinfoMagic,
   isSupportedSaveFile,
   isUnitySniffableSaveName,
   loadRpgMakerMvMzMetadata,
@@ -19,6 +22,7 @@ import {
   normalizeSaveStrategy,
   type UnityAesKeyDescriptor,
 } from '../save-codecs/index.js';
+import { isDotNetBinaryFormatterMagic } from '../save-codecs/binary-magic.js';
 import { safeLog } from '../save-codecs/safe-log.js';
 import {
   DEFAULT_MAX_DECOMPRESSED_BYTES,
@@ -993,12 +997,89 @@ export class SaveWorkspaceEngine {
           onUnityAesKeyMatched,
           logger: activeLogger,
         };
-        const { override, strategy } = this.findFormatWithStrategy(
-          fileName,
-          undefined,
-          updatesOrData,
-          encodeContext
-        );
+        const hasNrbfWireMeta =
+          updatesOrData !== null &&
+          typeof updatesOrData === 'object' &&
+          Boolean((updatesOrData as Record<PropertyKey, unknown>)[NRBF_WIRE_META]);
+        const hasUnityAesJsonWireMeta =
+          updatesOrData !== null &&
+          typeof updatesOrData === 'object' &&
+          Boolean((updatesOrData as Record<PropertyKey, unknown>)[UNITY_AES_JSON_WIRE_META]);
+        const hasOriginalBuffer =
+          Buffer.isBuffer(encodeContext.originalBuffer) && encodeContext.originalBuffer.length > 0;
+        let strategy = detectSaveStrategy(fileName, undefined, updatesOrData, encodeContext);
+        const isBufferlessAesFallback =
+          strategy === 'unity-aes-json' && !hasUnityAesJsonWireMeta && Boolean(encodeContext.unityAesKey);
+        let existingStat:
+          | { size: number; isDirectory(): boolean; isFile(): boolean; mtimeMs?: number }
+          | undefined;
+
+        if (
+          hasOriginalBuffer &&
+          (strategy === null || isBufferlessAesFallback) &&
+          (isDotNetBinaryFormatterMagic(encodeContext.originalBuffer!) ||
+            isHikariSkyFinfoMagic(encodeContext.originalBuffer!))
+        ) {
+          strategy = 'unity-binary-formatter';
+        } else if (
+          (strategy === null || (!hasNrbfWireMeta && !hasOriginalBuffer && isBufferlessAesFallback)) &&
+          (await this.fileSystem.exists(savePath))
+        ) {
+          existingStat = await this.fileSystem.stat(savePath);
+          if (!existingStat.isFile()) {
+            throw new Error(`Target save path is not a regular file: ${fileName}`);
+          }
+          if (existingStat.size >= 8) {
+            const toRead = Math.min(existingStat.size, 4096);
+            let handle: IFileHandle | null = null;
+            let headerSlice: Buffer = Buffer.alloc(0);
+            try {
+              handle = await this.fileSystem.open(savePath);
+              headerSlice = await handle.read(0, toRead);
+            } finally {
+              await handle?.close().catch(() => {});
+            }
+            if (
+              isDotNetBinaryFormatterMagic(headerSlice) ||
+              isHikariSkyFinfoMagic(headerSlice, existingStat.size)
+            ) {
+              strategy = 'unity-binary-formatter';
+            }
+          }
+        }
+
+        if (
+          strategy === 'unity-binary-formatter' &&
+          !hasNrbfWireMeta &&
+          !hasOriginalBuffer &&
+          (existingStat !== undefined || (await this.fileSystem.exists(savePath)))
+        ) {
+          const stat = existingStat ?? (await this.fileSystem.stat(savePath));
+          if (!stat.isFile()) {
+            throw new Error(`Target save path is not a regular file: ${fileName}`);
+          }
+          const maxBytes = resolveMaxBufferSizeBytes(
+            safeWriteOptions.maxBufferSizeBytes,
+            safeWriteOptions.allowLargeSaves
+          );
+          if (maxBytes !== undefined && stat.size > maxBytes) {
+            throw new Error(formatSaveTooLargeCodecMessage(stat.size, maxBytes, 'Save file'));
+          }
+          const rawBufferForFallback = toBuffer(await this.fileSystem.readFile(savePath));
+          if (maxBytes !== undefined && rawBufferForFallback.length > maxBytes) {
+            throw new Error(
+              formatSaveTooLargeCodecMessage(rawBufferForFallback.length, maxBytes, 'Save file')
+            );
+          }
+          if (rawBufferForFallback.length > 0) {
+            encodeContext.originalBuffer = rawBufferForFallback;
+          }
+        }
+
+        if (!strategy) {
+          throw new Error(`Unsupported save file format for file: ${fileName}`);
+        }
+        const override = this.strategyOverrides[strategy];
         const cleanData = this.sanitizeSaveData(updatesOrData);
         outputBuffer = await this.encodeWithStrategy(
           strategy,

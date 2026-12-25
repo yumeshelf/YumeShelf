@@ -436,12 +436,11 @@ test('Cross-Platform Save Resolver (macOS): Unreal resolves Epic Application Sup
     });
 });
 
-test('Save Editor Drivers: unityMonoBin and renpy format contracts', async () => {
-    const unityMonoBin = require('../dist/main/save-editor/formats/unity-mono-bin').default;
+test('Save Editor Drivers: unity-binary-formatter and renpy format contracts', async () => {
     const { YumeEngine } = require('@yumeshelf/engine');
 
-    assert.equal(unityMonoBin.match('save.bin'), true);
-    assert.equal(unityMonoBin.match('save.rpgsave'), false);
+    assert.equal(YumeEngine.detectSaveStrategy('save.bin'), 'unity-binary-formatter');
+    assert.notEqual(YumeEngine.detectSaveStrategy('save.rpgsave'), 'unity-binary-formatter');
     assert.equal(YumeEngine.detectSaveStrategy('1-LT1.save'), 'renpy-pickle');
     assert.notEqual(YumeEngine.detectSaveStrategy('save.json'), 'renpy-pickle');
 });

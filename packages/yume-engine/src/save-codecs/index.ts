@@ -12,12 +12,17 @@ import { WolfSavSaveCodec } from './wolf-sav.js';
 import { RenpyPickleSaveCodec } from './renpy-pickle.js';
 import { BakinSgsSaveCodec } from './bakin-sgs.js';
 import { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
+import { NRBF_WIRE_META } from './nrbf-ast.js';
 import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
 import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
 import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
 import { UnityAesJsonSaveCodec, UNITY_AES_JSON_WIRE_META } from './unity-aes-json.js';
 import { UnityUtageSaveCodec, UTAGE_WIRE_META } from './unity-utage.js';
-import { isDotNetBinaryFormatterMagic, isNonEs3BinaryMagic } from './binary-magic.js';
+import {
+  isDotNetBinaryFormatterMagic,
+  isHikariSkyFinfoMagic,
+  isNonEs3BinaryMagic,
+} from './binary-magic.js';
 import { normalizeSaveEngineFamily } from './engine-family.js';
 import { sliceUtf8Safe } from './utf8-utils.js';
 import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
@@ -81,7 +86,9 @@ export * from './rpg-maker-mz.js';
 export * from './wolf-sav.js';
 export * from './renpy-pickle.js';
 export * from './bakin-sgs.js';
-export * from './unity-binary-formatter.js';
+export { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
+export { NRBF_WIRE_META, type NrbfWireMeta } from './nrbf-ast.js';
+export { isHikariSkyFinfoMagic } from './binary-magic.js';
 export * from './tinc-double-aes-json.js';
 export * from './flash-sol.js';
 export * from './unity-es3.js';
@@ -249,12 +256,14 @@ export function detectSaveStrategy(
   if (Boolean(jsonData?.[UTAGE_WIRE_META])) return 'unity-utage';
   if (Boolean(jsonData?.[RGSS_WIRE_META])) return 'rpg-maker-rgss';
   if (Boolean(jsonData?.[GVAS_WIRE_META])) return 'unreal-gvas';
+  if (Boolean(jsonData?.[NRBF_WIRE_META])) return 'unity-binary-formatter';
 
   // Tier 2: Positive binary magic (when validBuffer is present) & dedicated single-engine extensions
   if (validBuffer) {
     if (UnrealGvasSaveCodec.sniff(validBuffer)) return 'unreal-gvas';
     if (FlashSolSaveCodec.sniff(validBuffer)) return 'flash-sol';
     if (isDotNetBinaryFormatterMagic(validBuffer)) return 'unity-binary-formatter';
+    if (isHikariSkyFinfoMagic(validBuffer)) return 'unity-binary-formatter';
   }
 
   let baseName = '';
@@ -438,7 +447,12 @@ export function isCandidateSaveFile(
     return false;
   }
 
-  if (isNonEs3BinaryMagic(headerBytes)) {
+  const totalBytes =
+    typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
+      ? options.byteLength
+      : headerBytes.length;
+
+  if (isNonEs3BinaryMagic(headerBytes, totalBytes)) {
     return false;
   }
 
@@ -452,10 +466,6 @@ export function isCandidateSaveFile(
     return true;
   }
 
-  const totalBytes =
-    typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
-      ? options.byteLength
-      : headerBytes.length;
   const isTruncated = totalBytes > headerBytes.length;
 
   // Plain text / JSON ES3 ({...}) or Base64 Unity AES-JSON ciphertext
@@ -952,7 +962,10 @@ export async function applySaveUpdates(
   const mergedOptions: SaveCodecOptions = {
     ...restOptions,
     ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
-    originalBuffer: options?.originalBuffer ?? rawBuffer,
+    originalBuffer:
+      Buffer.isBuffer(options?.originalBuffer) && options.originalBuffer.length > 0
+        ? options.originalBuffer
+        : rawBuffer,
     maxBufferSizeBytes:
       options?.allowLargeSaves === true || options?.maxBufferSizeBytes === Number.POSITIVE_INFINITY
         ? Number.POSITIVE_INFINITY
