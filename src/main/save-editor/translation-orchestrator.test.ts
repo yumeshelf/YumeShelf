@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
 }));
 
 import { createSaveEditorService } from './index';
-import { FileTranslationCache } from './translation-cache';
+import { FileTranslationCache, createNodeTranslationCacheFs } from '@yumeshelf/translator/file-cache';
 import {
   TranslationSecretStore,
   type SafeStorageLike,
@@ -117,7 +117,7 @@ function createTestHarness(initialConfig: SaveEditorTranslationConfig = { provid
 
   const translationCache = new FileTranslationCache({
     translationsDir,
-    fsPromises: mem.promises as unknown as typeof fs.promises,
+    fileSystem: createNodeTranslationCacheFs(mem.promises as unknown as typeof fs.promises),
     nowProvider: () => 1700000000000,
   });
 
