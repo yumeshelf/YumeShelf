@@ -10,7 +10,6 @@ import {
   normalizeSaveEngineFamily,
   safeJsonParse,
   sweepOrphanedTmpFiles,
-  type CanonicalSaveStrategy,
   type EngineLogger,
   type SaveFormatOverride,
   type SaveUpdatesPayload,
@@ -21,7 +20,6 @@ import {
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { resilientRename } from '../core/resilient-rename';
 import { resolveEffectiveEngineExePath } from '../library-state/scanner';
-import unityMonoBin from './formats/unity-mono-bin';
 import { FileTranslationCache } from './translation-cache';
 
 export type { SaveFormatOverride, SaveWorkspaceLoadOptions, SaveWorkspaceWriteOptions };
@@ -96,10 +94,6 @@ export interface SaveEditorServiceConfig {
   fs?: typeof fs;
   platform?: NodeJS.Platform;
 }
-
-const DEFAULT_STRATEGY_OVERRIDES: Readonly<Partial<Record<CanonicalSaveStrategy, SaveFormatOverride>>> = {
-  'unity-binary-formatter': unityMonoBin,
-};
 
 const SENSITIVE_LOG_KEYS = new Set([
   'password',
@@ -319,7 +313,6 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     getGamePaths,
     customMappingDir,
     fileSystem: writableFs,
-    strategyOverrides: DEFAULT_STRATEGY_OVERRIDES,
     onPersistEs3Password: async (gameKey, password) => {
       await libraryState.setGameEs3Password?.(gameKey, password);
     },
