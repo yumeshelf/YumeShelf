@@ -6,6 +6,20 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.6.0] - 2026-12-25 — released
+
+### What Changed
+- Removed .NET runtime requirement for Unity Mono `.bin` saves.
+- Fixed Unity `.bin` save editing on Linux and macOS.
+- Reduced package size by removing bundled .NET DLLs.
+
+### For the Nerds
+- [save-codecs] Replaced `ModernSaveConverter.dll` subprocess execution with pure-TypeScript MS-NRBF AST (`nrbf-ast.ts`) and Hikari Sky XOR-LCG `finfo` (`hikari-sky-finfo.ts`) codecs in `@yumeshelf/engine`, with `NRBF_WIRE_META` and `finfo` header sniffing in `detectSaveStrategy`.
+- [save-editor] Deleted `src/main/save-editor/formats/unity-mono-bin.ts`, 3.4 MB of `.NET` blobs in `src/main/save-editor/bin/`, `scripts/save-converter/`, `DEFAULT_STRATEGY_OVERRIDES`, and `.dll` copy/unpack globs in `package.json`; kept legacy aliases in `STRATEGY_CANONICAL_MAP`.
+- [save-workspace] Added bounded header-probe strategy resolution and `originalBuffer` disk fallback for non-surgical Unity binary full writes when `NRBF_WIRE_META` is stripped over IPC.
+
+---
+
 ## [3.5.3] - 2026-12-24 — released
 
 ### What Changed
