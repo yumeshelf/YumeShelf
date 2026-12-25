@@ -6,6 +6,21 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.6.1] - 2026-12-25 — released
+
+### What Changed
+- Failed translation cache saves now report errors instead of failing silently.
+- Redacted user folder paths in translation cache and error logs.
+- Prevented corrupt translation cache backups from overwriting each other.
+
+### For the Nerds
+- [translator] Extracted `FileTranslationCache` behind `@yumeshelf/translator/file-cache` with injected `renameFn` (`resilientRename`), `TranslationLogger`, path sanitization across flush errors and logger contexts, per-language failure aggregation on `flush()`, bounded `maxEntriesPerLang` (default `50_000`), and monotonic `.corrupt.<now>.<seq>` quarantine suffixes.
+- [translator] Moved `normalizeSaveEditorTranslationConfig`, `VALID_TRANSLATION_PROVIDERS`, shared readonly secret/cache DTOs, and `SaveEditorTranslationOrchestrator` into `@yumeshelf/translator` with configurable flush/timeout thresholds, `sanitizeErrorMessage` before `redactSecrets`, and warning logs on failed periodic or final flushes; kept strict IPC patch validation in `save-editor.controller.ts`.
+- [bergamot] Added browser-safe `@yumeshelf/translator/bergamot-manifest` subpath (manifest lookup, pivot routing, 10-language search catalog, CJK preset helper, bounded queue with `shouldStop` and `AbortSignal` cleanup) with exact Vite allowlisting, keeping `model-manifest.ts` in place for add-on parity checks, and moved `BergamotModelPanel` and `BergamotLanguageCombobox` onto it.
+- [build] Relocated 42 Bergamot provider and model-manager tests into `@yumeshelf/translator` (`node:test`) and enabled `noEmitOnError` in `tsconfig.main.json`.
+
+---
+
 ## [3.6.0] - 2026-12-25 — released
 
 ### What Changed
