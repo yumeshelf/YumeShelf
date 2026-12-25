@@ -20,7 +20,8 @@ import {
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { resilientRename } from '../core/resilient-rename';
 import { resolveEffectiveEngineExePath } from '../library-state/scanner';
-import { FileTranslationCache } from './translation-cache';
+import { FileTranslationCache, createNodeTranslationCacheFs } from '@yumeshelf/translator/file-cache';
+import type { TranslationLogger } from '@yumeshelf/translator/types';
 
 export type { SaveFormatOverride, SaveWorkspaceLoadOptions, SaveWorkspaceWriteOptions };
 
@@ -210,8 +211,8 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
   const { libraryState, saveFolderResolver } = config;
   const fsImpl = resolveFsPromisesImpl(config.fsPromises ?? config.fs);
 
-  const engineLogger: EngineLogger = {
-    warn(message: string, context?: Record<string, unknown>) {
+  const engineLogger: EngineLogger & TranslationLogger = {
+    warn(message: string, context?: Readonly<Record<string, unknown>>) {
       const safeMsg = sanitizeUserPaths(message);
       if (context !== undefined) {
         console.warn(safeMsg, sanitizeLoggerContext(context));
@@ -219,7 +220,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
         console.warn(safeMsg);
       }
     },
-    error(message: string, context?: Record<string, unknown>) {
+    error(message: string, context?: Readonly<Record<string, unknown>>) {
       const safeMsg = sanitizeUserPaths(message);
       if (context !== undefined) {
         console.error(safeMsg, sanitizeLoggerContext(context));
@@ -325,7 +326,11 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     config.translationCache ??
     new FileTranslationCache({
       translationsDir,
-      fsPromises: fsImpl,
+      fileSystem: createNodeTranslationCacheFs(fsImpl, (src, dest) =>
+        resilientRename(src, dest, 5, 50, { promises: fsImpl })
+      ),
+      logger: engineLogger,
+      sanitizeErrorMessage: sanitizeUserPaths,
       nowProvider: config.nowProvider,
     });
 

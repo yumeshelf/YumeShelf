@@ -122,4 +122,84 @@ describe('ban-engine-runtime-in-renderer Vite guard', () => {
       ).toThrow(/\[Vite Build Error\]/);
     }
   });
+
+  it('allows exact @yumeshelf/translator bergamot manifest modules (POSIX and Windows paths)', () => {
+    const generateBundle = getGuardGenerateBundle();
+    const allowedIds = [
+      'packages/yume-translator/src/bergamot/manifest-browser.ts',
+      '/repo/packages/yume-translator/src/bergamot/manifest-browser.ts',
+      'packages\\yume-translator\\src\\bergamot\\manifest-browser.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-translator\\src\\bergamot\\manifest-browser.ts',
+      'packages/yume-translator/src/bergamot/model-manifest.ts',
+      '/repo/packages/yume-translator/src/bergamot/model-manifest.ts',
+      'packages\\yume-translator\\src\\bergamot\\model-manifest.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-translator\\src\\bergamot\\model-manifest.ts',
+    ];
+
+    for (const moduleId of allowedIds) {
+      expect(() =>
+        generateBundle(
+          {},
+          {
+            'assets/main.js': {
+              type: 'chunk',
+              modules: { [moduleId]: {} },
+            },
+          }
+        )
+      ).not.toThrow();
+    }
+  });
+
+  it('blocks @yumeshelf/translator root, /bergamot, /file-cache, worker/manager, and manifest lookalikes', () => {
+    const generateBundle = getGuardGenerateBundle();
+    const blockedIds = [
+      'packages/yume-translator/src/index.ts',
+      '/repo/packages/yume-translator/src/index.ts',
+      'packages/yume-translator/src/bergamot/index.ts',
+      '/repo/packages/yume-translator/src/bergamot/index.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-translator\\src\\bergamot\\index.ts',
+      'packages/yume-translator/src/file-cache/index.ts',
+      '/repo/packages/yume-translator/src/file-cache/index.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-translator\\src\\file-cache\\index.ts',
+      'packages/yume-translator/src/bergamot/bergamot-worker.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-translator\\src\\bergamot\\bergamot-worker.ts',
+      'packages/yume-translator/src/bergamot/model-manager.ts',
+      'D:\\Projects\\YumeShelf-Org\\YumeShelf\\packages\\yume-translator\\src\\bergamot\\model-manager.ts',
+      'packages/yume-translator/src/bergamot/manifest-browser.ts.bak',
+      '/repo/packages/yume-translator/src/bergamot/manifest-browser-extra.ts',
+      'packages/yume-translator/src/bergamot/model-manifest-extra.ts',
+      'evil-packages/yume-translator/src/bergamot/model-manifest.ts',
+    ];
+
+    for (const moduleId of blockedIds) {
+      expect(() =>
+        generateBundle(
+          {},
+          {
+            'assets/main.js': {
+              type: 'chunk',
+              modules: { [moduleId]: {} },
+            },
+          }
+        )
+      ).toThrow(/\[Vite Build Error\]/);
+    }
+  });
+
+  it('orders @yumeshelf/translator/bergamot-manifest alias before @yumeshelf/translator/bergamot', () => {
+    const aliases = viteConfig.resolve?.alias as Record<string, string>;
+    const keys = Object.keys(aliases);
+    const manifestIdx = keys.indexOf('@yumeshelf/translator/bergamot-manifest');
+    const bergamotIdx = keys.indexOf('@yumeshelf/translator/bergamot');
+    const fileCacheIdx = keys.indexOf('@yumeshelf/translator/file-cache');
+    const typesIdx = keys.indexOf('@yumeshelf/translator/types');
+    const rootIdx = keys.indexOf('@yumeshelf/translator');
+
+    expect(manifestIdx).toBeGreaterThanOrEqual(0);
+    expect(manifestIdx).toBeLessThan(bergamotIdx);
+    expect(bergamotIdx).toBeLessThan(fileCacheIdx);
+    expect(fileCacheIdx).toBeLessThan(typesIdx);
+    expect(typesIdx).toBeLessThan(rootIdx);
+  });
 });

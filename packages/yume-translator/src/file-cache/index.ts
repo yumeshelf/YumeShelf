@@ -1,35 +1,65 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isSuspiciousIdentityTranslation } from '@yumeshelf/translator';
-import type { TranslationCache } from '@yumeshelf/translator/types';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
-import { resilientRename } from '../core/resilient-rename';
+import { isSuspiciousIdentityTranslation } from '../script-classification.js';
+import type {
+  TranslationCacheFlushResult,
+  TranslationCacheLanguageStats,
+  TranslationCacheStats,
+  TranslationCacheWithStatsPort,
+  TranslationLogger,
+} from '../types.js';
+
+export type {
+  TranslationCacheFlushResult,
+  TranslationCacheLanguageStats,
+  TranslationCacheStats,
+  TranslationCacheWithStatsPort,
+} from '../types.js';
 
 export const DEFAULT_MAX_CACHE_ENTRIES_PER_LANG = 50_000;
 const CURRENT_SCHEMA_VERSION = 2;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const LANG_FILE_PATTERN = /^save_editor_translations_([a-zA-Z0-9_-]+)\.json$/;
 
+const NOOP_LOGGER: TranslationLogger = {
+  warn() {},
+  error() {},
+};
+
 export interface TranslationCacheEntry {
   v: string;
   t: number;
 }
 
-export interface TranslationCacheLanguageStats {
-  entries: number;
-  bytes: number;
+export interface ITranslationCacheWriteHandle {
+  writeFile(data: string | Uint8Array, encoding?: BufferEncoding): Promise<void>;
+  sync?(): Promise<void>;
+  close(): Promise<void>;
 }
 
-export interface TranslationCacheStats {
-  totalEntries: number;
-  totalBytes: number;
-  languages: Record<string, TranslationCacheLanguageStats>;
+export interface ITranslationCacheFileSystem {
+  exists(targetPath: string): Promise<boolean>;
+  readFile(filePath: string, encoding: BufferEncoding): Promise<string>;
+  openWrite(filePath: string, flags?: string): Promise<ITranslationCacheWriteHandle>;
+  mkdir(dirPath: string, options?: { recursive?: boolean }): Promise<void>;
+  rename(src: string, dest: string): Promise<void>;
+  unlink(filePath: string): Promise<void>;
+  stat(filePath: string): Promise<{ size: number }>;
+  readdir(dirPath: string): Promise<string[]>;
 }
 
 export interface FileTranslationCacheOptions {
   readonly translationsDir: string;
   readonly maxEntriesPerLang?: number;
-  readonly fsPromises?: typeof fs | typeof fs.promises;
+  readonly fileSystem?: ITranslationCacheFileSystem;
+  readonly logger?: TranslationLogger;
+  /**
+   * Optional sanitizer applied to returned `flush()` error strings and diagnostic
+   * logger context path/error fields. Omitting it leaves host filesystem paths
+   * unsanitized in returned error strings and diagnostic logger context.
+   */
+  readonly sanitizeErrorMessage?: (msg: string) => string;
   readonly nowProvider?: () => number;
 }
 
@@ -40,23 +70,63 @@ function resolveFsPromisesImpl(overrideFs?: typeof fs | typeof fs.promises): typ
     : (raw as typeof fs.promises);
 }
 
-async function exists(p: string, fsImpl: typeof fs.promises): Promise<boolean> {
-  try {
-    await fsImpl.access(p);
-    return true;
-  } catch {
-    return false;
-  }
+export function createNodeTranslationCacheFs(
+  fsImpl?: typeof fs | typeof fs.promises,
+  renameFn?: (src: string, dest: string) => Promise<void>
+): ITranslationCacheFileSystem {
+  const resolvedFs = resolveFsPromisesImpl(fsImpl);
+  return {
+    async exists(targetPath: string): Promise<boolean> {
+      try {
+        await resolvedFs.access(targetPath);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    readFile(filePath: string, encoding: BufferEncoding): Promise<string> {
+      return resolvedFs.readFile(filePath, encoding);
+    },
+    async openWrite(filePath: string, flags = 'w'): Promise<ITranslationCacheWriteHandle> {
+      const handle = await resolvedFs.open(filePath, flags);
+      return {
+        writeFile(data: string | Uint8Array, encoding?: BufferEncoding): Promise<void> {
+          return encoding !== undefined ? handle.writeFile(data, encoding) : handle.writeFile(data);
+        },
+        sync(): Promise<void> {
+          return handle.sync();
+        },
+        close(): Promise<void> {
+          return handle.close();
+        },
+      };
+    },
+    async mkdir(dirPath: string, options?: { recursive?: boolean }): Promise<void> {
+      await resolvedFs.mkdir(dirPath, options);
+    },
+    rename: renameFn ?? ((src: string, dest: string) => resolvedFs.rename(src, dest)),
+    unlink(filePath: string): Promise<void> {
+      return resolvedFs.unlink(filePath);
+    },
+    stat(filePath: string): Promise<{ size: number }> {
+      return resolvedFs.stat(filePath);
+    },
+    readdir(dirPath: string): Promise<string[]> {
+      return resolvedFs.readdir(dirPath);
+    },
+  };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export class FileTranslationCache implements TranslationCache {
+export class FileTranslationCache implements TranslationCacheWithStatsPort {
   private readonly translationsDir: string;
   private readonly maxEntriesPerLang: number;
-  private readonly fsImpl: typeof fs.promises;
+  private readonly fsImpl: ITranslationCacheFileSystem;
+  private readonly logger: TranslationLogger;
+  private readonly sanitizeErrorMessage?: (msg: string) => string;
   private readonly nowProvider: () => number;
 
   private readonly entriesByLang = new Map<string, Map<string, TranslationCacheEntry>>();
@@ -64,15 +134,24 @@ export class FileTranslationCache implements TranslationCache {
   private readonly dirtyLangs = new Set<string>();
   private readonly futureVersionLangs = new Set<string>();
   private readonly writeQueues = new Map<string, Promise<unknown>>();
+  private quarantineSequence = 0;
 
   constructor(options: FileTranslationCacheOptions) {
     this.translationsDir = options.translationsDir;
     this.maxEntriesPerLang =
-      typeof options.maxEntriesPerLang === 'number' && options.maxEntriesPerLang > 0
-        ? Math.floor(options.maxEntriesPerLang)
+      typeof options.maxEntriesPerLang === 'number' &&
+      Number.isFinite(options.maxEntriesPerLang) &&
+      options.maxEntriesPerLang >= 1
+        ? Math.trunc(options.maxEntriesPerLang)
         : DEFAULT_MAX_CACHE_ENTRIES_PER_LANG;
-    this.fsImpl = resolveFsPromisesImpl(options.fsPromises);
+    this.fsImpl = options.fileSystem ?? createNodeTranslationCacheFs();
+    this.logger = options.logger ?? NOOP_LOGGER;
+    this.sanitizeErrorMessage = options.sanitizeErrorMessage;
     this.nowProvider = options.nowProvider ?? Date.now;
+  }
+
+  private sanitize(msg: string): string {
+    return this.sanitizeErrorMessage ? this.sanitizeErrorMessage(msg) : msg;
   }
 
   private normalizeLang(lang = 'en'): string {
@@ -104,21 +183,19 @@ export class FileTranslationCache implements TranslationCache {
   }
 
   private async quarantineFile(filePath: string, reason: string, errorMessage?: string): Promise<void> {
-    const corruptPath = `${filePath}.corrupt.${this.nowProvider()}`;
-    console.warn(`[SAVE-EDITOR] ${reason}:`, {
-      path: sanitizeUserPaths(filePath),
-      corruptPath: sanitizeUserPaths(corruptPath),
-      ...(errorMessage ? { error: sanitizeUserPaths(errorMessage) } : {}),
+    const corruptPath = `${filePath}.corrupt.${this.nowProvider()}.${++this.quarantineSequence}`;
+    this.logger.warn(`[SAVE-EDITOR] ${reason}:`, {
+      path: this.sanitize(filePath),
+      corruptPath: this.sanitize(corruptPath),
+      ...(errorMessage ? { error: this.sanitize(errorMessage) } : {}),
     });
-    await resilientRename(filePath, corruptPath, 5, 50, { promises: this.fsImpl } as unknown as typeof fs).catch(
-      (quarantineErr: unknown) => {
-        const msg = quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr);
-        console.warn('[SAVE-EDITOR] Failed to quarantine malformed translation file:', {
-          path: sanitizeUserPaths(filePath),
-          error: sanitizeUserPaths(msg),
-        });
-      }
-    );
+    await this.fsImpl.rename(filePath, corruptPath).catch((quarantineErr: unknown) => {
+      const msg = quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr);
+      this.logger.warn('[SAVE-EDITOR] Failed to quarantine malformed translation file:', {
+        path: this.sanitize(filePath),
+        error: this.sanitize(msg),
+      });
+    });
   }
 
   private async writeV2Disk(cleanLang: string, map: Map<string, TranslationCacheEntry>): Promise<void> {
@@ -136,12 +213,12 @@ export class FileTranslationCache implements TranslationCache {
     }
 
     const payload = JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION, entries: entriesObj }, null, 2);
-    const tempPath = `${filePath}.tmp.${now()}_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
-    let handle: fs.promises.FileHandle | null = null;
+    const tempPath = `${filePath}.tmp.${now()}_${process.pid}_${crypto.randomBytes(6).toString('hex')}`;
+    let handle: ITranslationCacheWriteHandle | null = null;
 
     try {
       try {
-        handle = await this.fsImpl.open(tempPath, 'w');
+        handle = await this.fsImpl.openWrite(tempPath, 'w');
         await handle.writeFile(payload, 'utf-8');
         if (typeof handle.sync === 'function') {
           await handle.sync();
@@ -153,7 +230,7 @@ export class FileTranslationCache implements TranslationCache {
         }
       }
 
-      await resilientRename(tempPath, filePath, 5, 50, { promises: this.fsImpl } as unknown as typeof fs);
+      await this.fsImpl.rename(tempPath, filePath);
     } catch (err) {
       await this.fsImpl.unlink(tempPath).catch(() => {});
       throw err;
@@ -169,22 +246,22 @@ export class FileTranslationCache implements TranslationCache {
     const filePath = this.getFilePath(cleanLang);
     const legacyPath = path.join(this.translationsDir, 'save_editor_translations.json');
 
-    if (cleanLang === 'en' && !(await exists(filePath, this.fsImpl)) && (await exists(legacyPath, this.fsImpl))) {
+    if (cleanLang === 'en' && !(await this.fsImpl.exists(filePath)) && (await this.fsImpl.exists(legacyPath))) {
       try {
         await this.fsImpl.mkdir(path.dirname(filePath), { recursive: true });
-        await resilientRename(legacyPath, filePath, 5, 50, { promises: this.fsImpl } as unknown as typeof fs);
+        await this.fsImpl.rename(legacyPath, filePath);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.warn('[SAVE-EDITOR] Failed to migrate legacy translations:', {
-          legacyPath: sanitizeUserPaths(legacyPath),
-          error: sanitizeUserPaths(msg),
+        this.logger.warn('[SAVE-EDITOR] Failed to migrate legacy translations:', {
+          legacyPath: this.sanitize(legacyPath),
+          error: this.sanitize(msg),
         });
       }
     }
 
     let raw: string;
     try {
-      raw = (await this.fsImpl.readFile(filePath, 'utf-8')) as string;
+      raw = await this.fsImpl.readFile(filePath, 'utf-8');
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
@@ -192,9 +269,9 @@ export class FileTranslationCache implements TranslationCache {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn('[SAVE-EDITOR] Failed to read translation file:', {
-        path: sanitizeUserPaths(filePath),
-        error: sanitizeUserPaths(msg),
+      this.logger.warn('[SAVE-EDITOR] Failed to read translation file:', {
+        path: this.sanitize(filePath),
+        error: this.sanitize(msg),
       });
       this.entriesByLang.set(cleanLang, new Map());
       return;
@@ -288,9 +365,9 @@ export class FileTranslationCache implements TranslationCache {
         await this.writeV2Disk(cleanLang, map);
       } catch (persistErr: unknown) {
         const msg = persistErr instanceof Error ? persistErr.message : String(persistErr);
-        console.warn('[SAVE-EDITOR] Non-fatal failure persisting migrated translations:', {
-          path: sanitizeUserPaths(filePath),
-          error: sanitizeUserPaths(msg),
+        this.logger.warn('[SAVE-EDITOR] Non-fatal failure persisting migrated translations:', {
+          path: this.sanitize(filePath),
+          error: this.sanitize(msg),
         });
       }
     }
@@ -382,15 +459,25 @@ export class FileTranslationCache implements TranslationCache {
     });
   }
 
-  flush(lang?: string): Promise<{ ok: boolean; error?: string }> {
+  async flush(lang?: string): Promise<TranslationCacheFlushResult> {
     if (lang === undefined) {
-      return this.flushAll().then(
-        () => ({ ok: true }),
-        (err: unknown) => ({
-          ok: false,
-          error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-        })
+      const langs = [...this.dirtyLangs];
+      const results = await Promise.all(
+        langs.map(async (cleanLang) => ({
+          cleanLang,
+          res: await this.flush(cleanLang),
+        }))
       );
+      const errors: string[] = [];
+      for (const { cleanLang, res } of results) {
+        if (!res.ok) {
+          errors.push(`${cleanLang}: ${res.error ?? 'FLUSH_FAILED'}`);
+        }
+      }
+      if (errors.length > 0) {
+        return { ok: false, error: errors.join('; ') };
+      }
+      return { ok: true };
     }
 
     const cleanLang = this.normalizeLang(lang);
@@ -412,18 +499,17 @@ export class FileTranslationCache implements TranslationCache {
         return { ok: true };
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error('[SAVE-EDITOR] Error writing translations:', {
-          path: sanitizeUserPaths(filePath),
-          error: sanitizeUserPaths(msg),
+        this.logger.error('[SAVE-EDITOR] Error writing translations:', {
+          path: this.sanitize(filePath),
+          error: this.sanitize(msg),
         });
-        return { ok: false, error: sanitizeUserPaths(msg) };
+        return { ok: false, error: this.sanitize(msg) };
       }
     });
   }
 
   async flushAll(): Promise<void> {
-    const langs = [...this.dirtyLangs];
-    await Promise.all(langs.map((cleanLang) => this.flush(cleanLang)));
+    await this.flush();
   }
 
   private async discoverLanguagesOnDisk(): Promise<string[]> {

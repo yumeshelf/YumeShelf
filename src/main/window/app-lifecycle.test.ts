@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { createBeforeQuitFlushHandler, startMainRuntime } from './app-lifecycle';
 import type { AddonHostService } from '../addons/addon-host-service';
-import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
+import type { SaveEditorTranslationOrchestrator } from '@yumeshelf/translator';
 
 describe('startMainRuntime', () => {
   afterEach(() => {

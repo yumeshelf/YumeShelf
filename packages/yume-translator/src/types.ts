@@ -1,5 +1,29 @@
 export type TranslationProviderId = 'google-gtx' | 'google-v2' | 'azure' | 'deepl' | 'openai' | 'bergamot';
 
+export type SecretProviderId = 'azure' | 'deepl' | 'openai';
+export type SecretPersistenceMode = 'os-keychain' | 'session-memory';
+
+export interface TranslationSecretStatus {
+  readonly persistenceMode: SecretPersistenceMode;
+  readonly configured: Readonly<Record<SecretProviderId, boolean>>;
+}
+
+export interface TranslationCacheLanguageStats {
+  readonly entries: number;
+  readonly bytes: number;
+}
+
+export interface TranslationCacheStats {
+  readonly totalEntries: number;
+  readonly totalBytes: number;
+  readonly languages: Readonly<Record<string, TranslationCacheLanguageStats>>;
+}
+
+export interface TranslationCacheFlushResult {
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
 export interface SaveEditorTranslationConfig {
   readonly provider: TranslationProviderId;
   readonly azure?: { readonly region: string; readonly endpoint?: string };
@@ -41,6 +65,13 @@ export interface ProviderBatchLimits {
 export interface TranslationCache {
   getMany(targetLang: string, keys: readonly string[]): Promise<Map<string, string>>;
   setMany(targetLang: string, entries: ReadonlyMap<string, string>): Promise<void>;
+}
+
+export interface TranslationCacheWithStatsPort extends TranslationCache {
+  flush(lang?: string): Promise<TranslationCacheFlushResult>;
+  flushAll(): Promise<void>;
+  getStats(lang?: string): Promise<TranslationCacheStats>;
+  clearCache(lang?: string): Promise<void>;
 }
 
 export interface TranslationProgressEvent {

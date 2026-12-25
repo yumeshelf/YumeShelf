@@ -1335,5 +1335,144 @@ describe('SettingsSaveEditorTab', () => {
       // Queued de-en must never start after cancellation
       expect(startedPairs).toEqual(['ja-en', 'zh-en']);
     });
+
+    it('renders available partial single-hop pivot row when the second hop is absent', async () => {
+      const { apiOverrides } = createBergamotFixtures({
+        models: [
+          {
+            pairId: 'de-en',
+            from: 'de',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 25 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'fr-ja',
+            from: 'fr',
+            to: 'ja',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 35 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+        ],
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/DE -> EN/)).toBeTruthy();
+      });
+
+      const fromInput = screen.getByRole('combobox', { name: 'Source language' });
+      const toInput = screen.getByRole('combobox', { name: 'Target language' });
+
+      fireEvent.focus(fromInput);
+      fireEvent.change(fromInput, { target: { value: 'de' } });
+      fireEvent.keyDown(fromInput, { key: 'Enter' });
+
+      fireEvent.focus(toInput);
+      fireEvent.change(toInput, { target: { value: 'ja' } });
+      fireEvent.keyDown(toInput, { key: 'Enter' });
+
+      // DE -> JA has de-en present and en-ja absent: partial single-hop DE -> EN must render
+      const deRow = screen.getByText(/DE -> EN/).closest('.bergamot-model-row') as HTMLElement;
+      expect(deRow).not.toBeNull();
+      expect(within(deRow).getByRole('button', { name: 'Download' })).toBeTruthy();
+      expect(screen.queryByText(/EN -> JA/)).toBeNull();
+    });
+
+    it('stops queuing remaining batch downloads when actionError updates while onDownloadModel resolves normally', async () => {
+      const startedPairs: string[] = [];
+      const resolvers = new Map<string, () => void>();
+
+      const { apiOverrides, emitProgress } = createBergamotFixtures({
+        models: [
+          {
+            pairId: 'ja-en',
+            from: 'ja',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 40 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'zh-en',
+            from: 'zh',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 40 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'de-en',
+            from: 'de',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 25 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+        ],
+      });
+
+      apiOverrides.downloadBergamotModel = vi.fn((pairId: string) => {
+        startedPairs.push(pairId);
+        return new Promise<{ ok: boolean }>((resolve) => {
+          resolvers.set(pairId, () => resolve({ ok: true }));
+        });
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      const allBtn = await screen.findByRole('button', { name: /I Pay for the Storage/ });
+      fireEvent.click(allBtn);
+
+      await waitFor(() => {
+        expect(startedPairs).toEqual(['ja-en', 'zh-en']);
+      });
+
+      // Report error via progress event (sets actionError), then resolve both in-flight promises normally
+      act(() => {
+        emitProgress({ pairId: 'ja-en', status: 'error', message: 'Network dropped' });
+      });
+      await waitFor(() => {
+        expect(screen.getByRole('alert').textContent).toContain('Network dropped');
+      });
+
+      await act(async () => {
+        resolvers.get('ja-en')?.();
+        resolvers.get('zh-en')?.();
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText(/Downloading \d+\/3/)).toBeNull();
+      });
+
+      // Queued de-en must never start after actionError triggered stop-on-error
+      expect(startedPairs).toEqual(['ja-en', 'zh-en']);
+    });
   });
 });

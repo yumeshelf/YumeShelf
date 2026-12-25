@@ -1,4 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  COMMON_CJK_PAIRS,
+  normalizeLangPrimarySubtag,
+  planBergamotRoute,
+  planMissingPresetPairIds,
+  runBoundedConcurrencyQueue,
+} from '@yumeshelf/translator/bergamot-manifest';
 import type {
   BergamotDownloadProgressEvent,
   BergamotModelListItem,
@@ -20,15 +27,13 @@ export interface BergamotModelPanelProps {
   actionError: string | null;
   pendingActionByPair: Readonly<Record<string, BergamotPairPendingAction>>;
   isUnloading: boolean;
+  batchConcurrency?: number;
   onRefresh: () => Promise<void>;
   onDownloadModel: (pairId: string) => Promise<void>;
   onCancelDownload: (pairId: string) => Promise<void>;
   onDeleteModel: (pairId: string) => Promise<void>;
   onUnloadWorker: () => Promise<void>;
 }
-
-const COMMON_CJK_PAIRS = ['ja-en', 'en-ja', 'zh-en', 'en-zh', 'ko-en', 'en-ko'] as const;
-const BATCH_DOWNLOAD_CONCURRENCY = 2;
 
 type BatchPresetKind = 'common' | 'all';
 
@@ -65,6 +70,7 @@ export function BergamotModelPanel({
   actionError,
   pendingActionByPair,
   isUnloading,
+  batchConcurrency = 2,
   onRefresh,
   onDownloadModel,
   onCancelDownload,
@@ -267,23 +273,28 @@ export function BergamotModelPanel({
   const isSameLanguage = Boolean(effectiveFrom && effectiveTo && effectiveFrom === effectiveTo);
 
   const selectedRouteModels = useMemo(() => {
-    if (!effectiveFrom || !effectiveTo || effectiveFrom === effectiveTo) {
-      return [];
+    const plan = planBergamotRoute(effectiveFrom, effectiveTo, [], models);
+    if (plan.kind === 'direct' || plan.kind === 'pivot') {
+      return plan.pairs
+        .map((pairId) => modelsByPairId.get(pairId))
+        .filter((model): model is BergamotModelListItem => Boolean(model));
     }
-    const direct = modelsByPairId.get(`${effectiveFrom}-${effectiveTo}`);
-    if (direct) {
-      return [direct];
+    if (plan.kind === 'missing') {
+      return plan.requiredPairs
+        .map((pairId) => modelsByPairId.get(pairId))
+        .filter((model): model is BergamotModelListItem => Boolean(model));
     }
-    if (effectiveFrom !== 'en' && effectiveTo !== 'en') {
-      const hop1 = modelsByPairId.get(`${effectiveFrom}-en`);
-      const hop2 = modelsByPairId.get(`en-${effectiveTo}`);
-      const hops: BergamotModelListItem[] = [];
-      if (hop1) hops.push(hop1);
-      if (hop2) hops.push(hop2);
-      return hops;
+    if (plan.kind === 'unsupported') {
+      const src = normalizeLangPrimarySubtag(effectiveFrom);
+      const tgt = normalizeLangPrimarySubtag(effectiveTo);
+      if (src && tgt && src !== 'en' && tgt !== 'en' && src !== tgt) {
+        return [modelsByPairId.get(`${src}-en`), modelsByPairId.get(`en-${tgt}`)].filter(
+          (model): model is BergamotModelListItem => Boolean(model)
+        );
+      }
     }
     return [];
-  }, [effectiveFrom, effectiveTo, modelsByPairId]);
+  }, [effectiveFrom, effectiveTo, models, modelsByPairId]);
 
   const installedAndActiveModels = useMemo(() => {
     return models.filter(
@@ -304,7 +315,7 @@ export function BergamotModelPanel({
     ).length;
   }, [models, pendingActionByPair]);
 
-  const commonModels = useMemo(() => {
+  const commonPresetPairIds = useMemo(() => {
     const pairIds: string[] = [...COMMON_CJK_PAIRS];
     const primaryUiLang = normalizeUiLanguage(uiLanguage);
     if (primaryUiLang !== 'en') {
@@ -313,15 +324,30 @@ export function BergamotModelPanel({
         pairIds.push(pivotTargetPair);
       }
     }
-    return pairIds
+    return pairIds;
+  }, [uiLanguage]);
+
+  const commonModels = useMemo(
+    () =>
+      commonPresetPairIds
+        .map((pairId) => modelsByPairId.get(pairId))
+        .filter((model): model is BergamotModelListItem => Boolean(model)),
+    [commonPresetPairIds, modelsByPairId]
+  );
+
+  const missingCommonModels = useMemo(() => {
+    const installedPairIds = models
+      .filter((model) => model.state.kind === 'installed')
+      .map((model) => model.pairId);
+    const missingIds = planMissingPresetPairIds(
+      commonModels.map((model) => model.pairId),
+      installedPairIds,
+      commonPresetPairIds
+    );
+    return missingIds
       .map((pairId) => modelsByPairId.get(pairId))
       .filter((model): model is BergamotModelListItem => Boolean(model));
-  }, [modelsByPairId, uiLanguage]);
-
-  const missingCommonModels = useMemo(
-    () => commonModels.filter((model) => model.state.kind !== 'installed'),
-    [commonModels]
-  );
+  }, [commonModels, commonPresetPairIds, models, modelsByPairId]);
 
   const missingAllModels = useMemo(
     () => models.filter((model) => model.state.kind !== 'installed'),
@@ -363,16 +389,12 @@ export function BergamotModelPanel({
     batchActivePairsRef.current.clear();
 
     const total = queue.length;
-    let cursor = 0;
     let completed = 0;
     setBatchState({ kind, total, completed: 0, isCancelling: false });
 
-    const runWorker = async () => {
-      while (cursor < queue.length) {
-        if (batchCancelledRef.current || batchStoppedOnErrorRef.current || !isMountedRef.current) {
-          return;
-        }
-        const pairId = queue[cursor++];
+    await runBoundedConcurrencyQueue(
+      queue,
+      async (pairId) => {
         batchActivePairsRef.current.add(pairId);
         try {
           await onDownloadModel(pairId);
@@ -385,11 +407,13 @@ export function BergamotModelPanel({
         } finally {
           batchActivePairsRef.current.delete(pairId);
         }
+      },
+      {
+        concurrency: batchConcurrency,
+        shouldStop: () =>
+          batchCancelledRef.current || batchStoppedOnErrorRef.current || !isMountedRef.current,
       }
-    };
-
-    const workerCount = Math.min(BATCH_DOWNLOAD_CONCURRENCY, queue.length);
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    );
 
     if (isMountedRef.current) {
       setBatchState(null);

@@ -2,7 +2,7 @@ import { app, ipcMain, shell, dialog, protocol, BrowserWindow, safeStorage, util
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { redactSecrets } from '@yumeshelf/translator';
+import { createSaveEditorTranslationOrchestrator, redactSecrets } from '@yumeshelf/translator';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
 
 import { createAppPaths } from './main/core/app-paths';
@@ -26,9 +26,9 @@ import { AddonHostService } from './main/addons/addon-host-service';
 import { createStatusBroadcaster } from './main/window/broadcast-status';
 import { createMainWindow, logStartupDiagnostics } from './main/window/main-window';
 import { createSaveEditorService, sanitizeLoggerContext } from './main/save-editor';
-import { FileTranslationCache } from './main/save-editor/translation-cache';
+import { FileTranslationCache, createNodeTranslationCacheFs } from '@yumeshelf/translator/file-cache';
+import { resilientRename } from './main/core/resilient-rename';
 import { TranslationSecretStore } from './main/save-editor/translation-secret-store';
-import { createSaveEditorTranslationOrchestrator } from './main/save-editor/translation-orchestrator';
 import {
     BergamotModelManager,
     BergamotTranslationProvider,
@@ -131,15 +131,6 @@ const startupServices = createStartupServices({
     startupNetworkTimeoutMs: 3500
 });
 
-const saveEditorTranslationCache = new FileTranslationCache({
-    translationsDir: paths.translationsDir
-});
-
-const saveEditorSecretStore = new TranslationSecretStore({
-    safeStorage,
-    secretsFilePath: paths.translationSecretsFile
-});
-
 const formatLogPayload = (value: unknown): string => {
     try {
         return redactSecrets(sanitizeUserPaths(JSON.stringify(value)), []);
@@ -166,6 +157,18 @@ const translationLogger: TranslationLogger = {
         }
     }
 };
+
+const saveEditorTranslationCache = new FileTranslationCache({
+    translationsDir: paths.translationsDir,
+    fileSystem: createNodeTranslationCacheFs(undefined, (src, dest) => resilientRename(src, dest)),
+    logger: translationLogger,
+    sanitizeErrorMessage: sanitizeUserPaths
+});
+
+const saveEditorSecretStore = new TranslationSecretStore({
+    safeStorage,
+    secretsFilePath: paths.translationSecretsFile
+});
 
 const sanitizedSaveResolverLogger: EngineLogger = {
     debug: (message, context) => {
@@ -224,7 +227,8 @@ const saveEditorTranslationOrchestrator = createSaveEditorTranslationOrchestrato
     translationCache: saveEditorTranslationCache,
     bergamotProvider: bergamotTranslationProvider,
     bergamotWorkerHost,
-    logger: translationLogger
+    logger: translationLogger,
+    sanitizeErrorMessage: sanitizeUserPaths
 });
 
 const iconPipeline = createIconPipeline({

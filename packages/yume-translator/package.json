@@ -20,12 +20,25 @@
       "require": "./dist/types.cjs",
       "default": "./dist/types.js"
     },
+    "./bergamot-manifest": {
+      "types": "./dist/bergamot/manifest-browser.d.ts",
+      "import": "./dist/bergamot-manifest.js",
+      "require": "./dist/bergamot-manifest.cjs",
+      "default": "./dist/bergamot-manifest.js"
+    },
     "./bergamot": {
       "types": "./dist/bergamot/index.d.ts",
       "import": "./dist/bergamot.js",
       "require": "./dist/bergamot.cjs",
       "default": "./dist/bergamot.js"
-    }
+    },
+    "./file-cache": {
+      "types": "./dist/file-cache/index.d.ts",
+      "import": "./dist/file-cache.js",
+      "require": "./dist/file-cache.cjs",
+      "default": "./dist/file-cache.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"

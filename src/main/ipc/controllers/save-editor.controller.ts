@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
 import { isValidSaveUpdateKey } from '@yumeshelf/engine';
-import { TranslationError, redactSecrets, validateEndpointUrl } from '@yumeshelf/translator';
+import {
+    TranslationError,
+    VALID_TRANSLATION_PROVIDERS,
+    redactSecrets,
+    validateEndpointUrl,
+    type UpdateTranslationConfigPatch,
+} from '@yumeshelf/translator';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import { RegisterIpcOptions } from '../types';
 import { CircularRingBuffer } from '../../../shared/ring-buffer';
@@ -10,7 +16,6 @@ import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/p
 import { VALID_TRANSLATION_ERROR_CODES, encodeTranslationIpcError } from '../../../shared/translation-error-wire';
 import { attachWindowNavigationGuard } from '../../window/navigation-guard';
 import { resolveEffectiveEngineExePath } from '../../library-state/scanner';
-import type { UpdateTranslationConfigPatch } from '../../save-editor/translation-orchestrator';
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_FILENAME_REGEX = /^(?!(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$)[^\\/:*?"<>|\x00-\x1f]+(?<![. ])$/i;
@@ -72,14 +77,6 @@ function sanitizeSaveOptions(
     return sanitized;
 }
 
-const VALID_TRANSLATION_PROVIDERS = new Set<SaveEditorTranslationConfig['provider']>([
-    'google-gtx',
-    'google-v2',
-    'azure',
-    'deepl',
-    'openai',
-    'bergamot',
-]);
 const EXTRA_SECRET_KEYS = ['apiKey', 'secret', 'token', 'password', 'key'];
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

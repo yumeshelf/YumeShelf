@@ -1,102 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  filterBergamotLanguages,
+  getBergamotLanguageMeta,
+  matchesBergamotLanguageQuery,
+} from '@yumeshelf/translator/bergamot-manifest';
 
-interface LanguageAliasMeta {
-  readonly code: string;
-  readonly englishName: string;
-  readonly nativeName: string;
-  readonly aliases: readonly string[];
-}
-
-const BERGAMOT_LANGUAGE_META: Readonly<Record<string, LanguageAliasMeta>> = {
-  en: {
-    code: 'en',
-    englishName: 'English',
-    nativeName: 'English',
-    aliases: ['en', 'english'],
-  },
-  ja: {
-    code: 'ja',
-    englishName: 'Japanese',
-    nativeName: '日本語',
-    aliases: ['ja', 'jp', 'japanese', '日本語', 'nihongo'],
-  },
-  zh: {
-    code: 'zh',
-    englishName: 'Chinese',
-    nativeName: '中文',
-    aliases: ['zh', 'cn', 'chinese', '中文', '汉语', '漢語', 'mandarin'],
-  },
-  vi: {
-    code: 'vi',
-    englishName: 'Vietnamese',
-    nativeName: 'Tiếng Việt',
-    aliases: ['vi', 'vn', 'vietnamese', 'tiếng việt', 'tieng viet'],
-  },
-  ko: {
-    code: 'ko',
-    englishName: 'Korean',
-    nativeName: '한국어',
-    aliases: ['ko', 'kr', 'korean', '한국어', 'hangul'],
-  },
-  de: {
-    code: 'de',
-    englishName: 'German',
-    nativeName: 'Deutsch',
-    aliases: ['de', 'german', 'deutsch'],
-  },
-  fr: {
-    code: 'fr',
-    englishName: 'French',
-    nativeName: 'Français',
-    aliases: ['fr', 'french', 'français', 'francais'],
-  },
-  es: {
-    code: 'es',
-    englishName: 'Spanish',
-    nativeName: 'Español',
-    aliases: ['es', 'spanish', 'español', 'espanol'],
-  },
-  ru: {
-    code: 'ru',
-    englishName: 'Russian',
-    nativeName: 'Русский',
-    aliases: ['ru', 'russian', 'русский', 'russkiy'],
-  },
-  pt: {
-    code: 'pt',
-    englishName: 'Portuguese',
-    nativeName: 'Português',
-    aliases: ['pt', 'br', 'portuguese', 'português', 'portugues'],
-  },
-};
-
-function normalizeSearchToken(input: string): string {
-  return input
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd');
-}
-
-export function getBergamotLanguageMeta(code: string): LanguageAliasMeta {
-  const normalized = code.toLowerCase();
-  const known = BERGAMOT_LANGUAGE_META[normalized];
-  if (known) return known;
-  return {
-    code: normalized,
-    englishName: normalized.toUpperCase(),
-    nativeName: normalized.toUpperCase(),
-    aliases: [normalized],
-  };
-}
-
-export function matchesBergamotLanguageQuery(code: string, rawQuery: string): boolean {
-  const needle = normalizeSearchToken(rawQuery);
-  if (!needle) return true;
-  const meta = getBergamotLanguageMeta(code);
-  return meta.aliases.some((alias) => normalizeSearchToken(alias).includes(needle));
-}
+export { getBergamotLanguageMeta, matchesBergamotLanguageQuery };
 
 export interface BergamotLanguageComboboxProps {
   id: string;
@@ -133,7 +42,7 @@ export function BergamotLanguageCombobox({
 
   const filteredOptions = useMemo(() => {
     if (!hasTyped) return options;
-    return options.filter((code) => matchesBergamotLanguageQuery(code, inputText));
+    return filterBergamotLanguages(options, inputText);
   }, [options, hasTyped, inputText]);
 
   useEffect(() => {

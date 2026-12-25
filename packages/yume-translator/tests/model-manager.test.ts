@@ -1,7 +1,8 @@
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { Writable } from 'node:stream';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, it, mock } from 'node:test';
+import assert from 'node:assert/strict';
 import {
   BERGAMOT_MODEL_MANIFEST,
   BergamotModelManager,
@@ -24,6 +25,12 @@ function makeErrno(code: string, message: string): NodeJS.ErrnoException {
   const err = new Error(message) as NodeJS.ErrnoException;
   err.code = code;
   return err;
+}
+
+async function advanceTimersAsync(ms: number): Promise<void> {
+  mock.timers.tick(ms);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 class InMemoryWritableStream extends Writable {
@@ -53,7 +60,11 @@ class InMemoryWritableStream extends Writable {
     return super.write(buf, encodingOrCb as BufferEncoding, cb);
   }
 
-  override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+  override _write(
+    chunk: Buffer,
+    _encoding: BufferEncoding,
+    callback: (error?: Error | null) => void
+  ): void {
     this.#chunks.push(Buffer.from(chunk));
     callback();
   }
@@ -248,7 +259,10 @@ function makeStreamResponse(
   return new Response(body, { status, headers });
 }
 
-function buildTestManifest(payloadA = Buffer.from('model-bytes-hello'), payloadB = Buffer.from('vocab-bytes')): {
+function buildTestManifest(
+  payloadA = Buffer.from('model-bytes-hello'),
+  payloadB = Buffer.from('vocab-bytes')
+): {
   manifest: readonly BergamotModelManifestEntry[];
   payloads: Record<string, Buffer>;
 } {
@@ -290,77 +304,77 @@ function buildTestManifest(payloadA = Buffer.from('model-bytes-hello'), payloadB
 }
 
 afterEach(() => {
-  vi.useRealTimers();
+  mock.timers.reset();
 });
 
 describe('BERGAMOT_MODEL_MANIFEST schema invariants', () => {
   it('validates all pinned entries have https allowlisted URLs, 64-hex SHA-256, safe filenames, and consistent totals', () => {
-    expect(BERGAMOT_MODEL_MANIFEST.length).toBeGreaterThanOrEqual(6);
+    assert.ok(BERGAMOT_MODEL_MANIFEST.length >= 6);
 
     const pairIds = new Set<string>();
     for (const entry of BERGAMOT_MODEL_MANIFEST) {
-      expect(PAIR_ID_REGEX.test(entry.pairId)).toBe(true);
-      expect(entry.pairId).toBe(`${entry.from}-${entry.to}`);
-      expect(pairIds.has(entry.pairId)).toBe(false);
+      assert.equal(PAIR_ID_REGEX.test(entry.pairId), true);
+      assert.equal(entry.pairId, `${entry.from}-${entry.to}`);
+      assert.equal(pairIds.has(entry.pairId), false);
       pairIds.add(entry.pairId);
 
-      expect(entry.version.trim().length).toBeGreaterThan(0);
-      expect(entry.license.trim().length).toBeGreaterThan(0);
-      expect(entry.artifacts.length).toBeGreaterThanOrEqual(2);
+      assert.ok(entry.version.trim().length > 0);
+      assert.ok(entry.license.trim().length > 0);
+      assert.ok(entry.artifacts.length >= 2);
 
       let sumBytes = 0;
       const filenames = new Set<string>();
       for (const artifact of entry.artifacts) {
         const parsed = assertAllowlistedHttpsUrl(artifact.url);
-        expect(parsed.protocol).toBe('https:');
-        expect(SHA256_HEX_REGEX.test(artifact.sha256)).toBe(true);
-        expect(isSafeArtifactFilename(artifact.filename)).toBe(true);
-        expect(filenames.has(artifact.filename)).toBe(false);
+        assert.equal(parsed.protocol, 'https:');
+        assert.equal(SHA256_HEX_REGEX.test(artifact.sha256), true);
+        assert.equal(isSafeArtifactFilename(artifact.filename), true);
+        assert.equal(filenames.has(artifact.filename), false);
         filenames.add(artifact.filename);
-        expect(artifact.bytes).toBeGreaterThan(0);
+        assert.ok(artifact.bytes > 0);
         sumBytes += artifact.bytes;
       }
-      expect(entry.totalBytes).toBe(sumBytes);
+      assert.equal(entry.totalBytes, sumBytes);
     }
 
-    expect(pairIds.has('ja-en')).toBe(true);
-    expect(pairIds.has('zh-en')).toBe(true);
-    expect(pairIds.has('en-vi')).toBe(true);
+    assert.equal(pairIds.has('ja-en'), true);
+    assert.equal(pairIds.has('zh-en'), true);
+    assert.equal(pairIds.has('en-vi'), true);
   });
 });
 
 describe('planBergamotRoute', () => {
   it('normalizes BCP-47 region/case/whitespace and resolves direct, pivot, missing, noop, and unsupported routes', () => {
-    expect(planBergamotRoute('ja-JP', 'en-US', ['ja-en'])).toEqual({
+    assert.deepEqual(planBergamotRoute('ja-JP', 'en-US', ['ja-en']), {
       kind: 'direct',
       pairs: ['ja-en'],
     });
 
-    expect(planBergamotRoute('  JA-jp ', ' en-US\n', ['ja-en'])).toEqual({
+    assert.deepEqual(planBergamotRoute('  JA-jp ', ' en-US\n', ['ja-en']), {
       kind: 'direct',
       pairs: ['ja-en'],
     });
 
-    expect(planBergamotRoute('ja', 'zh-CN', ['ja-en', 'en-zh'])).toEqual({
+    assert.deepEqual(planBergamotRoute('ja', 'zh-CN', ['ja-en', 'en-zh']), {
       kind: 'pivot',
       pairs: ['ja-en', 'en-zh'],
     });
 
-    expect(planBergamotRoute('ja', 'vi-VN', ['ja-en'])).toEqual({
+    assert.deepEqual(planBergamotRoute('ja', 'vi-VN', ['ja-en']), {
       kind: 'missing',
       requiredPairs: ['ja-en', 'en-vi'],
       missingPairs: ['en-vi'],
       isPivot: true,
     });
 
-    expect(planBergamotRoute('ja', 'zh-CN', [])).toEqual({
+    assert.deepEqual(planBergamotRoute('ja', 'zh-CN', []), {
       kind: 'missing',
       requiredPairs: ['ja-en', 'en-zh'],
       missingPairs: ['ja-en', 'en-zh'],
       isPivot: true,
     });
 
-    expect(planBergamotRoute('ja-JP', 'en-US', [])).toEqual({
+    assert.deepEqual(planBergamotRoute('ja-JP', 'en-US', []), {
       kind: 'missing',
       requiredPairs: ['ja-en'],
       missingPairs: ['ja-en'],
@@ -369,32 +383,32 @@ describe('planBergamotRoute', () => {
   });
 
   it('guards empty/whitespace subtags before identity check and never emits en-en pivots', () => {
-    expect(planBergamotRoute('', '', ['ja-en'])).toEqual({
+    assert.deepEqual(planBergamotRoute('', '', ['ja-en']), {
       kind: 'unsupported',
       sourceLang: '',
       targetLang: '',
     });
-    expect(planBergamotRoute('   ', '  \n ', [])).toEqual({
+    assert.deepEqual(planBergamotRoute('   ', '  \n ', []), {
       kind: 'unsupported',
       sourceLang: '   ',
       targetLang: '  \n ',
     });
-    expect(planBergamotRoute('ja', '   ', ['ja-en'])).toEqual({
+    assert.deepEqual(planBergamotRoute('ja', '   ', ['ja-en']), {
       kind: 'unsupported',
       sourceLang: 'ja',
       targetLang: '   ',
     });
 
-    expect(planBergamotRoute('en', 'en', [])).toEqual({ kind: 'noop' });
-    expect(planBergamotRoute('  EN-us ', 'en-GB', [])).toEqual({ kind: 'noop' });
-    expect(planBergamotRoute('ja-JP', 'ja', [])).toEqual({ kind: 'noop' });
+    assert.deepEqual(planBergamotRoute('en', 'en', []), { kind: 'noop' });
+    assert.deepEqual(planBergamotRoute('  EN-us ', 'en-GB', []), { kind: 'noop' });
+    assert.deepEqual(planBergamotRoute('ja-JP', 'ja', []), { kind: 'noop' });
 
-    expect(planBergamotRoute('en', 'xx', ['en-vi'])).toEqual({
+    assert.deepEqual(planBergamotRoute('en', 'xx', ['en-vi']), {
       kind: 'unsupported',
       sourceLang: 'en',
       targetLang: 'xx',
     });
-    expect(planBergamotRoute('xx', 'en', ['ja-en'])).toEqual({
+    assert.deepEqual(planBergamotRoute('xx', 'en', ['ja-en']), {
       kind: 'unsupported',
       sourceLang: 'xx',
       targetLang: 'en',
@@ -404,78 +418,91 @@ describe('planBergamotRoute', () => {
 
 describe('assertAllowlistedHttpsUrl & fetchWithAllowlistedRedirects', () => {
   it('rejects http:, credentials, non-default ports, and non-allowlisted hosts', () => {
-    expect(() => assertAllowlistedHttpsUrl('http://storage.googleapis.com/a')).toThrow(/protocol/i);
-    expect(() => assertAllowlistedHttpsUrl('https://user:pass@storage.googleapis.com/a')).toThrow(/credentials/i);
-    expect(() => assertAllowlistedHttpsUrl('https://storage.googleapis.com:8443/a')).toThrow(/port/i);
-    expect(() => assertAllowlistedHttpsUrl('https://evil.example.com/a')).toThrow(/host/i);
-    expect(assertAllowlistedHttpsUrl('https://storage.googleapis.com/a').hostname).toBe('storage.googleapis.com');
+    assert.throws(() => assertAllowlistedHttpsUrl('http://storage.googleapis.com/a'), /protocol/i);
+    assert.throws(
+      () => assertAllowlistedHttpsUrl('https://user:pass@storage.googleapis.com/a'),
+      /credentials/i
+    );
+    assert.throws(
+      () => assertAllowlistedHttpsUrl('https://storage.googleapis.com:8443/a'),
+      /port/i
+    );
+    assert.throws(() => assertAllowlistedHttpsUrl('https://evil.example.com/a'), /host/i);
+    assert.equal(
+      assertAllowlistedHttpsUrl('https://storage.googleapis.com/a').hostname,
+      'storage.googleapis.com'
+    );
   });
 
   it('follows allowlisted https 302 redirects and cancels 3xx bodies', async () => {
-    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const cancelSpy = mock.fn(async () => undefined);
     const redirectBody = new ReadableStream<Uint8Array>({
       cancel: cancelSpy,
     });
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        new Response(redirectBody, {
+    let callIdx = 0;
+    const fetchMock = mock.fn<typeof fetch>(async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response(redirectBody, {
           status: 302,
           headers: { location: 'https://objects.githubusercontent.com/model.bin.gz' },
-        })
-      )
-      .mockResolvedValueOnce(makeStreamResponse([Buffer.from('ok')]));
+        });
+      }
+      return makeStreamResponse([Buffer.from('ok')]);
+    });
 
     const res = await fetchWithAllowlistedRedirects(
       fetchMock,
       'https://github.com/mozilla/firefox-translations-models/raw/main/model.bin.gz'
     );
 
-    expect(res.ok).toBe(true);
-    expect(cancelSpy).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      'https://github.com/mozilla/firefox-translations-models/raw/main/model.bin.gz',
-      expect.objectContaining({ redirect: 'manual' })
+    assert.equal(res.ok, true);
+    assert.equal(cancelSpy.mock.callCount(), 1);
+    assert.equal(fetchMock.mock.callCount(), 2);
+    assert.equal(
+      fetchMock.mock.calls[0].arguments[0],
+      'https://github.com/mozilla/firefox-translations-models/raw/main/model.bin.gz'
     );
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      'https://objects.githubusercontent.com/model.bin.gz',
-      expect.objectContaining({ redirect: 'manual' })
+    assert.equal(fetchMock.mock.calls[0].arguments[1]?.redirect, 'manual');
+    assert.equal(
+      fetchMock.mock.calls[1].arguments[0],
+      'https://objects.githubusercontent.com/model.bin.gz'
     );
+    assert.equal(fetchMock.mock.calls[1].arguments[1]?.redirect, 'manual');
   });
 
   it('rejects 302 redirect to http:// or non-allowlisted host BEFORE calling fetchImpl on the target', async () => {
-    const fetchHttpDowngrade = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      new Response(null, {
+    const fetchHttpDowngrade = mock.fn<typeof fetch>(async () => {
+      return new Response(null, {
         status: 302,
         headers: { location: 'http://storage.googleapis.com/downgrade.bin' },
-      })
+      });
+    });
+
+    await assert.rejects(
+      fetchWithAllowlistedRedirects(fetchHttpDowngrade, 'https://github.com/model.bin'),
+      /protocol/i
     );
+    assert.equal(fetchHttpDowngrade.mock.callCount(), 1);
 
-    await expect(
-      fetchWithAllowlistedRedirects(fetchHttpDowngrade, 'https://github.com/model.bin')
-    ).rejects.toThrow(/protocol/i);
-    expect(fetchHttpDowngrade).toHaveBeenCalledTimes(1);
-
-    const fetchSsrf = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      new Response(null, {
+    const fetchSsrf = mock.fn<typeof fetch>(async () => {
+      return new Response(null, {
         status: 302,
         headers: { location: 'https://169.254.169.254/latest/meta-data/' },
-      })
-    );
+      });
+    });
 
-    await expect(
-      fetchWithAllowlistedRedirects(fetchSsrf, 'https://github.com/model.bin')
-    ).rejects.toThrow(/host/i);
-    expect(fetchSsrf).toHaveBeenCalledTimes(1);
+    await assert.rejects(
+      fetchWithAllowlistedRedirects(fetchSsrf, 'https://github.com/model.bin'),
+      /host/i
+    );
+    assert.equal(fetchSsrf.mock.callCount(), 1);
   });
 
   it('rejects redirect chains exceeding MAX_REDIRECTS and cleans up .tmp', async () => {
     const { manifest } = buildTestManifest();
     const memFs = new MemoryFs('linux');
-    const fetchLoop = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const fetchLoop = mock.fn<typeof fetch>(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       return new Response(null, {
         status: 302,
@@ -491,40 +518,45 @@ describe('assertAllowlistedHttpsUrl & fetchWithAllowlistedRedirects', () => {
       manifest,
     });
 
-    await expect(manager.downloadModel('ja-en')).rejects.toThrow(
+    await assert.rejects(
+      manager.downloadModel('ja-en'),
       new RegExp(`maximum redirect hops \\(${MAX_REDIRECTS}\\)`, 'i')
     );
-    expect(fetchLoop).toHaveBeenCalledTimes(MAX_REDIRECTS + 1);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
+    assert.equal(fetchLoop.mock.callCount(), MAX_REDIRECTS + 1);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
   });
 
   it('cancels response body deterministically on non-2xx HTTP status', async () => {
-    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const cancelSpy = mock.fn(async () => undefined);
     const errBody = new ReadableStream<Uint8Array>({ cancel: cancelSpy });
-    const fetchErr = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(errBody, { status: 503 }));
+    const fetchErr = mock.fn<typeof fetch>(async () => new Response(errBody, { status: 503 }));
 
-    await expect(
-      fetchWithAllowlistedRedirects(fetchErr, 'https://storage.googleapis.com/model.bin')
-    ).rejects.toThrow(/HTTP 503/);
-    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    await assert.rejects(
+      fetchWithAllowlistedRedirects(fetchErr, 'https://storage.googleapis.com/model.bin'),
+      /HTTP 503/
+    );
+    assert.equal(cancelSpy.mock.callCount(), 1);
   });
 });
 
 describe('BergamotModelManager', () => {
   it('performs zero filesystem I/O in constructor and treats sweepStaleTempFiles ENOENT as a clean no-op', async () => {
     const memFs = new MemoryFs('linux');
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warnSpy = mock.method(console, 'warn', () => {});
 
-    const manager = new BergamotModelManager({
-      userDataDir: '/app-data',
-      targetPlatform: 'linux',
-      fs: memFs,
-    });
+    try {
+      const manager = new BergamotModelManager({
+        userDataDir: '/app-data',
+        targetPlatform: 'linux',
+        fs: memFs,
+      });
 
-    expect(memFs.calls).toHaveLength(0);
-    await expect(manager.sweepStaleTempFiles()).resolves.toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-    warnSpy.mockRestore();
+      assert.equal(memFs.calls.length, 0);
+      await assert.doesNotReject(manager.sweepStaleTempFiles());
+      assert.equal(warnSpy.mock.callCount(), 0);
+    } finally {
+      warnSpy.mock.restore();
+    }
   });
 
   it('sweeps stale *.tmp and orphaned *.bak.* entries while preserving installed models', async () => {
@@ -533,8 +565,14 @@ describe('BergamotModelManager', () => {
     await memFs.mkdir('/app-data/translation-models/bergamot/ja-en.tmp', { recursive: true });
     await memFs.mkdir('/app-data/translation-models/bergamot/zh-en.bak.12345', { recursive: true });
     memFs.files.set('/app-data/translation-models/bergamot/ja-en/model.bin', Buffer.from('ok'));
-    memFs.files.set('/app-data/translation-models/bergamot/ja-en.tmp/partial.bin', Buffer.from('bad'));
-    memFs.files.set('/app-data/translation-models/bergamot/zh-en.bak.12345/old.bin', Buffer.from('old'));
+    memFs.files.set(
+      '/app-data/translation-models/bergamot/ja-en.tmp/partial.bin',
+      Buffer.from('bad')
+    );
+    memFs.files.set(
+      '/app-data/translation-models/bergamot/zh-en.bak.12345/old.bin',
+      Buffer.from('old')
+    );
 
     const manager = new BergamotModelManager({
       userDataDir: '/app-data',
@@ -544,10 +582,10 @@ describe('BergamotModelManager', () => {
 
     await manager.sweepStaleTempFiles();
 
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en')).toBe(true);
-    expect(memFs.files.has('/app-data/translation-models/bergamot/ja-en/model.bin')).toBe(true);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/zh-en.bak.12345')).toBe(false);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en'), true);
+    assert.equal(memFs.files.has('/app-data/translation-models/bergamot/ja-en/model.bin'), true);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/zh-en.bak.12345'), false);
   });
 
   it('downloads, verifies SHA-256, reports all 3 listModels() BergamotModelState variants, and deletes cleanly (MultiOS win32 & linux)', async () => {
@@ -555,7 +593,9 @@ describe('BergamotModelManager', () => {
       const { manifest, payloads } = buildTestManifest();
       const memFs = new MemoryFs(platform);
       const userDataDir =
-        platform === 'win32' ? 'C:\\Users\\Test\\AppData\\Roaming\\YumeShelf' : '/home/test/.config/YumeShelf';
+        platform === 'win32'
+          ? 'C:\\Users\\Test\\AppData\\Roaming\\YumeShelf'
+          : '/home/test/.config/YumeShelf';
 
       let releaseSecondChunk!: () => void;
       const firstChunkDelivered = new Promise<void>((resolve) => {
@@ -566,7 +606,7 @@ describe('BergamotModelManager', () => {
         resumeStream = resolve;
       });
 
-      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const fetchMock = mock.fn<typeof fetch>(async (input) => {
         const url = typeof input === 'string' ? input : input.toString();
         const buf = payloads[url];
         if (!buf) return new Response(null, { status: 404 });
@@ -597,8 +637,8 @@ describe('BergamotModelManager', () => {
 
       // 1. Before download: not-installed
       const before = await manager.listModels();
-      expect(before).toHaveLength(1);
-      expect(before[0].state).toEqual({ kind: 'not-installed' });
+      assert.equal(before.length, 1);
+      assert.deepEqual(before[0].state, { kind: 'not-installed' });
 
       const progressEvents: number[] = [];
       const downloadPromise = manager.downloadModel('ja-en', {
@@ -613,7 +653,7 @@ describe('BergamotModelManager', () => {
       // 2. Mid-flight: downloading
       await firstChunkDelivered;
       const mid = await manager.listModels();
-      expect(mid[0].state).toEqual({
+      assert.deepEqual(mid[0].state, {
         kind: 'downloading',
         downloadedBytes: 5,
         totalBytes: manifest[0].totalBytes,
@@ -622,13 +662,13 @@ describe('BergamotModelManager', () => {
 
       resumeStream();
       const installed = await downloadPromise;
-      expect(installed.pairId).toBe('ja-en');
-      expect(installed.sizeBytes).toBe(manifest[0].totalBytes);
-      expect(progressEvents[progressEvents.length - 1]).toBe(manifest[0].totalBytes);
+      assert.equal(installed.pairId, 'ja-en');
+      assert.equal(installed.sizeBytes, manifest[0].totalBytes);
+      assert.equal(progressEvents[progressEvents.length - 1], manifest[0].totalBytes);
 
       // 3. After atomic rename: installed
       const after = await manager.listModels();
-      expect(after[0].state).toEqual({
+      assert.deepEqual(after[0].state, {
         kind: 'installed',
         sizeBytes: manifest[0].totalBytes,
       });
@@ -636,8 +676,8 @@ describe('BergamotModelManager', () => {
       // 4. After deleteModel: reverts to not-installed
       await manager.deleteModel('ja-en');
       const afterDelete = await manager.listModels();
-      expect(afterDelete[0].state).toEqual({ kind: 'not-installed' });
-      expect(await manager.getInstalledModelFiles('ja-en')).toBeNull();
+      assert.deepEqual(afterDelete[0].state, { kind: 'not-installed' });
+      assert.equal(await manager.getInstalledModelFiles('ja-en'), null);
     }
   });
 
@@ -647,7 +687,7 @@ describe('BergamotModelManager', () => {
     const urlA = manifest[0].artifacts[0].url;
     const oversized = Buffer.concat([payloads[urlA], Buffer.from('EXTRA')]);
 
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const fetchMock = mock.fn<typeof fetch>(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === urlA) return makeStreamResponse([oversized]);
       return makeStreamResponse([payloads[url]]);
@@ -661,9 +701,9 @@ describe('BergamotModelManager', () => {
       manifest,
     });
 
-    await expect(manager.downloadModel('ja-en')).rejects.toThrow(/exceeded byte ceiling/i);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en')).toBe(false);
+    await assert.rejects(manager.downloadModel('ja-en'), /exceeded byte ceiling/i);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en'), false);
   });
 
   it('rejects SHA-256 mismatch and removes all .tmp artifacts', async () => {
@@ -673,7 +713,7 @@ describe('BergamotModelManager', () => {
     const corrupted = Buffer.from(payloads[urlA]);
     corrupted[0] ^= 0xff;
 
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const fetchMock = mock.fn<typeof fetch>(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === urlA) return makeStreamResponse([corrupted]);
       return makeStreamResponse([payloads[url]]);
@@ -687,17 +727,22 @@ describe('BergamotModelManager', () => {
       manifest,
     });
 
-    await expect(manager.downloadModel('ja-en')).rejects.toThrow(/SHA-256 mismatch/i);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
-    expect(await manager.getInstalledModelFiles('ja-en')).toBeNull();
+    await assert.rejects(manager.downloadModel('ja-en'), /SHA-256 mismatch/i);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
+    assert.equal(await manager.getInstalledModelFiles('ja-en'), null);
   });
 
   it('aborts hung fetchImpl on requestTimeoutMs using fake timers', async () => {
-    vi.useFakeTimers();
+    mock.timers.enable({ apis: ['setTimeout'] });
     const { manifest } = buildTestManifest();
     const memFs = new MemoryFs('linux');
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => {
+      markFetchStarted = resolve;
+    });
 
-    const fetchHung = vi.fn<typeof fetch>((_input, init) => {
+    const fetchHung = mock.fn<typeof fetch>((_input, init) => {
+      markFetchStarted();
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => {
           reject(init.signal?.reason ?? new Error('aborted'));
@@ -715,14 +760,15 @@ describe('BergamotModelManager', () => {
     });
 
     const promise = manager.downloadModel('ja-en');
-    const assertion = expect(promise).rejects.toThrow(/Request timed out after 5000ms/i);
-    await vi.advanceTimersByTimeAsync(5_000);
+    const assertion = assert.rejects(promise, /Request timed out after 5000ms/i);
+    await fetchStarted;
+    await advanceTimersAsync(5_000);
     await assertion;
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
   });
 
   it('aborts stalled stream on idleReadTimeoutMs with zero unhandled rejections using fake timers', async () => {
-    vi.useFakeTimers();
+    mock.timers.enable({ apis: ['setTimeout'] });
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
@@ -730,9 +776,13 @@ describe('BergamotModelManager', () => {
     try {
       const { manifest } = buildTestManifest();
       const memFs = new MemoryFs('linux');
-      const cancelSpy = vi.fn().mockResolvedValue(undefined);
+      const cancelSpy = mock.fn(async () => undefined);
+      let markChunkReceived!: () => void;
+      const chunkReceived = new Promise<void>((resolve) => {
+        markChunkReceived = resolve;
+      });
 
-      const fetchStalled = vi.fn<typeof fetch>(async () => {
+      const fetchStalled = mock.fn<typeof fetch>(async () => {
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(Buffer.from('mod'));
@@ -751,14 +801,22 @@ describe('BergamotModelManager', () => {
         idleReadTimeoutMs: 2_000,
       });
 
-      const promise = manager.downloadModel('ja-en');
-      const assertion = expect(promise).rejects.toThrow(/stalled after 2000ms/i);
-      await vi.advanceTimersByTimeAsync(2_000);
+      const promise = manager.downloadModel('ja-en', {
+        onProgress: (p) => {
+          if (p.downloadedBytes >= 3) {
+            markChunkReceived();
+          }
+        },
+      });
+      const assertion = assert.rejects(promise, /stalled after 2000ms/i);
+      await chunkReceived;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await advanceTimersAsync(2_000);
       await assertion;
 
-      expect(cancelSpy).toHaveBeenCalled();
-      expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
-      expect(unhandled).toHaveLength(0);
+      assert.ok(cancelSpy.mock.callCount() > 0);
+      assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
+      assert.equal(unhandled.length, 0);
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
@@ -774,16 +832,24 @@ describe('BergamotModelManager', () => {
       const memFs = new MemoryFs('linux');
       const createdStreams: InMemoryWritableStream[] = [];
       let writeCount = 0;
+      let markFirstWriteHit!: () => void;
+      const firstWriteHit = new Promise<void>((resolve) => {
+        markFirstWriteHit = resolve;
+      });
       memFs.writeStreamFactory = (_filePath, commit) => {
         const ws = new InMemoryWritableStream(commit, () => {
           writeCount += 1;
-          return writeCount !== 1; // Return false on first write to trigger backpressure
+          if (writeCount === 1) {
+            markFirstWriteHit();
+            return false; // Return false on first write to trigger backpressure
+          }
+          return true;
         });
         createdStreams.push(ws);
         return ws;
       };
 
-      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const fetchMock = mock.fn<typeof fetch>(async (input) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('model.jaen')) {
           return makeStreamResponse([payloadA.subarray(0, 7), payloadA.subarray(7)]);
@@ -800,12 +866,14 @@ describe('BergamotModelManager', () => {
       });
 
       const downloadPromise = manager.downloadModel('ja-en');
-      await new Promise((r) => setTimeout(r, 20));
-      expect(writeCount).toBe(1);
+      await firstWriteHit;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(writeCount, 1);
 
       createdStreams[0].resumeDrain();
-      await expect(downloadPromise).resolves.toMatchObject({ pairId: 'ja-en' });
-      expect(writeCount).toBe(3); // 2 chunks for model + 1 chunk for vocab
+      const installed = await downloadPromise;
+      assert.equal(installed.pairId, 'ja-en');
+      assert.equal(writeCount, 3); // 2 chunks for model + 1 chunk for vocab
     }
 
     // Part B: aborts promptly when AbortSignal fires while paused on 'drain'
@@ -822,7 +890,7 @@ describe('BergamotModelManager', () => {
         });
       };
 
-      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const fetchMock = mock.fn<typeof fetch>(async (input) => {
         const url = typeof input === 'string' ? input : input.toString();
         return makeStreamResponse([payloads[url]]);
       });
@@ -840,15 +908,15 @@ describe('BergamotModelManager', () => {
       await firstWriteHit;
       controller.abort(new Error('user-cancelled-on-drain'));
 
-      await expect(promise).rejects.toThrow(/abort|user-cancelled-on-drain/i);
-      expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
+      await assert.rejects(promise, /abort|user-cancelled-on-drain/i);
+      assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
     }
   });
 
   it('cleans up .tmp and releases lock when onProgress callback throws', async () => {
     const { manifest, payloads } = buildTestManifest();
     const memFs = new MemoryFs('linux');
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const fetchMock = mock.fn<typeof fetch>(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       return makeStreamResponse([payloads[url]]);
     });
@@ -861,18 +929,20 @@ describe('BergamotModelManager', () => {
       manifest,
     });
 
-    await expect(
+    await assert.rejects(
       manager.downloadModel('ja-en', {
         onProgress: () => {
           throw new Error('progress-ui-boom');
         },
-      })
-    ).rejects.toThrow(/progress-ui-boom/);
+      }),
+      /progress-ui-boom/
+    );
 
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
 
     // Lock must be released so retry succeeds
-    await expect(manager.downloadModel('ja-en')).resolves.toMatchObject({ pairId: 'ja-en' });
+    const retryInstalled = await manager.downloadModel('ja-en');
+    assert.equal(retryInstalled.pairId, 'ja-en');
   });
 
   it('rejects path-traversal pairId inputs across downloadModel, deleteModel, and getInstalledModelFiles', async () => {
@@ -885,9 +955,12 @@ describe('BergamotModelManager', () => {
 
     const badIds = ['../evil', 'ja-en/../../etc', 'JA-EN', 'a-b', 'ja-en\\..\\x', ''];
     for (const badId of badIds) {
-      await expect(manager.downloadModel(badId)).rejects.toThrow(/Invalid Bergamot model pairId/i);
-      await expect(manager.deleteModel(badId)).rejects.toThrow(/Invalid Bergamot model pairId/i);
-      await expect(manager.getInstalledModelFiles(badId)).rejects.toThrow(/Invalid Bergamot model pairId/i);
+      await assert.rejects(manager.downloadModel(badId), /Invalid Bergamot model pairId/i);
+      await assert.rejects(manager.deleteModel(badId), /Invalid Bergamot model pairId/i);
+      await assert.rejects(
+        manager.getInstalledModelFiles(badId),
+        /Invalid Bergamot model pairId/i
+      );
     }
   });
 
@@ -904,7 +977,7 @@ describe('BergamotModelManager', () => {
       downloadStarted = resolve;
     });
 
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const fetchMock = mock.fn<typeof fetch>(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('model.jaen')) {
         const body = new ReadableStream<Uint8Array>({
@@ -931,8 +1004,8 @@ describe('BergamotModelManager', () => {
     const firstDownload = manager.downloadModel('ja-en');
     await downloadStartedPromise;
 
-    await expect(manager.downloadModel('ja-en')).rejects.toThrow(/downloading/i);
-    await expect(manager.deleteModel('ja-en')).rejects.toThrow(/downloading/i);
+    await assert.rejects(manager.downloadModel('ja-en'), /downloading/i);
+    await assert.rejects(manager.deleteModel('ja-en'), /downloading/i);
 
     releaseDownload();
     await firstDownload;
@@ -953,14 +1026,14 @@ describe('BergamotModelManager', () => {
     const deletePromise = manager.deleteModel('ja-en');
     await deleteStartedPromise;
 
-    await expect(manager.downloadModel('ja-en')).rejects.toThrow(/deleting/i);
-    await expect(manager.deleteModel('ja-en')).rejects.toThrow(/deleting/i);
+    await assert.rejects(manager.downloadModel('ja-en'), /deleting/i);
+    await assert.rejects(manager.deleteModel('ja-en'), /deleting/i);
 
     releaseDelete();
     await deletePromise;
 
     memFs.rmBehavior = undefined;
-    expect(await manager.getInstalledModelFiles('ja-en')).toBeNull();
+    assert.equal(await manager.getInstalledModelFiles('ja-en'), null);
   });
 
   it('cancels mid-stream via AbortSignal, releases lock, and cleans up .tmp', async () => {
@@ -971,7 +1044,7 @@ describe('BergamotModelManager', () => {
       chunkSent = resolve;
     });
 
-    const fetchMock = vi.fn<typeof fetch>(async () => {
+    const fetchMock = mock.fn<typeof fetch>(async () => {
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(Buffer.from('part'));
@@ -994,15 +1067,15 @@ describe('BergamotModelManager', () => {
     await chunkSentPromise;
     controller.abort(new Error('cancelled-by-user'));
 
-    await expect(promise).rejects.toThrow(/cancelled-by-user/);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
-    expect((await manager.listModels())[0].state).toEqual({ kind: 'not-installed' });
+    await assert.rejects(promise, /cancelled-by-user/);
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
+    assert.deepEqual((await manager.listModels())[0].state, { kind: 'not-installed' });
   });
 
   it('retries transient EBUSY/EPERM errors on deleteModel with bounded backoff via injected sleep seam', async () => {
     const { manifest, payloads } = buildTestManifest();
     const memFs = new MemoryFs('linux');
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const fetchMock = mock.fn<typeof fetch>(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       return makeStreamResponse([payloads[url]]);
     });
@@ -1027,16 +1100,16 @@ describe('BergamotModelManager', () => {
       if (deleteCalls === 2) throw makeErrno('EPERM', 'operation not permitted');
     };
 
-    await expect(manager.deleteModel('ja-en')).resolves.toBeUndefined();
-    expect(deleteCalls).toBe(3);
-    expect(sleepCalls).toEqual([50, 100]);
-    expect(await manager.getInstalledModelFiles('ja-en')).toBeNull();
+    await assert.doesNotReject(manager.deleteModel('ja-en'));
+    assert.equal(deleteCalls, 3);
+    assert.deepEqual(sleepCalls, [50, 100]);
+    assert.equal(await manager.getInstalledModelFiles('ja-en'), null);
   });
 
   it('atomically swaps existing installation via backup sibling and rolls back on swap failure', async () => {
     const { manifest, payloads } = buildTestManifest();
     const memFs = new MemoryFs('linux');
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const fetchMock = mock.fn<typeof fetch>(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       return makeStreamResponse([payloads[url]]);
     });
@@ -1050,11 +1123,14 @@ describe('BergamotModelManager', () => {
     });
 
     await manager.downloadModel('ja-en');
-    expect(await manager.getInstalledModelFiles('ja-en')).not.toBeNull();
+    assert.notEqual(await manager.getInstalledModelFiles('ja-en'), null);
 
     await manager.downloadModel('ja-en');
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.bak.1700000000000')).toBe(false);
-    expect(await manager.getInstalledModelFiles('ja-en')).not.toBeNull();
+    assert.equal(
+      memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.bak.1700000000000'),
+      false
+    );
+    assert.notEqual(await manager.getInstalledModelFiles('ja-en'), null);
 
     memFs.renameBehavior = async (oldPath, newPath) => {
       if (oldPath.endsWith('ja-en.tmp') && newPath.endsWith('/ja-en')) {
@@ -1062,10 +1138,13 @@ describe('BergamotModelManager', () => {
       }
     };
 
-    await expect(manager.downloadModel('ja-en')).rejects.toThrow(/simulated swap failure/);
+    await assert.rejects(manager.downloadModel('ja-en'), /simulated swap failure/);
     memFs.renameBehavior = undefined;
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp')).toBe(false);
-    expect(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.bak.1700000000000')).toBe(false);
-    expect(await manager.getInstalledModelFiles('ja-en')).not.toBeNull();
+    assert.equal(memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.tmp'), false);
+    assert.equal(
+      memFs.dirs.has('/app-data/translation-models/bergamot/ja-en.bak.1700000000000'),
+      false
+    );
+    assert.notEqual(await manager.getInstalledModelFiles('ja-en'), null);
   });
 });

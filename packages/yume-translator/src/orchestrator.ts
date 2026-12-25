@@ -1,23 +1,24 @@
-import {
-  TranslationError,
-  TranslationPipeline,
-  createTranslationProvider,
-  redactSecrets,
-} from '@yumeshelf/translator';
+import { TranslationError, redactSecrets } from './errors.js';
+import { createTranslationProvider } from './factory.js';
+import { TranslationPipeline } from './pipeline.js';
 import type {
   SaveEditorTranslationConfig,
+  SecretProviderId,
+  TranslationCacheStats,
+  TranslationCacheWithStatsPort,
   TranslationLogger,
   TranslationProgressEvent,
   TranslationProvider,
   TranslationProviderSecrets,
-} from '@yumeshelf/translator/types';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
-import type { FileTranslationCache, TranslationCacheStats } from './translation-cache';
-import type {
-  SecretProviderId,
   TranslationSecretStatus,
-  TranslationSecretStore,
-} from './translation-secret-store';
+} from './types.js';
+
+export interface TranslationSecretStorePort {
+  getKey(provider: SecretProviderId): Promise<string | undefined>;
+  setKey(provider: SecretProviderId, key: string): Promise<void>;
+  clearKey(provider: SecretProviderId): Promise<void>;
+  getSecretStatus(): Promise<TranslationSecretStatus>;
+}
 
 export interface SaveEditorTranslationOrchestratorLibraryPort {
   resolveLibraryConfig(): Promise<{ saveEditorTranslation?: SaveEditorTranslationConfig } | null | undefined>;
@@ -26,8 +27,8 @@ export interface SaveEditorTranslationOrchestratorLibraryPort {
 
 export interface SaveEditorTranslationOrchestratorOptions {
   readonly libraryState: SaveEditorTranslationOrchestratorLibraryPort;
-  readonly secretStore: TranslationSecretStore;
-  readonly translationCache: FileTranslationCache;
+  readonly secretStore: TranslationSecretStorePort;
+  readonly translationCache: TranslationCacheWithStatsPort;
   readonly bergamotProvider?: TranslationProvider;
   readonly bergamotWorkerHost?: { setIdleTimeoutMs(idleTimeoutMs: number): void };
   readonly logger?: TranslationLogger;
@@ -35,6 +36,15 @@ export interface SaveEditorTranslationOrchestratorOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly random?: () => number;
+  readonly periodicFlushChunks?: number;
+  readonly periodicFlushMs?: number;
+  readonly defaultTestTimeoutMs?: number;
+  /**
+   * Optional sanitizer applied to error messages before secret redaction and
+   * cache flush warning logs. Omitting it leaves host filesystem paths
+   * unsanitized in returned error strings.
+   */
+  readonly sanitizeErrorMessage?: (msg: string) => string;
 }
 
 export interface TranslateBatchRequestOptions {
@@ -62,9 +72,13 @@ export type TestProviderResult =
   | { readonly ok: true; readonly latencyMs: number }
   | { readonly ok: false; readonly code?: string; readonly error: string };
 
-const PERIODIC_FLUSH_CHUNKS = 10;
-const PERIODIC_FLUSH_MS = 10_000;
+const DEFAULT_PERIODIC_FLUSH_CHUNKS = 10;
+const DEFAULT_PERIODIC_FLUSH_MS = 10_000;
 const DEFAULT_TEST_TIMEOUT_MS = 15_000;
+
+function normalizePositiveIntThreshold(raw: number | undefined, fallback: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 1 ? Math.trunc(raw) : fallback;
+}
 
 function isSecretProvider(provider: SaveEditorTranslationConfig['provider']): provider is SecretProviderId {
   return provider === 'azure' || provider === 'deepl' || provider === 'openai';
@@ -93,8 +107,8 @@ function mergeConfig(
 
 export class SaveEditorTranslationOrchestrator {
   private readonly libraryState: SaveEditorTranslationOrchestratorLibraryPort;
-  private readonly secretStore: TranslationSecretStore;
-  private readonly translationCache: FileTranslationCache;
+  private readonly secretStore: TranslationSecretStorePort;
+  private readonly translationCache: TranslationCacheWithStatsPort;
   private readonly bergamotProvider?: TranslationProvider;
   private readonly bergamotWorkerHost?: { setIdleTimeoutMs(idleTimeoutMs: number): void };
   private readonly logger?: TranslationLogger;
@@ -102,6 +116,10 @@ export class SaveEditorTranslationOrchestrator {
   private readonly now: () => number;
   private readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   private readonly random?: () => number;
+  private readonly periodicFlushChunks: number;
+  private readonly periodicFlushMs: number;
+  private readonly defaultTestTimeoutMs: number;
+  private readonly sanitizeErrorMessage: (msg: string) => string;
 
   constructor(options: SaveEditorTranslationOrchestratorOptions) {
     this.libraryState = options.libraryState;
@@ -114,6 +132,19 @@ export class SaveEditorTranslationOrchestrator {
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep;
     this.random = options.random;
+    this.periodicFlushChunks = normalizePositiveIntThreshold(
+      options.periodicFlushChunks,
+      DEFAULT_PERIODIC_FLUSH_CHUNKS
+    );
+    this.periodicFlushMs = normalizePositiveIntThreshold(
+      options.periodicFlushMs,
+      DEFAULT_PERIODIC_FLUSH_MS
+    );
+    this.defaultTestTimeoutMs = normalizePositiveIntThreshold(
+      options.defaultTestTimeoutMs,
+      DEFAULT_TEST_TIMEOUT_MS
+    );
+    this.sanitizeErrorMessage = options.sanitizeErrorMessage ?? ((msg: string) => msg);
   }
 
   private async resolveActiveConfig(): Promise<SaveEditorTranslationConfig> {
@@ -157,6 +188,26 @@ export class SaveEditorTranslationOrchestrator {
     });
   }
 
+  private flushCacheWithWarning(targetLang: string): Promise<void> {
+    return this.translationCache.flush(targetLang).then(
+      (res) => {
+        if (!res.ok) {
+          this.logger?.warn('Failed to flush translation cache', {
+            lang: targetLang,
+            error: res.error !== undefined ? this.sanitizeErrorMessage(res.error) : undefined,
+          });
+        }
+      },
+      (err: unknown) => {
+        const rawError = err instanceof Error ? err.message : String(err);
+        this.logger?.warn('Failed to flush translation cache', {
+          lang: targetLang,
+          error: this.sanitizeErrorMessage(rawError),
+        });
+      }
+    );
+  }
+
   async translateBatch(
     texts: readonly string[],
     targetLang: string,
@@ -175,7 +226,7 @@ export class SaveEditorTranslationOrchestrator {
 
     let chunksSinceFlush = 0;
     let lastFlushAt = this.now();
-    let flushInFlight: Promise<unknown> | null = null;
+    let flushInFlight: Promise<void> | null = null;
 
     const wrappedOnProgress = (event: TranslationProgressEvent) => {
       options.onProgress?.(event);
@@ -183,17 +234,15 @@ export class SaveEditorTranslationOrchestrator {
         chunksSinceFlush += 1;
         const currentNow = this.now();
         if (
-          (chunksSinceFlush >= PERIODIC_FLUSH_CHUNKS || currentNow - lastFlushAt >= PERIODIC_FLUSH_MS) &&
+          (chunksSinceFlush >= this.periodicFlushChunks ||
+            currentNow - lastFlushAt >= this.periodicFlushMs) &&
           flushInFlight === null
         ) {
           chunksSinceFlush = 0;
           lastFlushAt = currentNow;
-          flushInFlight = this.translationCache
-            .flush(targetLang)
-            .catch(() => {})
-            .finally(() => {
-              flushInFlight = null;
-            });
+          flushInFlight = this.flushCacheWithWarning(targetLang).finally(() => {
+            flushInFlight = null;
+          });
         }
       }
     };
@@ -209,7 +258,7 @@ export class SaveEditorTranslationOrchestrator {
       if (flushInFlight !== null) {
         await flushInFlight;
       }
-      await this.translationCache.flush(targetLang).catch(() => {});
+      await this.flushCacheWithWarning(targetLang);
     }
   }
 
@@ -292,12 +341,12 @@ export class SaveEditorTranslationOrchestrator {
       const provider = this.buildProvider(mergedConfig, mergedSecrets);
       return await provider.testConnection({
         signal,
-        timeoutMs: options?.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
+        timeoutMs: options?.timeoutMs ?? this.defaultTestTimeoutMs,
       });
     } catch (err: unknown) {
       const code = err instanceof TranslationError ? err.code : undefined;
       const rawMessage = err instanceof Error ? err.message : String(err);
-      const safeError = redactSecrets(sanitizeUserPaths(rawMessage), secretsToRedact);
+      const safeError = redactSecrets(this.sanitizeErrorMessage(rawMessage), secretsToRedact);
       return {
         ok: false,
         ...(code ? { code } : {}),
