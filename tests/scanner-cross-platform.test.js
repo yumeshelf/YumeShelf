@@ -206,8 +206,12 @@ test('collectGameCandidates promotes Linux wrapper directories (linux, linux64, 
     const candidates = await collectGameCandidates(fs, tempDir, tempDir, 0, 5, 'linux');
 
     assert.equal(candidates.length, 1);
-    assert.equal(candidates[0].folderPath, gameDir, 'Wrapper folder linux64 should be promoted to IndieGame');
-    assert.equal(candidates[0].exePath, binaryPath);
+    assert.equal(
+        candidates[0].folderPath.replace(/\\/g, '/'),
+        gameDir.replace(/\\/g, '/'),
+        'Wrapper folder linux64 should be promoted to IndieGame'
+    );
+    assert.equal(candidates[0].exePath.replace(/\\/g, '/'), binaryPath.replace(/\\/g, '/'));
     assert.equal(candidates[0].platform, 'linux');
 });
 
