@@ -237,6 +237,7 @@ export async function canonicalizeStoredGames(
   const initialAssignments: Record<string, string[]> = catState?.assignments
     ? JSON.parse(JSON.stringify(catState.assignments))
     : {};
+  const nextAssignments: Record<string, string[]> = { ...initialAssignments };
   const stationaryIds = new Set<string>();
   const remappedOldIds = new Set<string>();
   const pendingCategoryMerges = new Map<string, Set<string>>();
@@ -570,19 +571,19 @@ export async function canonicalizeStoredGames(
       for (const oldId of remappedOldIds) {
         if (
           !stationaryIds.has(oldId) &&
-          Object.prototype.hasOwnProperty.call(catState.assignments, oldId)
+          Object.prototype.hasOwnProperty.call(nextAssignments, oldId)
         ) {
-          delete catState.assignments[oldId];
+          delete nextAssignments[oldId];
           catMutated = true;
         }
       }
 
       // Phase B (Target Merge Commit)
       for (const [targetId, incomingCategories] of pendingCategoryMerges.entries()) {
-        const existingTags = Array.isArray(catState.assignments[targetId])
-          ? catState.assignments[targetId]
+        const existingTags = Array.isArray(nextAssignments[targetId])
+          ? nextAssignments[targetId]
           : [];
-        catState.assignments[targetId] = Array.from(
+        nextAssignments[targetId] = Array.from(
           new Set([...existingTags, ...incomingCategories])
         );
         catMutated = true;
@@ -674,9 +675,9 @@ export async function canonicalizeStoredGames(
       if (!survivingLogicalIds.has(orphanId)) {
         if (
           catState?.assignments &&
-          Object.prototype.hasOwnProperty.call(catState.assignments, orphanId)
+          Object.prototype.hasOwnProperty.call(nextAssignments, orphanId)
         ) {
-          delete catState.assignments[orphanId];
+          delete nextAssignments[orphanId];
           purgedCategoriesCount++;
           catMutated = true;
         }
@@ -710,7 +711,7 @@ export async function canonicalizeStoredGames(
     }
 
     if (typeof categoryState?.saveCategoryState === 'function') {
-      await categoryState.saveCategoryState(catState);
+      await categoryState.saveCategoryState({ ...catState, assignments: nextAssignments });
     }
 
     if (categoryState?.isDegraded?.() === true) {
