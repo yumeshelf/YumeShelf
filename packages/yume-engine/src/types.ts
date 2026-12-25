@@ -347,11 +347,17 @@ export interface SaveCodecOptions {
   key?: string;
   password?: string;
   engine?: string;
+  /** @deprecated Legacy `.NET` driver option; pure-TS MS-NRBF codec ignores this field. */
   converterPath?: string;
+  /** @deprecated Legacy `.NET` driver option; pure-TS MS-NRBF codec ignores this field. */
   assemblyPath?: string;
+  /** @deprecated Legacy `.NET` driver option; pure-TS MS-NRBF codec ignores this field. */
   baseArgs?: string[];
+  /** @deprecated Legacy `.NET` driver option; pure-TS MS-NRBF codec ignores this field. */
   runnerOptions?: import('./process/types.js').ProcessRunOptions;
+  /** @deprecated Legacy `.NET` driver option; pure-TS MS-NRBF codec ignores this field. */
   originalBinPath?: string;
+  /** @deprecated Legacy `.NET` driver option; pure-TS MS-NRBF codec ignores this field. */
   originalSavePath?: string;
   exePath?: string;
   exeDir?: string;
@@ -510,8 +516,11 @@ export interface SaveCodecContext {
   password?: string;
   engine?: string;
   options?: SaveCodecOptions;
+  /** @deprecated Legacy `.NET` driver field; pure-TS MS-NRBF codec runs in-memory without `IProcessRunner`. */
   runner?: import('./process/types.js').IProcessRunner;
+  /** @deprecated Legacy `.NET` driver field; pure-TS MS-NRBF codec ignores this field. */
   assemblyPath?: string;
+  /** @deprecated Legacy `.NET` driver field; pure-TS MS-NRBF codec ignores this field. */
   converterPath?: string;
 }
 
