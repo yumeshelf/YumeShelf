@@ -1,6 +1,5 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
 import {
   NodeProcessRunner,
   MockProcessRunner,
@@ -189,30 +188,39 @@ describe('IProcessRunner & Save Converter Seam (@yumeshelf/engine)', () => {
     });
   });
 
-  describe('Unity BinaryFormatter / ModernSaveConverter Driver Bridge', () => {
+  describe('Unity BinaryFormatter Pure-TS Codec (Driver-Free)', () => {
     let mockRunner: MockProcessRunner;
 
     beforeEach(() => {
       mockRunner = new MockProcessRunner();
     });
 
-    it('decodes Unity binary save via ModernSaveConverter mock driver', async () => {
-      mockRunner.registerHandler(
-        (cmd, args) => args.includes('to-json'),
-        async (_cmd, args) => {
-          const tempOut = args[args.length - 1];
-          const mockJson = {
-            playerName: 'Sayuki',
-            gold: 50000,
-            inventory: ['Elixir', 'Excalibur'],
-          };
-          await fs.writeFile(tempOut, JSON.stringify(mockJson), 'utf8');
-          return { exitCode: 0, stdout: 'Conversion complete', stderr: '' };
-        }
-      );
+    const buildMinimalNrbf = (playerName: string, gold: number): Buffer => {
+      const strBytes = Buffer.from(playerName, 'utf8');
+      const lenStr = (s: string) => {
+        const b = Buffer.from(s, 'utf8');
+        return Buffer.concat([Buffer.from([b.length]), b]);
+      };
+      const i32 = (v: number) => {
+        const b = Buffer.alloc(4);
+        b.writeInt32LE(v, 0);
+        return b;
+      };
+      return Buffer.concat([
+        Buffer.from([0x00]), i32(1), i32(-1), i32(1), i32(0), // SerializedStreamHeader
+        Buffer.from([0x04]), // SystemClassWithMembersAndTypes
+        i32(1), lenStr('PlayerSave'), i32(2), lenStr('playerName'), lenStr('gold'),
+        Buffer.from([1, 0]), // String, Primitive
+        Buffer.from([8]), // Int32
+        Buffer.from([0x06]), i32(2), Buffer.from([strBytes.length]), strBytes,
+        i32(gold),
+        Buffer.from([0x0b]), // MessageEnd
+      ]);
+    };
 
-      const fakeBin = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff]);
-      const decoded = await UnityBinaryFormatterSaveCodec.decode(fakeBin, {
+    it('decodes and encodes Unity binary save in memory without invoking IProcessRunner', async () => {
+      const rawBin = buildMinimalNrbf('Sayuki', 50000);
+      const decoded = await UnityBinaryFormatterSaveCodec.decode(rawBin, {
         runner: mockRunner,
         converterPath: 'ModernSaveConverter.exe',
         assemblyPath: 'C:/Games/SistersConnect/Assembly-CSharp.dll',
@@ -220,49 +228,27 @@ describe('IProcessRunner & Save Converter Seam (@yumeshelf/engine)', () => {
 
       assert.strictEqual(decoded.playerName, 'Sayuki');
       assert.strictEqual(decoded.gold, 50000);
-      assert.deepStrictEqual(decoded.inventory, ['Elixir', 'Excalibur']);
-      assert.strictEqual(mockRunner.calls.length, 1);
-      assert.strictEqual(mockRunner.calls[0].command, 'ModernSaveConverter.exe');
-      assert.strictEqual(mockRunner.calls[0].args[0], 'to-json');
-      assert.strictEqual(mockRunner.calls[0].args[1], 'C:/Games/SistersConnect/Assembly-CSharp.dll');
-    });
+      assert.strictEqual(mockRunner.calls.length, 0);
 
-    it('encodes JSON back into Unity binary save format via ModernSaveConverter mock driver', async () => {
-      mockRunner.registerHandler(
-        (cmd, args) => args.includes('to-bin'),
-        async (_cmd, args) => {
-          const tempBin = args[args.length - 2];
-          await fs.writeFile(tempBin, Buffer.from([0xDE, 0xAD, 0xBE, 0xEF]));
-          return { exitCode: 0, stdout: 'Binary serialized', stderr: '' };
-        }
-      );
-
-      const jsonPayload = { playerName: 'Sayuki', gold: 999999 };
-      const encoded = await UnityBinaryFormatterSaveCodec.encode(jsonPayload, {
+      decoded.gold = 999999;
+      const encoded = await UnityBinaryFormatterSaveCodec.encode(decoded, {
         runner: mockRunner,
         converterPath: 'ModernSaveConverter.exe',
         assemblyPath: 'C:/Games/SistersConnect/Assembly-CSharp.dll',
       });
 
       assert.ok(Buffer.isBuffer(encoded));
-      assert.strictEqual(encoded.length, 4);
-      assert.strictEqual(encoded[0], 0xDE);
-      assert.strictEqual(encoded[3], 0xEF);
-      assert.strictEqual(mockRunner.calls.length, 1);
-      assert.strictEqual(mockRunner.calls[0].args[0], 'to-bin');
+      assert.strictEqual(mockRunner.calls.length, 0);
+      const redecoded = await UnityBinaryFormatterSaveCodec.decode(encoded);
+      assert.strictEqual(redecoded.playerName, 'Sayuki');
+      assert.strictEqual(redecoded.gold, 999999);
     });
 
-    it('throws typed SaveCodecError when ModernSaveConverter fails with non-zero exit code', async () => {
-      mockRunner.registerCommand('ModernSaveConverter.exe', {
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Mono.Cecil assembly resolution error: Assembly-CSharp.dll missing',
-      });
-
-      const fakeBin = Buffer.from([0x00, 0x01, 0x02]);
+    it('throws typed SaveCodecError(PARSE_FAILED) on invalid binary buffer without invoking IProcessRunner', async () => {
+      const invalidBin = Buffer.from([0x00, 0x01, 0x02]);
       await assert.rejects(
         async () => {
-          await UnityBinaryFormatterSaveCodec.decode(fakeBin, {
+          await UnityBinaryFormatterSaveCodec.decode(invalidBin, {
             runner: mockRunner,
             converterPath: 'ModernSaveConverter.exe',
             assemblyPath: 'invalid/path.dll',
@@ -271,34 +257,35 @@ describe('IProcessRunner & Save Converter Seam (@yumeshelf/engine)', () => {
         (err: any) => {
           assert.strictEqual(err instanceof SaveCodecError, true);
           assert.strictEqual(err.code, 'PARSE_FAILED');
-          assert.match(err.message, /Mono\.Cecil assembly resolution error/);
           return true;
         }
       );
+      assert.strictEqual(mockRunner.calls.length, 0);
     });
 
-    it('dispatches to unity-binary-formatter via decodeSaveFile and encodeSaveFile facade', async () => {
-      mockRunner.registerHandler(
-        (cmd, args) => args.includes('to-json'),
-        async (_cmd, args) => {
-          const tempOut = args[args.length - 1];
-          await fs.writeFile(tempOut, JSON.stringify({ score: 100 }), 'utf8');
-          return { exitCode: 0, stdout: '', stderr: '' };
-        }
-      );
-
-      const fakeBin = Buffer.from([0x11, 0x22]);
-      const decoded = await decodeSaveFile('unity-binary-formatter', fakeBin, {
+    it('dispatches to unity-binary-formatter via decodeSaveFile and encodeSaveFile facade without invoking IProcessRunner', async () => {
+      const rawBin = buildMinimalNrbf('Alice', 100);
+      const decoded = await decodeSaveFile('unity-binary-formatter', rawBin, {
         runner: mockRunner,
       });
-      assert.strictEqual(decoded.score, 100);
+      assert.strictEqual(decoded.gold, 100);
 
       // Auto-dispatch via .bin extension
-      const decodedAuto = await decodeSaveFile('', fakeBin, {
+      const decodedAuto = await decodeSaveFile('', rawBin, {
         fileName: 'Save01.bin',
         runner: mockRunner,
       });
-      assert.strictEqual(decodedAuto.score, 100);
+      assert.strictEqual(decodedAuto.gold, 100);
+
+      decodedAuto.gold = 250;
+      const encoded = await encodeSaveFile('unity-binary-formatter', decodedAuto, {
+        runner: mockRunner,
+      });
+      const redecoded = await decodeSaveFile('unity-binary-formatter', encoded, {
+        runner: mockRunner,
+      });
+      assert.strictEqual(redecoded.gold, 250);
+      assert.strictEqual(mockRunner.calls.length, 0);
     });
   });
 });
