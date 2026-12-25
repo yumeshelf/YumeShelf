@@ -22,8 +22,7 @@ import {
     sanitizeUserPaths,
     extractSanitizedCauseChain
 } from '../../shared/path-sanitizer';
-import { resolveGameTitle } from './title-resolver';
-import { YumeEngine } from '@yumeshelf/engine';
+import { YumeEngine, resolveGameTitle } from '@yumeshelf/engine';
 import type { ArchivedGameReason, ArchivedGameRecord, HiddenGameRecord } from './migrations';
 
 import {
@@ -231,8 +230,8 @@ export async function loadGamesForConfig(
                         preferredLocale: normalizedConfig.preferredLocale,
                         titleDisplayMode: normalizedConfig.titleDisplayMode,
                         displayProductCodes: normalizedConfig.displayProductCodes,
-                        fs,
-                        fsSync
+                        targetPlatform: resolvedPlatform,
+                        fs
                     });
                 } catch (err) {
                     console.warn('[LOADER][TITLE_RESOLVE] Failed to resolve title for game:', {

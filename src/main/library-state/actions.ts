@@ -11,8 +11,8 @@ import {
 } from './scanner';
 import { MAX_COMMITTED_SESSION_IDS } from './migrations';
 import {
-    AppBundleInspector,
     YumeEngine,
+    resolveAppBundleExecutable,
     resolveBundleRoot
 } from '@yumeshelf/engine';
 import type { GameAddonConfig } from '@yumeshelf/addons';
@@ -1173,9 +1173,9 @@ export async function addManualGameCore(
 
     let exePath = '';
     if (isOuterAppBundle) {
-        let bundleExecutable: string | null | undefined;
+        let bundleExecutable: string | null = null;
         try {
-            bundleExecutable = (await AppBundleInspector.fromPath(folderPath, adaptedFs))?.executablePath;
+            bundleExecutable = await resolveAppBundleExecutable(folderPath, adaptedFs, platform);
         } catch (err) {
             console.warn('[SECURITY][MANUAL_ADD] AppBundleInspector failed for macOS app bundle, falling back to Contents/MacOS resolution:', { folderPath, error: err });
         }
@@ -1206,33 +1206,8 @@ export async function addManualGameCore(
             }
         }
         if (!validBundleExe) {
-            const bundleName = (folderPath.replace(/\/+$/, '').split('/').pop()?.replace(/\.app$/i, '') || '').trim();
-            if (!bundleName) {
-                console.warn('[SECURITY][MANUAL_ADD] Empty bundle name in macOS app bundle fallback executable resolution:', { folderPath });
-                return { ok: false, error: 'unresolvable-executable' };
-            }
-            const casedFallbackExe = `${folderPath}/Contents/MacOS/${bundleName}`;
-            const fallbackExe = normalizePathForPlatform(casedFallbackExe, platform);
-            if (!isSubsumedBy(fallbackExe, normalizePathForPlatform(`${folderPath}/Contents/MacOS`, platform), platform)) {
-                console.warn('[SECURITY][MANUAL_ADD] Blocked traversal in macOS app bundle fallback executable:', { folderPath, fallbackExe: casedFallbackExe });
-                return { ok: false, error: 'unresolvable-executable' };
-            }
-            let fallbackErr: any = null;
-            const isRegularFile = await (context.fs?.stat
-                ? context.fs.stat(casedFallbackExe).then((stat: any) => Boolean(stat?.isFile?.()), (err: any) => { fallbackErr = err; return false; })
-                : Promise.resolve((() => {
-                    try {
-                        return Boolean(context.fsSync?.statSync?.(casedFallbackExe)?.isFile?.());
-                    } catch (err) {
-                        fallbackErr = err;
-                        return false;
-                    }
-                })()));
-            if (!isRegularFile) {
-                console.warn('[SECURITY][MANUAL_ADD] Failed to resolve regular executable binary for macOS app bundle on disk:', { folderPath, fallbackExe: casedFallbackExe, error: fallbackErr });
-                return { ok: false, error: 'unresolvable-executable' };
-            }
-            exePath = casedFallbackExe;
+            console.warn('[SECURITY][MANUAL_ADD] Failed to resolve regular executable binary for macOS app bundle on disk:', { folderPath });
+            return { ok: false, error: 'unresolvable-executable' };
         }
     } else {
         exePath = casedTarget;

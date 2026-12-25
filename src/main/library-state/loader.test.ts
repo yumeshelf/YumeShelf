@@ -5,8 +5,12 @@ import { loadGamesForConfig } from './loader';
 import { isAutoHiddenExecutable } from './scanner';
 import { hideGame, unhideGame, listHiddenGames } from './actions';
 import { normalizeComparableText, buildContinuitySignature, buildArchiveRestoreMap, normalizeGameRecord } from './continuity';
-import * as titleResolver from './title-resolver';
-import { YumeEngine } from '@yumeshelf/engine';
+import { YumeEngine, resolveGameTitle } from '@yumeshelf/engine';
+
+vi.mock('@yumeshelf/engine', async (importOriginal) => {
+    const actual = (await importOriginal()) as typeof import('@yumeshelf/engine');
+    return { ...actual, resolveGameTitle: vi.fn(actual.resolveGameTitle) };
+});
 
 function makeConfig(libraryPaths: string[], libraryPath = libraryPaths[0] || ''): any {
     return {
@@ -1288,7 +1292,7 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
             'C:/Users/Charlie/Games/MyGame/Game.exe': { isDir: false, content: 'exe' },
         });
 
-        vi.spyOn(titleResolver, 'resolveGameTitle').mockRejectedValueOnce(new Error('title fail C:/Users/Charlie/Games/MyGame'));
+        vi.mocked(resolveGameTitle).mockRejectedValueOnce(new Error('title fail C:/Users/Charlie/Games/MyGame'));
         vi.spyOn(YumeEngine, 'inspectExecutable').mockRejectedValueOnce(new Error('inspect fail C:/Users/Charlie/Games/MyGame/Game.exe'));
         vi.spyOn(YumeEngine, 'calculateDirectorySize').mockRejectedValueOnce(new Error('size fail C:/Users/Charlie/Games/MyGame'));
 
