@@ -13,9 +13,12 @@ flowchart TD
     DONE --> E331["Epic 33.1<br/>@yumeshelf/library & CategoryStore<br/>-> patch v3.6.x"]
     E331 --> E332["Epic 33.2<br/>MultiOS GameRunnerManager<br/>-> patch v3.6.x"]
 
+    DONE --> E41["Epic 41<br/>Silent Post-Update Relaunch & OS Notifications<br/>-> standalone before 35"]
+
     DONE --> E35["Epic 35 (HORIZON)<br/>Typed IPC Membrane & Window Lifecycle<br/>-> patch v3.6.x"]
     E331 --> E35
     E332 --> E35
+    E41 --> E35
 
     DONE --> E36["Epic 36 (HORIZON)<br/>Renderer State & UI Decomposition<br/>-> patch v3.6.x"]
     E331 --> E36
@@ -30,11 +33,11 @@ flowchart TD
     classDef horizon fill:#2c2c2c,stroke:#888,color:#ddd;
 
     class DONE implemented;
-    class E331,E332 concrete;
+    class E331,E332,E41 concrete;
     class E35,E36,E03,E05 horizon;
 ```
 
-> **Release Cadence & Ordering:** Epic `40` shipped in **`v3.5.0`** (with `addon-rpgm-pretranslator` `v2.1.0` and `addon-registry` PR `#10`). Epic `32` shipped in **`v3.5.1`** ([PR #537](https://github.com/yumeshelf/YumeShelf/pull/537)). Epic `34` shipped in **`v3.5.2`** ([PR #544](https://github.com/yumeshelf/YumeShelf/pull/544), [PR #545](https://github.com/yumeshelf/YumeShelf/pull/545)). Epic `30.1` shipped in **`v3.5.3`** ([PR #552](https://github.com/yumeshelf/YumeShelf/pull/552)). Epic `30.2` shipped in **`v3.6.0`** ([PR #556](https://github.com/yumeshelf/YumeShelf/pull/556)). Epic `31` shipped in **`v3.6.1`** ([PR #562](https://github.com/yumeshelf/YumeShelf/pull/562), follow-up [PR #563](https://github.com/yumeshelf/YumeShelf/pull/563)). Remaining `33.1`–`36` epics contain internal consolidation, hardening, and bugfixes: **execute `33.1` -> `33.2` -> `35` -> `36`, cutting one patch release (`v3.6.x`) after each epic lands.** Epics `33.1`–`33.2` sit at baseline `ed07a80` and require `!REC` against `main` before deep review; Epics `35` and `36` are `HORIZON` drafts that require `!REC` after their upstream wave lands. Epics `03` and `05` are deferred long-term (GitHub issues closed as `not planned` with label `deferred`).
+> **Release Cadence & Ordering:** Epic `40` shipped in **`v3.5.0`** (with `addon-rpgm-pretranslator` `v2.1.0` and `addon-registry` PR `#10`). Epic `32` shipped in **`v3.5.1`** ([PR #537](https://github.com/yumeshelf/YumeShelf/pull/537)). Epic `34` shipped in **`v3.5.2`** ([PR #544](https://github.com/yumeshelf/YumeShelf/pull/544), [PR #545](https://github.com/yumeshelf/YumeShelf/pull/545)). Epic `30.1` shipped in **`v3.5.3`** ([PR #552](https://github.com/yumeshelf/YumeShelf/pull/552)). Epic `30.2` shipped in **`v3.6.0`** ([PR #556](https://github.com/yumeshelf/YumeShelf/pull/556)). Epic `31` shipped in **`v3.6.1`** ([PR #562](https://github.com/yumeshelf/YumeShelf/pull/562), follow-up [PR #563](https://github.com/yumeshelf/YumeShelf/pull/563)). Remaining `33.1`–`36` epics contain internal consolidation, hardening, and bugfixes: **execute `33.1` -> `33.2` -> `35` -> `36`, cutting one patch release (`v3.6.x`) after each epic lands.** Epic `41` (silent post-update minimized relaunch & OS notifications) branches independently off shipped Epic `34` and sits upstream of `35` so it can be reviewed and shipped anytime independently before `35`. Epic `33.1` is reconciled and `REVIEWED` at `6a24351d`; Epic `33.2` sits at baseline `ed07a80` and requires `!REC` against `main` before deep review; Epics `35` and `36` are `HORIZON` drafts that require `!REC` after their upstream wave lands. Epics `03` and `05` are deferred long-term (GitHub issues closed as `not planned` with label `deferred`).
 
 ---
 
@@ -42,9 +45,10 @@ flowchart TD
 
 | Epic | Directory | Depth / Status | Upstream | Core Responsibility |
 | :---: | :--- | :---: | :--- | :--- |
-| **33.1** | [`33.1-headless-library-and-category-package/`](33.1-headless-library-and-category-package/) | `CONCRETE` / `TO_BE_REVIEWED` | `29`, `31` | Engine scanner/title resolvers -> `@yumeshelf/engine`; scaffold `@yumeshelf/library` (`./identity`, `./node`), cached `CategoryStore`/`LibraryStore`, migrations, actions, and thin host adapter. |
+| **33.1** | [`33.1-headless-library-and-category-package/`](33.1-headless-library-and-category-package/) | `CONCRETE` / `REVIEWED` | `29`, `31` | Engine scanner/title resolvers -> `@yumeshelf/engine`; scaffold `@yumeshelf/library` (`./identity`, `./node`), cached `CategoryStore`/`LibraryStore`, migrations, actions, and thin host adapter. |
 | **33.2** | [`33.2-multios-game-runner-package/`](33.2-multios-game-runner-package/) | `CONCRETE` / `TO_BE_REVIEWED` | `33.1` | Relocate and harden MultiOS `GameRunnerManager` (`windows`/`linux`/`macos`, `.app`/Mach-O, Wine/Whisky/CrossOver, XDG, `cachedRunners` invalidation, persisted `LibraryConfig.runnerSettings`). |
-| **35** | [`35-typed-ipc-membrane-and-window-lifecycle/`](35-typed-ipc-membrane-and-window-lifecycle/) | `HORIZON` / `TO_BE_REVIEWED` | Wave 1 (`30.1`, `31`–`34`) | Typed IPC DTOs, uniform `senderFrame` + error wire envelope, persisted startup update-mode policies, controller splits, and instance-scoped `MainWindowController`. |
+| **41** | [`41-silent-post-update-relaunch-and-os-notifications/`](41-silent-post-update-relaunch-and-os-notifications/) | `CONCRETE` / `TO_BE_REVIEWED` | `34` | Reusable core Electron OS notification service (`com.loerei.yumeshelf` AUMID, GC-safe click-to-focus, focus suppression) and silent minimized-on-taskbar post-update relaunch (`--updated`, never hidden to tray). |
+| **35** | [`35-typed-ipc-membrane-and-window-lifecycle/`](35-typed-ipc-membrane-and-window-lifecycle/) | `HORIZON` / `TO_BE_REVIEWED` | Wave 1 (`30.1`, `31`–`34`, `41`) | Typed IPC DTOs, uniform `senderFrame` + error wire envelope, persisted startup update-mode policies, controller splits, and instance-scoped `MainWindowController`. |
 | **36** | [`36-renderer-state-normalization-and-ui-decomposition/`](36-renderer-state-normalization-and-ui-decomposition/) | `HORIZON` / `TO_BE_REVIEWED` | `30.1`, `31`–`33.1`, `35` | Normalized `UiRuntimeState`, `SaveEditorStore` structural sharing, `UiPreferencesStore` + mascot separation, root providers, and `SettingsModal`/`SaveEditorSearchBar`/`LibraryGrid` decomposition. |
 | **03** | [`03-virtual-nested-folders-and-workspaces/`](03-virtual-nested-folders-and-workspaces/) | Long-term (deferred) | `33.1`, `36` | Virtual nested folders and Favorite Desk / Library dual workspaces. |
 | **05** | [`05-macos-implementation/`](05-macos-implementation/) | Long-term (deferred) | `33.2`, `34`, `35` | Native macOS runtime capabilities, signed `.app`/DMG updater flow, and Whisky/CrossOver integration. |
