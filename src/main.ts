@@ -2,7 +2,7 @@ import { app, ipcMain, shell, dialog, protocol, BrowserWindow, safeStorage, util
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { redactSecrets } from '@yumeshelf/translator';
+import { createSaveEditorTranslationOrchestrator, redactSecrets } from '@yumeshelf/translator';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
 
 import { createAppPaths } from './main/core/app-paths';
@@ -28,7 +28,6 @@ import { createMainWindow, logStartupDiagnostics } from './main/window/main-wind
 import { createSaveEditorService, sanitizeLoggerContext } from './main/save-editor';
 import { FileTranslationCache } from './main/save-editor/translation-cache';
 import { TranslationSecretStore } from './main/save-editor/translation-secret-store';
-import { createSaveEditorTranslationOrchestrator } from './main/save-editor/translation-orchestrator';
 import {
     BergamotModelManager,
     BergamotTranslationProvider,
@@ -224,7 +223,8 @@ const saveEditorTranslationOrchestrator = createSaveEditorTranslationOrchestrato
     translationCache: saveEditorTranslationCache,
     bergamotProvider: bergamotTranslationProvider,
     bergamotWorkerHost,
-    logger: translationLogger
+    logger: translationLogger,
+    sanitizeErrorMessage: sanitizeUserPaths
 });
 
 const iconPipeline = createIconPipeline({
