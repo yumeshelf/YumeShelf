@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
-import { isValidSaveUpdateKey } from '@yumeshelf/engine';
+import { isValidSaveUpdateKey, resolveEffectiveEngineExePath } from '@yumeshelf/engine';
 import {
     TranslationError,
     VALID_TRANSLATION_PROVIDERS,
@@ -15,7 +15,6 @@ import { CircularRingBuffer } from '../../../shared/ring-buffer';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import { VALID_TRANSLATION_ERROR_CODES, encodeTranslationIpcError } from '../../../shared/translation-error-wire';
 import { attachWindowNavigationGuard } from '../../window/navigation-guard';
-import { resolveEffectiveEngineExePath } from '../../library-state/scanner';
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_FILENAME_REGEX = /^(?!(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$)[^\\/:*?"<>|\x00-\x1f]+(?<![. ])$/i;

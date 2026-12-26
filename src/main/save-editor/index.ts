@@ -8,6 +8,7 @@ import {
   isDangerousKey,
   isPlainObject,
   normalizeSaveEngineFamily,
+  resolveEffectiveEngineExePath,
   safeJsonParse,
   sweepOrphanedTmpFiles,
   type EngineLogger,
@@ -19,7 +20,6 @@ import {
 } from '@yumeshelf/engine';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { resilientRename } from '../core/resilient-rename';
-import { resolveEffectiveEngineExePath } from '../library-state/scanner';
 import { FileTranslationCache, createNodeTranslationCacheFs } from '@yumeshelf/translator/file-cache';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
 

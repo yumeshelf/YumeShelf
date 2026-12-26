@@ -66,7 +66,7 @@ app.whenReady().then(async () => {
     try {
         serviceModule = require('../../dist/main/icon-pipeline/service');
         cropperModule = require('../../dist/main/icon-pipeline/cropper');
-        scannerModule = require('../../dist/main/library-state/scanner');
+        scannerModule = require('@yumeshelf/engine');
     } catch (err) {
         console.error('[SIMULATOR] Error: compiled artifacts not found in dist/main/. Run "npm run build:main" first.');
         console.error(err.message);

@@ -56,7 +56,9 @@ function sanitizeContextValue(value: unknown, seen: WeakSet<object>): unknown {
     }
     if (key === 'error') {
       if (typeof entryValue === 'string') {
-        out.error = sanitizeText(entryValue);
+        const redacted = redactSecrets(entryValue);
+        out.error = sanitizeUserPaths(redacted);
+        out.errorChain = sanitizeErrorChain(redacted);
       } else if (entryValue !== undefined) {
         out.errorChain = sanitizeErrorChain(entryValue);
       }

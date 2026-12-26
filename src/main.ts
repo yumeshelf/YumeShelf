@@ -1,6 +1,5 @@
 import { app, ipcMain, shell, dialog, protocol, BrowserWindow, safeStorage, utilityProcess } from 'electron';
 import fs from 'node:fs/promises';
-import fsSync from 'node:fs';
 import path from 'node:path';
 import { createSaveEditorTranslationOrchestrator, redactSecrets } from '@yumeshelf/translator';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
@@ -101,7 +100,6 @@ const libraryState = createLibraryState({
     defaultGamesDir: paths.defaultGamesDir,
     dialog,
     fs,
-    fsSync,
     dbFilePath: paths.dbFile
 });
 

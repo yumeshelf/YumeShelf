@@ -42,8 +42,7 @@ if (SHOULD_REBUILD || !fs.existsSync(distMainPath)) {
 }
 
 // Require real production modules from dist/
-const { collectGameCandidates, dedupeCandidates } = require(path.join(distMainPath, 'library-state', 'scanner.js'));
-const { resolveGameSaveFolder, SaveWorkspaceEngine, createNodeWritableFileSystem } = require('@yumeshelf/engine');
+const { collectGameCandidates, dedupeCandidates, resolveGameSaveFolder, SaveWorkspaceEngine, createNodeWritableFileSystem } = require('@yumeshelf/engine');
 
 async function simulate() {
     const startTime = Date.now();
