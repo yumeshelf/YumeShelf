@@ -30,15 +30,19 @@ function isServerReady(url) {
     });
 }
 
-async function waitForVite(url, timeoutMs) {
+function isAnyServerReady(urls) {
+    return Promise.all(urls.map(isServerReady)).then((results) => results.some(Boolean));
+}
+
+async function waitForVite(urls, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-        if (await isServerReady(url)) {
+        if (await isAnyServerReady(urls)) {
             return;
         }
         await new Promise((resolve) => setTimeout(resolve, VITE_POLL_INTERVAL_MS));
     }
-    throw new Error(`Timed out waiting for Vite dev server at ${url}`);
+    throw new Error(`Timed out waiting for Vite dev server at ${urls.join(', ')}`);
 }
 
 function stopChild(child) {
@@ -59,9 +63,13 @@ async function main() {
     }
     const electronBinary = require('electron');
     const viteUrl = `http://localhost:${DEFAULT_VITE_PORT}`;
-    const viteProbeUrl = `http://127.0.0.1:${DEFAULT_VITE_PORT}`;
+    const viteProbeUrls = [
+        viteUrl,
+        `http://127.0.0.1:${DEFAULT_VITE_PORT}`,
+        `http://[::1]:${DEFAULT_VITE_PORT}`
+    ];
 
-    const alreadyRunning = await isServerReady(viteProbeUrl);
+    const alreadyRunning = await isAnyServerReady(viteProbeUrls);
     let viteChild = null;
     if (alreadyRunning) {
         console.log(`[dev:updater-test] reusing running Vite server at ${viteUrl}`);
@@ -76,7 +84,7 @@ async function main() {
                 console.error(`[dev:updater-test] Vite exited with code ${code}`);
             }
         });
-        await waitForVite(viteProbeUrl, VITE_READY_TIMEOUT_MS);
+        await waitForVite(viteProbeUrls, VITE_READY_TIMEOUT_MS);
     }
 
     console.log(`[dev:updater-test] launching Electron (fake version arg: -${fakeVersion})`);
