@@ -60,3 +60,82 @@ export {
   type FileStatFingerprint,
   type RenameCategoryResult,
 } from './categories/category-store.js';
+
+export type {
+  ArchivedGameReason,
+  ArchivedGameRecord,
+  CanonicalizeOptions,
+  CategoryStatePort,
+  GamePlatform,
+  HiddenGameReason,
+  HiddenGameRecord,
+  LibraryConfig,
+  LibraryDatabase,
+  LogicalGame,
+  LogicalGameInstance,
+  MigrationContext,
+  NormalizedGameRecord,
+  StorageMigrationFunction,
+  StoredGameRecord,
+  TitleResolutionConfig,
+} from './schema/types.js';
+
+export {
+  buildArchiveRestoreMap,
+  buildContinuitySignature,
+  buildInstanceId,
+  buildLogicalGameId,
+  buildLogicalGames,
+  buildMoveMigrationMap,
+  choosePrimaryRecord,
+  compareLogicalRecordDepth,
+  getExecutableStem,
+  mapStoredGamesByFolderPath,
+  mergeGameAddons,
+  normalizeComparableText,
+  normalizeGameAddons,
+  normalizeGameRecord,
+  normalizeRelativeGameKey,
+  type ArchiveRestoreMatch,
+  type ArchiveRestoreOptions,
+  type LogicalGameIdentityInput,
+  type MoveMigrationCandidate,
+  type MoveMigrationOptions,
+  type StoredGameWithKey,
+} from './catalog/continuity.js';
+
+export {
+  mergeStoredGameRecords,
+  type MergeStoredGameRecordOptions,
+  type StoredGameMergeStrategy,
+} from './schema/record-merger.js';
+
+export {
+  CURRENT_SCHEMA_VERSION,
+  MAX_COMMITTED_SESSION_IDS,
+  XUNITY_AUTOTRANSLATOR_ADDON_ID,
+  canonicalizeStoredGames,
+  runStorageMigrations,
+} from './schema/migrations.js';
+
+export {
+  DEFAULT_LIBRARY_MAX_DEPTH,
+  MAX_LIBRARY_MAX_DEPTH,
+  MIN_LIBRARY_MAX_DEPTH,
+  addLibraryPath,
+  changeLibraryPath,
+  clampLibraryMaxDepth,
+  normalizeLibraryConfigShape,
+  removeLibraryPath,
+  resolveLibraryConfig,
+  resolveLibraryFolderToOpen,
+  rewritePathPrefix,
+  setFolderAlias,
+  setupLibrary,
+  updateLibraryConfig,
+  type FolderPickerOptions,
+  type FolderPickerPort,
+  type LibraryConfigManagerContext,
+  type ResolveLibraryConfigOptions,
+  type SetFolderAliasResult,
+} from './catalog/config-manager.js';
