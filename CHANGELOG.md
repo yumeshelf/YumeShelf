@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.6.2] - 2026-12-26 — released
+
+### What Changed
+- Fixed duplicate game matching for VJ, BJ, RE, and CJK titles.
+- Fixed Linux path matching collapsing folder names differing only by case.
+- Fixed edits and playtime tracking hitting the wrong duplicate game copy.
+- Reduced redundant disk reads and synchronous stalls during library refreshes.
+
+### For the Nerds
+- [library] Extracted library catalog, V0 to V5 migrations, continuity identity, and category tree management into `@yumeshelf/library` (root, `./identity`, `./node`), with stat-validated deep-frozen read caching, `commitEpoch` concurrency guards, copy-on-write mutations, and safe-key/`maxDepth` category bounds. Shrank `src/main/library-state/` and `src/main/category-state/` to thin Electron host adapters.
+- [engine] Extracted platform-aware executable/bundle scanning (`collectGameCandidates`, `collectGameCandidatesDetailed`, `dedupeCandidates`, `resolveAppBundleExecutable`, `resolveEffectiveEngineExePath`, `isAutoHiddenExecutable`) and RPG Maker/Unity title resolvers into `@yumeshelf/engine` over async VFS with `AbortSignal` threading, bounded concurrency, and single-pass directory sizing.
+- [library] Unified DLSite (`RJ`/`VJ`/`BJ`/`RE` and bare 6-8 digit) code handling and Unicode-preserving fallback duplicate signatures in `@yumeshelf/library/identity` (re-exported by `src/shared/path-subsumption.ts` and `src/shared/object-guards.ts`), preserved POSIX casing on Linux across scanning and annotations, and switched `getGameRecord`, `setSaveFolderOverride`, `setGameEs3Password`, `hideGame`, and `finalizeTrackedSession` to `choosePrimaryEntryDeterministic`.
+- [build] Wired `@yumeshelf/library` builds, aliases, renderer bundle guards, `verify:deps`, and CI workflows across Windows, Linux, and macOS.
+
+---
+
 ## [3.6.1] - 2026-12-25 — released
 
 ### What Changed
