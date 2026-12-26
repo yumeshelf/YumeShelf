@@ -20,11 +20,19 @@ test('calculateDirectorySize: MockFileSystemProvider nested tree', async () => {
   mockFs.writeFile('C:/Games/TestGame/data/config.json', Buffer.from('{"test":true}')); // 13 B
   mockFs.writeFile('C:/Games/TestGame/data/assets/bg.png', Buffer.alloc(2048, 0xff)); // 2048 B
 
+  let statCalls = 0;
+  const origStat = mockFs.stat.bind(mockFs);
+  mockFs.stat = async (filePath: string) => {
+    statCalls++;
+    return origStat(filePath);
+  };
+
   const result = await calculateDirectorySize('C:/Games/TestGame', mockFs);
 
   assert.strictEqual(result.fileCount, 3);
   assert.strictEqual(result.sizeBytes, 1024 + 13 + 2048);
   assert.strictEqual(result.mtimeMs, 1700000000000);
+  assert.strictEqual(statCalls, 7);
 });
 
 test('calculateDirectorySize: MockFileSystemProvider empty folder', async () => {

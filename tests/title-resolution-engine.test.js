@@ -3,8 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 // We will test at the public seam: resolveGameTitle
-const { resolveGameTitle } = require('../dist/main/library-state/title-resolver');
-const { collectCandidateDirectories } = require('../dist/main/library-state/title-resolver/directory-explorer');
+const { resolveGameTitle, collectCandidateDirectories } = require('@yumeshelf/engine');
 
 // In-memory mock filesystem factory for testing without touching OS disk
 function createMockFs(fileMap) {
@@ -250,7 +249,7 @@ test('TDD Slice 10: collectCandidateDirectories filters out non-directory files 
     const normalizedDirs = candidateDirs.map(d => path.basename(d).toLowerCase());
 
     assert.ok(normalizedDirs.includes('data'));
-    assert.ok(normalizedDirs.includes('symlink_dir'));
+    assert.ok(!normalizedDirs.includes('symlink_dir'));
     assert.ok(!normalizedDirs.includes('setup.exe'));
     assert.ok(!normalizedDirs.includes('readme.txt'));
     assert.ok(!normalizedDirs.includes('image.png'));

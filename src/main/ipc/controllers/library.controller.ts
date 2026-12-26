@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { isPathWithinLibrary } from '../path-validator';
 import { RegisterIpcOptions } from '../types';
 import { GameRunnerService } from '../../game-runner';
-import type { LibraryConfig } from '../../library-state/scanner';
+import type { LibraryConfig } from '@yumeshelf/library';
 
 async function resolveValidatedLibraryPath(libraryState: any, targetPath: unknown): Promise<string | null> {
     if (typeof targetPath !== 'string' || !targetPath.trim()) return null;

@@ -1,0 +1,52 @@
+{
+  "name": "@yumeshelf/library",
+  "version": "1.0.0",
+  "description": "Headless Library Catalog, Continuity Identity, and Category Tree Package for YumeShelf",
+  "type": "module",
+  "sideEffects": false,
+  "main": "dist/index.cjs",
+  "module": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs",
+      "default": "./dist/index.js"
+    },
+    "./identity": {
+      "types": "./dist/identity/index.d.ts",
+      "import": "./dist/identity.js",
+      "require": "./dist/identity.cjs",
+      "default": "./dist/identity.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js",
+      "require": "./dist/node.cjs",
+      "default": "./dist/node.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup && tsc --emitDeclarationOnly",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test:run": "vitest run",
+    "test:smoke": "node --experimental-strip-types --test tests/exports-smoke.test.ts",
+    "test": "npm run build && npm run test:run && npm run test:smoke"
+  },
+  "dependencies": {
+    "@yumeshelf/addons": "workspace:*",
+    "@yumeshelf/engine": "workspace:*",
+    "@yumeshelf/translator": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

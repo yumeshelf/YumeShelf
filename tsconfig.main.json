@@ -23,7 +23,10 @@
       "@yumeshelf/addons": ["./packages/yume-addons/dist/index.d.ts"],
       "@yumeshelf/playtime": ["./packages/yume-playtime/dist/index.d.ts"],
       "@yumeshelf/i18n/node": ["./packages/yume-i18n/dist/node.d.ts"],
-      "@yumeshelf/i18n": ["./packages/yume-i18n/dist/index.d.ts"]
+      "@yumeshelf/i18n": ["./packages/yume-i18n/dist/index.d.ts"],
+      "@yumeshelf/library/identity": ["./packages/yume-library/dist/identity/index.d.ts"],
+      "@yumeshelf/library/node": ["./packages/yume-library/dist/node.d.ts"],
+      "@yumeshelf/library": ["./packages/yume-library/dist/index.d.ts"]
     }
   },
   "include": [
@@ -50,6 +53,9 @@
     },
     {
       "path": "./packages/yume-i18n"
+    },
+    {
+      "path": "./packages/yume-library"
     }
   ]
 }

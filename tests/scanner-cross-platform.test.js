@@ -15,7 +15,7 @@ const {
 const {
     getExecutableStem,
     buildContinuitySignature
-} = require('../dist/main/library-state/continuity');
+} = require('@yumeshelf/library/identity');
 
 async function makeTempDir() {
     return fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-scanner-test-'));
@@ -180,7 +180,7 @@ test('pickPreferredExecutable applies tiered composite priority based on targetP
 
     // On Windows: prefers native MyGame.exe over MyGame.x86_64
     const winChoice = pickPreferredExecutable('C:\\library\\MyGame', candidates, 'win32');
-    assert.equal(path.basename(winChoice.exePath), 'MyGame.exe');
+    assert.equal(path.win32.basename(winChoice.exePath), 'MyGame.exe');
     assert.equal(winChoice.platform, 'windows');
 });
 
@@ -206,8 +206,12 @@ test('collectGameCandidates promotes Linux wrapper directories (linux, linux64, 
     const candidates = await collectGameCandidates(fs, tempDir, tempDir, 0, 5, 'linux');
 
     assert.equal(candidates.length, 1);
-    assert.equal(candidates[0].folderPath, gameDir, 'Wrapper folder linux64 should be promoted to IndieGame');
-    assert.equal(candidates[0].exePath, binaryPath);
+    assert.equal(
+        candidates[0].folderPath.replace(/\\/g, '/'),
+        gameDir.replace(/\\/g, '/'),
+        'Wrapper folder linux64 should be promoted to IndieGame'
+    );
+    assert.equal(candidates[0].exePath.replace(/\\/g, '/'), binaryPath.replace(/\\/g, '/'));
     assert.equal(candidates[0].platform, 'linux');
 });
 
@@ -535,7 +539,7 @@ test('pickPreferredExecutable handles composite ranking across multi-platform li
     // On Windows: prefers Windows .exe
     const winChoice = pickPreferredExecutable('C:\\games\\Fantasy', candidates, 'win32');
     assert.equal(winChoice.platform, 'windows');
-    assert.equal(path.basename(winChoice.exePath), 'FantasyGame.exe');
+    assert.equal(path.win32.basename(winChoice.exePath), 'FantasyGame.exe');
 });
 
 test('isRecognizedExecutable validates Darwin POSIX mode checks and extensionless Mach-O detection', async () => {

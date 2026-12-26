@@ -95,6 +95,18 @@ jobs:
       - name: Run i18n Unit Tests
         run: pnpm --filter @yumeshelf/i18n run test:run
 
+      - name: Build Library Package
+        run: pnpm --filter @yumeshelf/library build
+
+      - name: Typecheck Library Package
+        run: pnpm --filter @yumeshelf/library typecheck
+
+      - name: Run Library Unit Tests
+        run: pnpm --filter @yumeshelf/library run test:run
+
+      - name: Run Library Smoke Tests
+        run: pnpm --filter @yumeshelf/library run test:smoke
+
       - name: Run Typecheck
         run: pnpm run typecheck
 

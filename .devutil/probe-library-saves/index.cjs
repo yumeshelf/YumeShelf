@@ -65,10 +65,8 @@ if (SHOULD_REBUILD || !fs.existsSync(distMainPath)) {
     execSync('npm run build:main', { cwd: repoRoot, stdio: JSON_OUTPUT ? 'ignore' : 'inherit' });
 }
 
-const { collectGameCandidates, dedupeCandidates, buildGameKey } = require(
-    path.join(distMainPath, 'library-state', 'scanner.js')
-);
-const { resolveGameSaveFolder } = require('@yumeshelf/engine');
+const { collectGameCandidates, dedupeCandidates, resolveGameSaveFolder } = require('@yumeshelf/engine');
+const { buildGameKey } = require('@yumeshelf/library/identity');
 const { createSaveEditorService } = require(
     path.join(distMainPath, 'save-editor', 'index.js')
 );

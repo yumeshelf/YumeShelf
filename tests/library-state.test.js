@@ -7,9 +7,7 @@ const path = require('path');
 
 const {
     buildLogicalGameId,
-    createLibraryState,
-    registerMigrationForTest,
-    resetMigrationsForTest
+    createLibraryState
 } = require('../dist/main/library-state');
 
 async function makeTempDir() {
@@ -724,43 +722,40 @@ test('library-state: error logs sanitize <USER_DIR> paths and preserve errorChai
     assert.equal(libErrLog[1].errorChain[0].message.includes('alice'), false);
 
     // 2. Non-Error thrown in migration + rollback failure
-    const unregister = registerMigrationForTest(1, async () => {
-        throw 'string migration failure at C:\\Users\\alice\\secret.json';
+    const state2 = createLibraryState({
+        categoryState: {
+            loadCategoryState: async () => ({ version: 1, tree: [], assignments: {} }),
+            saveCategoryState: async () => {
+                throw new Error('rollback failed at C:\\Users\\alice\\cat.json');
+            }
+        },
+        defaultGamesDir: 'D:/Games',
+        dialog: null,
+        fs: null,
+        fsSync: null,
+        dbFilePath: userDbPath,
+        loadDB: async () => ({ schemaVersion: 0 }),
+        migrations: {
+            1: async () => {
+                throw 'string migration failure at C:\\Users\\alice\\secret.json';
+            }
+        }
     });
-    try {
-        const state2 = createLibraryState({
-            categoryState: {
-                loadCategoryState: async () => ({ version: 1, tree: [], assignments: {} }),
-                saveCategoryState: async () => {
-                    throw new Error('rollback failed at C:\\Users\\alice\\cat.json');
-                }
-            },
-            defaultGamesDir: 'D:/Games',
-            dialog: null,
-            fs: null,
-            fsSync: null,
-            dbFilePath: userDbPath,
-            loadDB: async () => ({ schemaVersion: 0 })
-        });
 
-        await state2.loadDB();
-        assert.equal(state2.isDegraded(), true);
+    await state2.loadDB();
+    assert.equal(state2.isDegraded(), true);
 
-        const rollbackLog = errorLogs.find((l) => l[0] === '[STORAGE_MIGRATIONS] Secondary category rollback failed:');
-        assert.ok(rollbackLog, 'Expected rollback error log');
-        assert.equal(rollbackLog[1].dbFilePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\library_db.json');
-        assert.ok(Array.isArray(rollbackLog[1].rollbackErrorChain) && rollbackLog[1].rollbackErrorChain.length > 0);
-        assert.ok(Array.isArray(rollbackLog[1].originalErrorChain) && rollbackLog[1].originalErrorChain.length > 0);
-        assert.equal(rollbackLog[1].originalErrorChain[0].message.includes('alice'), false);
+    const rollbackLog = errorLogs.find((l) => l[0] === '[STORAGE_MIGRATIONS] Secondary category rollback failed:');
+    assert.ok(rollbackLog, 'Expected rollback error log');
+    assert.equal(rollbackLog[1].dbFilePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\library_db.json');
+    assert.ok(Array.isArray(rollbackLog[1].rollbackErrorChain) && rollbackLog[1].rollbackErrorChain.length > 0);
+    assert.ok(Array.isArray(rollbackLog[1].originalErrorChain) && rollbackLog[1].originalErrorChain.length > 0);
+    assert.equal(rollbackLog[1].originalErrorChain[0].message.includes('alice'), false);
 
-        const runnerLog = errorLogs.find((l) => l[0] === '[STORAGE_MIGRATIONS] Migration runner failed, entering degraded state:');
-        assert.ok(runnerLog, 'Expected migration runner error log');
-        assert.equal(runnerLog[1].dbFilePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\library_db.json');
-        assert.ok(Array.isArray(runnerLog[1].errorChain) && runnerLog[1].errorChain.length > 0);
-        assert.equal(runnerLog[1].errorChain[0].message.includes('alice'), false);
-    } finally {
-        resetMigrationsForTest();
-        unregister();
-    }
+    const runnerLog = errorLogs.find((l) => l[0] === '[STORAGE_MIGRATIONS] Migration runner failed, entering degraded state:');
+    assert.ok(runnerLog, 'Expected migration runner error log');
+    assert.equal(runnerLog[1].dbFilePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\library_db.json');
+    assert.ok(Array.isArray(runnerLog[1].errorChain) && runnerLog[1].errorChain.length > 0);
+    assert.equal(runnerLog[1].errorChain[0].message.includes('alice'), false);
 });
 

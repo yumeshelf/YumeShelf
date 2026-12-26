@@ -15,7 +15,7 @@ export interface StartupServicesOptions {
     buildLanguageState: () => Promise<any>;
     fetchLanguageManifest: (options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<any>;
     getLanguagePackUpdateCandidates: (state: any, manifest: any) => any[];
-    getCategoryTree: () => Promise<any[]>;
+    getCategoryTree: () => Promise<readonly any[]>;
     loadGamesForConfig: (config: any) => Promise<any[]>;
     resolveLibraryConfig: () => Promise<any>;
     startupNetworkTimeoutMs: number;

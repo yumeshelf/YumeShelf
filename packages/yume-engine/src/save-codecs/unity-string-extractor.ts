@@ -3,6 +3,7 @@ import { resolveBundleRoot } from '../bundle/app-bundle-inspector.js';
 import { NodeFileSystemProvider } from '../fs/node-fs-provider.js';
 import { baseName, dirName, joinPaths } from '../save-resolvers/path-utils.js';
 import type { EngineLogger, IFileHandle, IFileSystem } from '../types.js';
+import { isAbortError } from '../utils/abort.js';
 import { safeLog } from './safe-log.js';
 
 export const DEFAULT_MAX_ASSET_BYTES = 32 * 1024 * 1024;
@@ -29,10 +30,6 @@ export interface ExtractUnityStringsOptions {
 
 export function normalizePositiveInt(val: unknown, fallback: number): number {
   return typeof val === 'number' && Number.isFinite(val) && val > 0 ? Math.trunc(val) : fallback;
-}
-
-export function isAbortError(err: unknown, signal?: AbortSignal): boolean {
-  return Boolean(signal?.aborted || (err instanceof Error && err.name === 'AbortError'));
 }
 
 export function isEnoentError(err: unknown): boolean {

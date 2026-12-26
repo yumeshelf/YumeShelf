@@ -47,4 +47,44 @@ describe('game-annotations', () => {
     const fullAnnotated = annotateGamesForDisplay(games, ['D:\\Games'], LOCATION_DISPLAY_MODES.FULL);
     expect(fullAnnotated[0].relativePathDisplay).toBe('/Games/Action/MyGame');
   });
+
+  it('delegates VJ/BJ/RE codes, CJK titles, and Linux case-sensitive annotations to @yumeshelf/library/identity', () => {
+    expect(buildDuplicateSignature({ name: 'RY-RJ01415588_V1.0.11_EN', exePath: 'game.exe' })).toBe(
+      'id:RJ01415588'
+    );
+    expect(buildDuplicateSignature({ name: 'Game [VJ012345]', exePath: 'game.exe' })).toBe(
+      'id:VJ012345'
+    );
+    expect(buildDuplicateSignature({ name: 'Game [BJ012345]', exePath: 'game.exe' })).toBe(
+      'id:BJ012345'
+    );
+    expect(buildDuplicateSignature({ name: 'Game [RE012345]', exePath: 'game.exe' })).toBe(
+      'id:RE012345'
+    );
+    expect(buildDuplicateSignature({ name: '魔法', exePath: 'ゲーム.exe' })).toBe(
+      'name:魔法|exe:ゲーム'
+    );
+
+    const linuxAnnotated = annotateGamesForDisplay(
+      [
+        {
+          gameKey: 'Upper',
+          name: 'Upper',
+          folderPath: '/Games/Upper',
+          relativePath: 'Upper',
+        },
+        {
+          gameKey: 'Lower',
+          name: 'Lower',
+          folderPath: '/games/Lower',
+          relativePath: 'Lower',
+        },
+      ],
+      ['/Games', '/games'],
+      LOCATION_DISPLAY_MODES.FULL,
+      'linux'
+    );
+    expect(linuxAnnotated[0].fullLocationLabel).toBe('Games/Upper');
+    expect(linuxAnnotated[1].fullLocationLabel).toBe('games/Lower');
+  });
 });
