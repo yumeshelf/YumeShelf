@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Post-Update `--updated` Detection & Explicit `isHiddenToTray` Window Lifecycle**:
+- [x] 1. **Post-Update `--updated` Detection & Explicit `isHiddenToTray` Window Lifecycle**:
   - **Files:** **[MODIFY]** [src/main/window/app-lifecycle.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/app-lifecycle.ts), **[MODIFY]** [src/main/window/main-window.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/main-window.ts), **[MODIFY]** [src/main.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main.ts)
   - In [src/main/window/app-lifecycle.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/app-lifecycle.ts):
     - Export pure helper `isPostUpdateRelaunch(argv: readonly string[] = process.argv): boolean` checking `argv.includes('--updated')` (matching `electron-builder` NSIS `StartApp` macro in `common.nsh`), replacing the dead `process.argv.includes('--after-update')` check.
@@ -34,7 +34,7 @@ planned
       - On `win.on('show')` and `win.on('restore')`: `isHiddenToTray = false; updateTrayState();`. (Non-tray hides such as `installer-handoff.ts` calling `w.hide()` leave `isHiddenToTray = false`, preventing ghost tray flashes.)
       - Delete the legacy `restoreUpdatedWindow` block (`win.once('ready-to-show', restoreUpdatedWindow)` and `setTimeout(restoreUpdatedWindow, 1200)` that forced `win.show()` + `win.focus()`).
 
-- [ ] 2. **Typed & Validated Bootstrap Language Pass-Through + Post-Bootstrap OS Notification Wiring**:
+- [x] 2. **Typed & Validated Bootstrap Language Pass-Through + Post-Bootstrap OS Notification Wiring**:
   - **Files:** **[MODIFY]** [src/shared/types/ipc.d.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/shared/types/ipc.d.ts), **[MODIFY]** [src/preload.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/preload.ts), **[MODIFY]** [src/main/ipc/controllers/app.controller.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/app.controller.ts), **[MODIFY]** [src/renderer/hooks/useBootstrapLibrary.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/hooks/useBootstrapLibrary.ts), **[MODIFY]** [src/main/startup.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/startup.ts), **[MODIFY]** [src/main.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main.ts)
   - Define a closed `BootstrapAppOptions` interface in [src/shared/types/ipc.d.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/shared/types/ipc.d.ts) and type `bootstrapApp` in `ElectronAPI` and [src/preload.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/preload.ts):
     ```ts
@@ -62,7 +62,7 @@ planned
     - Wire `notifyPostUpdateComplete` in `createStartupServices(...)` to resolve localized copy via `resolvePostUpdateNotificationCopy({ languageState, version: notice.version, preferredLanguage, osLocale: app.getLocale?.() })` from [src/main/app-updates/post-update.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/app-updates/post-update.ts), and call `systemNotificationService.show({ title, body, iconPath: paths.mainWindowIconPath, suppressIfFocused: true, onClick: () => { focusMainWindow(); } })`.
   - Preserve the existing renderer `postUpdateNotice` payload and `App.tsx` toast behavior intact.
 
-- [ ] 3. **Automated Tests & Release Changelog Fragment**:
+- [x] 3. **Automated Tests & Release Changelog Fragment**:
   - **Files:** **[MODIFY]** [src/main/window/main-window.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/main-window.test.ts), **[MODIFY]** [src/main/window/app-lifecycle.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/app-lifecycle.test.ts), **[MODIFY]** [src/main/ipc/controllers/app.controller.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/app.controller.test.ts), **[NEW]** [src/main/startup.post-update.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/startup.post-update.test.ts), **[MODIFY]** [src/renderer/hooks/useBootstrapLibrary.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/hooks/useBootstrapLibrary.test.ts), **[NEW]** [.changes/silent-post-update-relaunch-and-os-notifications.md](file:///d:/Projects/YumeShelf-Org/YumeShelf/.changes/silent-post-update-relaunch-and-os-notifications.md)
   - Add tests verifying:
     - `isPostUpdateRelaunch(['YumeShelf.exe', '--updated']) === true`, while `--after-update` and plain launches return `false`; `startMainRuntime` forwards `launchedAfterUpdate` using injected `argv`; `createBeforeQuitFlushHandler` invokes `systemNotificationService.dispose()`.
@@ -75,13 +75,13 @@ planned
   - Add [.changes/silent-post-update-relaunch-and-os-notifications.md](file:///d:/Projects/YumeShelf-Org/YumeShelf/.changes/silent-post-update-relaunch-and-os-notifications.md) with `bump: minor` summarizing silent minimized post-update relaunch and clickable OS update-complete notifications.
 
 ## Acceptance Criteria
-- [ ] Launching with `--updated` starts `BrowserWindow` minimized on the taskbar (`show: false` + `win.minimize()`), never calls `win.show()` or `win.focus()` automatically, and never hides to the system tray or instantiates `Tray` even when `minimizeToTray === true` (or `--minimized` is also present).
-- [ ] Legacy `--after-update` detection and `restoreUpdatedWindow` (`ready-to-show` + `1200ms` timer) are completely removed, and `main-window.ts` manages tray presence via explicit `isHiddenToTray` state.
-- [ ] `AppIpcController` validates/bounds `bootstrap-app` options at IPC ingress, and `useBootstrapLibrary` passes `{ language: getStoredLanguage(storage) }`.
-- [ ] Completing `bootstrapAppState()` with a valid `postUpdateNotice` triggers a localized OS notification (suppressed when any YumeShelf window is already focused, with non-fatal sanitized warning logging on throw); clicking the notification (live banner or Windows Notification Center via `Notification.handleActivation`) restores and focuses the main window via `focusMainWindow()`.
-- [ ] Existing `--minimized`, tray-on-close, `second-instance`, `before-quit` disposal, and deferred-install behaviors remain intact.
-- [ ] `npm run changes:check` passes cleanly with `bump: minor`.
-- [ ] Execute automated verification command: `npm run build:main && npm run typecheck && npm run test:unit && npm run changes:check`.
+- [x] Launching with `--updated` starts `BrowserWindow` minimized on the taskbar (`show: false` + `win.minimize()`), never calls `win.show()` or `win.focus()` automatically, and never hides to the system tray or instantiates `Tray` even when `minimizeToTray === true` (or `--minimized` is also present).
+- [x] Legacy `--after-update` detection and `restoreUpdatedWindow` (`ready-to-show` + `1200ms` timer) are completely removed, and `main-window.ts` manages tray presence via explicit `isHiddenToTray` state.
+- [x] `AppIpcController` validates/bounds `bootstrap-app` options at IPC ingress, and `useBootstrapLibrary` passes `{ language: getStoredLanguage(storage) }`.
+- [x] Completing `bootstrapAppState()` with a valid `postUpdateNotice` triggers a localized OS notification (suppressed when any YumeShelf window is already focused, with non-fatal sanitized warning logging on throw); clicking the notification (live banner or Windows Notification Center via `Notification.handleActivation`) restores and focuses the main window via `focusMainWindow()`.
+- [x] Existing `--minimized`, tray-on-close, `second-instance`, `before-quit` disposal, and deferred-install behaviors remain intact.
+- [x] `npm run changes:check` passes cleanly with `bump: minor`.
+- [x] Execute automated verification command: `npm run build:main && npm run typecheck && npm run test:unit && npm run changes:check`.
 
 ## Verification Command
 ```bash
