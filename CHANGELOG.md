@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.7.0] - 2026-12-26 — released
+
+### What Changed
+- Updated app now restarts minimized on the taskbar.
+- Shows a system notification when an update finishes.
+- Clicking the notification opens the main window.
+- Keeps the taskbar icon visible with tray minimize enabled.
+
+### For the Nerds
+- [updates] Switched post-update relaunch detection to `--updated` in `src/main/window/app-lifecycle.ts` and replaced implicit `!mainWindow.isVisible()` tray inference with explicit `isHiddenToTray` state in `src/main/window/main-window.ts`, keeping `--updated` minimized on the taskbar (overriding `--minimized` and `minimizeToTray`) and removing the legacy `1200ms` focus-steal timer.
+- [notifications] Added `src/main/core/system-notifications.ts` with active-instance retention, Windows `Notification.handleActivation` routing with monotonic deduplication, `128x128` `nativeImage` icon resizing (omitted on `darwin`), focus suppression, and `configureAppUserModelId` (`com.loerei.yumeshelf`) during runtime bootstrap.
+- [i18n] Added browser-safe `resolveLocaleStringsFromState` in `@yumeshelf/i18n`, `resolvePostUpdateNotificationCopy` in `src/main/app-updates/post-update.ts`, allowlisted `bootstrap-app` options with stored language pass-through, and `post_update_os_notification_body` across `en`, `ja`, `zh`, `vi`, and `en.sample` (with synced `language-packs/manifest.json` SHA-256).
+- [dev] Unified unpackaged dev updater feed resolution in `feed-resolver.ts` (`YUMESHELF_DEV_UPDATE_FEED_URL` or `dev-app-update.yml`), added caller-scoped `requireHttps` on `VerifiedArtifactDownloader` (loopback HTTP allowed only when unpackaged with `usesDevConfig`), updated `scripts/write-dev-app-update-manifest.js` for `build_output/nsis/{application,blockmap,feed}/`, and added `npm run dev:updater-test`.
+
+---
+
 ## [3.6.2] - 2026-12-26 — released
 
 ### What Changed
