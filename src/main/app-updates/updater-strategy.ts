@@ -21,7 +21,7 @@ import {
     type NsisUpdaterAppLike,
     type NsisUpdaterService
 } from '../nsis-updater';
-import type { FeedRuntimeInfo, PackagedFeedOverride } from './feed-resolver';
+import type { FeedOverride, FeedRuntimeInfo } from './feed-resolver';
 import { MacUpdaterStrategyAdapter } from './mac-strategy';
 
 export {
@@ -77,6 +77,7 @@ export interface AppUpdaterReleaseMetadata {
 
 export interface AppUpdaterStrategyApp extends NsisUpdaterAppLike {
     getPath(name: 'userData'): string;
+    getAppPath?(): string;
 }
 
 export interface AppUpdaterStrategyOptions {
@@ -84,7 +85,7 @@ export interface AppUpdaterStrategyOptions {
     broadcastStatus?: (status: AppUpdateStatusPayload) => void;
     updateCacheDir?: string;
     feedUrl?: string;
-    resolveFeedOverride?: (options: { currentVersion: string; runtime: FeedRuntimeInfo }) => Promise<PackagedFeedOverride | null>;
+    resolveFeedOverride?: (options: { currentVersion: string; runtime: FeedRuntimeInfo }) => Promise<FeedOverride | null>;
     compareVersions?: (a: string, b: string) => number;
     downloadTimeoutMs?: number;
     fetch?: typeof fetch;

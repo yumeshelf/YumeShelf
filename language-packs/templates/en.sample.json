@@ -217,6 +217,7 @@
     "app_update_review_error_offline": "The app update could not finish because you are offline.",
     "app_update_review_error_generic": "The app update could not be completed right now.",
     "post_update_notification_title": "YumeShelf Updated to v{version}",
+    "post_update_os_notification_body": "Update complete. Click to open YumeShelf.",
     "post_update_notification_handle": "Updated",
     "post_update_notification_review": "Review changes",
     "post_update_notification_dismiss": "Dismiss",

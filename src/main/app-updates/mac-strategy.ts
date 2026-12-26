@@ -9,7 +9,7 @@ import {
     formatSafeUrlForLog
 } from '../core/http-download';
 import { ensureDir, writeAtomicJson } from '../core/shared-io';
-import type { PackagedFeedOverride } from './feed-resolver';
+import type { FeedOverride } from './feed-resolver';
 import {
     APP_UPDATE_RELEASE_PAGE_URL,
     compareAppReleaseVersions,
@@ -90,7 +90,7 @@ export class MacUpdaterStrategyAdapter implements AppUpdaterStrategy {
 
     async checkForUpdates(): Promise<AppUpdateCheckResult> {
         try {
-            let feedOverride: PackagedFeedOverride | null = null;
+            let feedOverride: FeedOverride | null = null;
             if (typeof this.options.resolveFeedOverride === 'function') {
                 try {
                     feedOverride = await this.options.resolveFeedOverride({

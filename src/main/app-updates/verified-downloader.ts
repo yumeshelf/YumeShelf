@@ -31,6 +31,7 @@ export interface VerifiedArtifactDownloadRequest {
   fileName: string;
   cacheDir: string;
   expectedSha512: string | null | undefined;
+  requireHttps?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
   onProgress?: (downloaded: number, total: number, bytesPerSecond: number) => void;
@@ -169,7 +170,7 @@ export class VerifiedArtifactDownloader {
     }
 
     const downloadOptions: DownloadFileOptions = {
-      requireHttps: true,
+      requireHttps: request.requireHttps !== false,
       emitUnknownTotalProgress: true,
       verifyDigest: { algorithm: 'sha512', expected: rawExpected },
       timeoutMs: request.timeoutMs,

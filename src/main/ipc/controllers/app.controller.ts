@@ -1,8 +1,51 @@
 import * as fsSync from 'node:fs';
+import { MAX_NORMALIZED_LOCALE_DISPLAY_LENGTH, normalizeLanguageCode } from '@yumeshelf/i18n';
 import { RegisterIpcOptions } from '../types';
+import { isPlainObject } from '../../../shared/object-guards';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
+import type { BootstrapAppOptions } from '../../../shared/types/ipc';
 
 export type DevAutoLaunchState = 'off' | 'on' | 'minimized';
+
+const ALLOWED_APP_UPDATES_MODES = new Set(['notify', 'automatic', 'off']);
+const ALLOWED_LANGUAGE_PACK_UPDATES_MODES = new Set(['automatic', 'notify', 'off']);
+
+function sanitizeBootstrapAppOptions(options: unknown): BootstrapAppOptions {
+    if (!isPlainObject(options)) {
+        return {};
+    }
+    const sanitized: {
+        appUpdatesMode?: string;
+        languagePackUpdatesMode?: string;
+        language?: string;
+    } = {};
+
+    if (
+        typeof options.language === 'string' &&
+        options.language.length <= MAX_NORMALIZED_LOCALE_DISPLAY_LENGTH
+    ) {
+        const normalizedLanguage = normalizeLanguageCode(options.language);
+        if (normalizedLanguage) {
+            sanitized.language = normalizedLanguage;
+        }
+    }
+
+    if (typeof options.appUpdatesMode === 'string') {
+        const normalizedAppMode = options.appUpdatesMode.trim().toLowerCase();
+        if (ALLOWED_APP_UPDATES_MODES.has(normalizedAppMode)) {
+            sanitized.appUpdatesMode = normalizedAppMode;
+        }
+    }
+
+    if (typeof options.languagePackUpdatesMode === 'string') {
+        const normalizedPackMode = options.languagePackUpdatesMode.trim().toLowerCase();
+        if (ALLOWED_LANGUAGE_PACK_UPDATES_MODES.has(normalizedPackMode)) {
+            sanitized.languagePackUpdatesMode = normalizedPackMode;
+        }
+    }
+
+    return sanitized;
+}
 
 export class AppIpcController {
     private devAutoLaunchState: DevAutoLaunchState = 'off';
@@ -65,10 +108,11 @@ export class AppIpcController {
 
         ipcMain.handle('get-language-state', async () => languagePackServices?.buildLanguageState());
         ipcMain.handle('bootstrap-app', async (event, options = {}) => {
-            const bootstrapData = await startupServices?.bootstrapAppState(event.sender, options);
+            const sanitizedOptions = sanitizeBootstrapAppOptions(options);
+            const bootstrapData = await startupServices?.bootstrapAppState(event.sender, sanitizedOptions);
             if (typeof startupServices?.triggerBackgroundChecks === 'function') {
                 setImmediate(() => {
-                    void startupServices.triggerBackgroundChecks(options);
+                    void startupServices.triggerBackgroundChecks(sanitizedOptions);
                 });
             }
             return bootstrapData;

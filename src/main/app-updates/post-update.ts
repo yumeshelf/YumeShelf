@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { resolveLocaleStringsFromState, type LocaleStateInput } from '@yumeshelf/i18n';
 import { quarantineCorruptFile } from '../core/shared-io';
 import { isPlainObject } from '../../shared/object-guards';
 import { formatSanitizedErrorForLog } from '../../shared/path-sanitizer';
@@ -51,6 +52,62 @@ export interface PostUpdateMarkerOptions {
 
 export interface PostUpdateMarkerService {
     consumePostUpdateMarker(): Promise<PostUpdateNotice | null>;
+}
+
+const DEFAULT_POST_UPDATE_NOTIFICATION_STRINGS = {
+    post_update_notification_title: 'YumeShelf Updated to v{version}',
+    post_update_os_notification_body: 'Update complete. Click to open YumeShelf.',
+} as const;
+
+export interface PostUpdateNotificationCopyInput {
+    readonly languageState: LocaleStateInput | null | undefined;
+    readonly version: string;
+    readonly preferredLanguage?: string | null;
+    readonly osLocale?: string | null;
+}
+
+export interface PostUpdateNotificationCopy {
+    readonly title: string;
+    readonly body: string;
+}
+
+function readNonEmptyString(
+    record: Record<string, unknown>,
+    key: keyof typeof DEFAULT_POST_UPDATE_NOTIFICATION_STRINGS
+): string {
+    if (Object.hasOwn(record, key)) {
+        const value = record[key];
+        if (typeof value === 'string' && value.trim().length > 0) {
+            return value;
+        }
+    }
+    return DEFAULT_POST_UPDATE_NOTIFICATION_STRINGS[key];
+}
+
+export function resolvePostUpdateNotificationCopy({
+    languageState,
+    version,
+    preferredLanguage,
+    osLocale,
+}: PostUpdateNotificationCopyInput): PostUpdateNotificationCopy {
+    const trimmedPreferred = typeof preferredLanguage === 'string' ? preferredLanguage.trim() : '';
+    const trimmedOsLocale = typeof osLocale === 'string' ? osLocale.trim() : '';
+    const requestedLocale = trimmedPreferred || trimmedOsLocale || 'en';
+    const safeVersion = typeof version === 'string' ? version.trim() : '';
+
+    const resolvedStrings = resolveLocaleStringsFromState(
+        languageState,
+        requestedLocale,
+        DEFAULT_POST_UPDATE_NOTIFICATION_STRINGS
+    );
+
+    const titleTemplate = readNonEmptyString(resolvedStrings, 'post_update_notification_title');
+    const bodyTemplate = readNonEmptyString(resolvedStrings, 'post_update_os_notification_body');
+
+    return {
+        title: titleTemplate.replaceAll('{version}', () => safeVersion),
+        body: bodyTemplate.replaceAll('{version}', () => safeVersion),
+    };
 }
 
 export function setupPostUpdateMarker({

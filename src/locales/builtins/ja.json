@@ -217,6 +217,7 @@
     "app_update_review_error_offline": "オフラインのため、アプリ更新を完了できませんでした。",
     "app_update_review_error_generic": "アプリ更新を今すぐ完了できませんでした。",
     "post_update_notification_title": "ユメシェルフは v{version} に更新されました",
+    "post_update_os_notification_body": "アップデートが完了しました。クリックして YumeShelf を開きます。",
     "post_update_notification_handle": "更新済み",
     "post_update_notification_review": "変更を見る",
     "post_update_notification_dismiss": "閉じる",

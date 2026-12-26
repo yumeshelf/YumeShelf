@@ -6,6 +6,7 @@ import {
     formatSafeUrlForLog,
     type DownloadFileFs
 } from '../core/http-download';
+import { isAllowedDevLoopbackHttpUrl } from '../app-updates/feed-resolver';
 import { VerifiedArtifactDownloader } from '../app-updates/verified-downloader';
 import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { resolvePlatform, type PlatformInput } from '../../shared/path-subsumption';
@@ -31,6 +32,7 @@ export interface DownloadReleaseMetadata {
 }
 
 export interface DownloadUpdateContext {
+    app?: { isPackaged: boolean };
     releasePageUrl: string;
     updateCacheDir: string;
     state: UpdaterState;
@@ -184,7 +186,12 @@ export async function downloadUpdate(
                 throw new Error(`invalid-artifact-url: ${formatSafeUrlForLog(downloadUrl)}`);
             }
 
-            if (parsedUrl.protocol !== 'https:') {
+            const allowDevLoopbackHttp =
+                context.app?.isPackaged === false &&
+                runtime.usesDevConfig === true &&
+                isAllowedDevLoopbackHttpUrl(parsedUrl);
+
+            if (parsedUrl.protocol !== 'https:' && !allowDevLoopbackHttp) {
                 await appendUpdateLog(`nsis-updater download rejected non-https url=${formatSafeUrlForLog(downloadUrl)}`);
                 throw Object.assign(
                     new Error(`insecure-transport: URL scheme must be https, got ${parsedUrl.protocol}`),
@@ -216,6 +223,7 @@ export async function downloadUpdate(
                 fileName: targetFileName,
                 cacheDir: updateCacheDir,
                 expectedSha512,
+                requireHttps: !allowDevLoopbackHttp,
                 timeoutMs: context.downloadTimeoutMs ?? 30000,
                 signal: abortController.signal,
                 onProgress: (downloaded, total, bytesPerSecond) => {

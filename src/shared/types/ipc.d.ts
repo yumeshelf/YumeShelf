@@ -207,9 +207,15 @@ export interface GamePlaytimeUpdatedPayload {
     playtime?: number;
 }
 
+export interface BootstrapAppOptions {
+    readonly appUpdatesMode?: string;
+    readonly languagePackUpdatesMode?: string;
+    readonly language?: string;
+}
+
 export interface ElectronAPI {
     // App Bootstrap & Configuration
-    bootstrapApp: (options?: Record<string, unknown>) => Promise<IpcBootstrapResult>;
+    bootstrapApp: (options?: BootstrapAppOptions) => Promise<IpcBootstrapResult>;
     checkConfig: () => Promise<LibraryConfig | null>;
     setupLibrary: (type: 'default' | 'custom') => Promise<LibraryConfig | boolean | null>;
     updateLibraryConfig: (updates: UpdateLibraryConfigRequest) => Promise<UpdateLibraryConfigResponse>;

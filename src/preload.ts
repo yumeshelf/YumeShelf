@@ -6,6 +6,7 @@ import type {
     AddonTaskEvent,
     AppUpdateStatusPayload,
     BergamotDownloadProgressEvent,
+    BootstrapAppOptions,
     BootStatusPayload,
     CreateSentAddonRequestIpcInput,
     ElectronAPI,
@@ -16,7 +17,7 @@ import type {
 } from './shared/types/ipc';
 
 const api: ElectronAPI = {
-    bootstrapApp: (options?: Record<string, unknown>) => ipcRenderer.invoke('bootstrap-app', options),
+    bootstrapApp: (options?: BootstrapAppOptions) => ipcRenderer.invoke('bootstrap-app', options),
     checkConfig: () => ipcRenderer.invoke('check-config'),
     setupLibrary: (type: 'default' | 'custom') => ipcRenderer.invoke('setup-library', type),
     updateLibraryConfig: (updates: Omit<Partial<LibraryConfig>, 'libraryPath'>) =>

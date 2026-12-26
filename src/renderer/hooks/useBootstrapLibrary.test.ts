@@ -429,4 +429,38 @@ describe('useBootstrapLibrary', () => {
     expect(setCategoryTreeSpy).not.toHaveBeenCalled();
     expect(setCurrentLibraryConfigSpy).not.toHaveBeenCalled();
   });
+
+  it('forwards stored UI language (defaulting to en) into api.bootstrapApp', async () => {
+    const jaStorage = createMockStorage({ yumeshelf_lang: 'JA' });
+    const jaStore = createUiRuntimeState(jaStorage);
+    const jaBootstrapApp = vi.fn().mockResolvedValue({
+      config: SAMPLE_CONFIG,
+      games: SAMPLE_GAMES,
+      categoryTree: SAMPLE_TREE,
+    });
+    const jaApi = createMockElectronAPI({ bootstrapApp: jaBootstrapApp });
+
+    const { result: jaResult } = renderHook(() => useBootstrapLibrary(jaStore, jaApi, jaStorage));
+    await waitFor(() => {
+      expect(jaResult.current.status).toBe('success');
+    });
+    expect(jaBootstrapApp).toHaveBeenCalledWith({ language: 'ja' });
+
+    const defaultStorage = createMockStorage();
+    const defaultStore = createUiRuntimeState(defaultStorage);
+    const defaultBootstrapApp = vi.fn().mockResolvedValue({
+      config: SAMPLE_CONFIG,
+      games: SAMPLE_GAMES,
+      categoryTree: SAMPLE_TREE,
+    });
+    const defaultApi = createMockElectronAPI({ bootstrapApp: defaultBootstrapApp });
+
+    const { result: defaultResult } = renderHook(() =>
+      useBootstrapLibrary(defaultStore, defaultApi, defaultStorage)
+    );
+    await waitFor(() => {
+      expect(defaultResult.current.status).toBe('success');
+    });
+    expect(defaultBootstrapApp).toHaveBeenCalledWith({ language: 'en' });
+  });
 });

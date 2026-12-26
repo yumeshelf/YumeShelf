@@ -60,15 +60,26 @@ function main() {
 
     const installerDir = path.dirname(installerPath);
     const installerFileName = path.basename(installerPath);
-    const latestYmlPath = path.join(installerDir, 'latest.yml');
-    const blockmapPath = `${installerPath}.blockmap`;
+    const nsisRootDir = path.basename(installerDir).toLowerCase() === 'application'
+        ? path.dirname(installerDir)
+        : null;
+    const latestYmlCandidates = [
+        path.join(installerDir, 'latest.yml'),
+        ...(nsisRootDir ? [path.join(nsisRootDir, 'feed', 'latest.yml')] : [])
+    ];
+    const blockmapCandidates = [
+        `${installerPath}.blockmap`,
+        ...(nsisRootDir ? [path.join(nsisRootDir, 'blockmap', `${installerFileName}.blockmap`)] : [])
+    ];
+    const latestYmlPath = latestYmlCandidates.find(candidate => fs.existsSync(candidate));
+    const blockmapPath = blockmapCandidates.find(candidate => fs.existsSync(candidate));
 
-    if (!fs.existsSync(latestYmlPath)) {
-        throw new Error(`latest.yml was not found next to the installer: ${latestYmlPath}`);
+    if (!latestYmlPath) {
+        throw new Error(`latest.yml was not found (checked: ${latestYmlCandidates.join(', ')})`);
     }
 
-    if (!fs.existsSync(blockmapPath)) {
-        throw new Error(`Installer blockmap was not found: ${blockmapPath}`);
+    if (!blockmapPath) {
+        throw new Error(`Installer blockmap was not found (checked: ${blockmapCandidates.join(', ')})`);
     }
 
     const appUpdateRoot = resolveAppDataPath();
@@ -105,6 +116,7 @@ function main() {
     console.log(`Prepared dev app update feed: ${feedDir}`);
     console.log(`Wrote dev-app-update config: ${devConfigPath}`);
     console.log(`Serve the feed with: npm run mock:app-update:serve`);
+    console.log(`Launch dev updater test with: npm run dev:updater-test -- 3.6.3`);
 }
 
 main();
