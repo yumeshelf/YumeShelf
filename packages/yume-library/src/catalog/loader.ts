@@ -143,7 +143,7 @@ function toScannerDirEntry(entry: string | LibraryDirEntry): ScannerDirEntry {
   };
 }
 
-function toScannerFileSystem(fs: ILibraryFileSystem): ScannerFileSystem {
+export function toScannerFileSystem(fs: ILibraryFileSystem): ScannerFileSystem {
   const scannerFs: ScannerFileSystem = {
     readdir: async (dirPath: string, opts?: { withFileTypes?: boolean }) => {
       if (typeof fs.readdir !== 'function') {

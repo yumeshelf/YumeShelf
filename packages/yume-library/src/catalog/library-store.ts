@@ -1,3 +1,34 @@
+import type { GameAddonConfig } from '@yumeshelf/addons';
+import {
+  addManualGameCore,
+  type AddManualGameCoreResult,
+  type AddManualGameOptions,
+} from '../actions/manual-game-importer.js';
+import {
+  pruneAddonFromAllGames,
+  removeGameAddonConfig,
+  setGameAddonConfig,
+} from '../actions/game-addons-actions.js';
+import {
+  getGameEs3Password,
+  getGameRecord,
+  renameGame,
+  setGameEs3Password,
+  setSaveFolderOverride,
+  toggleFavorite,
+} from '../actions/game-metadata-actions.js';
+import {
+  hideGame,
+  listHiddenGames,
+  unhideGame,
+  type HiddenGameSummary,
+} from '../actions/game-visibility-actions.js';
+import {
+  addPlaytime,
+  finalizeTrackedSession,
+  type FinalizeTrackedSessionResult,
+} from '../actions/playtime-actions.js';
+import type { LibraryActionContext } from '../actions/target-resolution.js';
 import type { FileStatFingerprint } from '../categories/category-store.js';
 import type { CategoryState } from '../categories/tree-utils.js';
 import { isPlainObject, isSafeRecordKey, type PlatformInput } from '../identity/index.js';
@@ -29,11 +60,13 @@ import {
   removeLibraryPath,
   resolveLibraryConfig,
   resolveLibraryFolderToOpen,
+  setFolderAlias,
   setupLibrary,
   updateLibraryConfig,
   type FolderPickerPort,
   type LibraryConfigManagerContext,
   type ResolveLibraryConfigOptions,
+  type SetFolderAliasResult,
 } from './config-manager.js';
 import { buildLogicalGameId } from './continuity.js';
 import {
@@ -113,6 +146,51 @@ export interface LibraryStore {
     updates: Partial<LibraryConfig>,
     targetPlatform?: PlatformInput
   ): Promise<LibraryConfig>;
+  setFolderAlias(
+    folderPath: string,
+    alias: string,
+    targetPlatform?: PlatformInput
+  ): Promise<SetFolderAliasResult>;
+  renameGame(gameKey: string, newName: string): Promise<boolean>;
+  toggleFavorite(gameKey: string, targetFavorite?: boolean): Promise<boolean>;
+  getGameRecord(gameKey: string): Promise<StoredGameRecord | null>;
+  setSaveFolderOverride(
+    gameKey: string,
+    folderPath: string
+  ): Promise<{ ok: true; saveFolderOverride: string | null } | null>;
+  getGameEs3Password(gameKey: string): Promise<string | null>;
+  setGameEs3Password(
+    gameKey: string,
+    password: string | null
+  ): Promise<{ ok: boolean; hasEs3Password: boolean } | null>;
+  hideGame(
+    gameKey: string
+  ): Promise<{ ok: boolean; hiddenCount?: number; error?: string }>;
+  unhideGame(
+    gameKey: string
+  ): Promise<{ ok: boolean; gameKey?: string; error?: string }>;
+  listHiddenGames(): Promise<HiddenGameSummary[]>;
+  setGameAddonConfig(
+    gameKey: string,
+    config: GameAddonConfig
+  ): Promise<GameAddonConfig[]>;
+  removeGameAddonConfig(
+    gameKey: string,
+    addonId: string
+  ): Promise<GameAddonConfig[]>;
+  pruneAddonFromAllGames(addonId: string): Promise<number>;
+  addPlaytime(gameKey: string, durationMs: number): Promise<void>;
+  finalizeTrackedSession(
+    gameKey: string,
+    durationMs: number,
+    endedAt: number,
+    exePath?: string,
+    sessionId?: string
+  ): Promise<FinalizeTrackedSessionResult>;
+  addManualGameCore(
+    targetPath: string,
+    options?: AddManualGameOptions
+  ): Promise<AddManualGameCoreResult>;
 }
 
 const EMPTY_FROZEN_FALLBACK: Readonly<LibraryDatabase> = deepFreeze(
@@ -820,6 +898,30 @@ export function createLibraryStore(options: LibraryStoreOptions): LibraryStore {
       await persistDbDirectly(nextDb);
     });
 
+  const getLogicalGameKeys = (logicalId: string): readonly string[] => {
+    if (!logicalId) return EMPTY_GAME_KEYS;
+    return ensureLogicalIdIndex().get(logicalId) ?? EMPTY_GAME_KEYS;
+  };
+
+  const hasCommittedSessionId = (sessionId: string): boolean => {
+    if (!sessionId) return false;
+    return committedSessionIdsSet.has(sessionId);
+  };
+
+  const actionContext: LibraryActionContext = {
+    categoryState,
+    fs,
+    targetPlatform,
+    logger,
+    loadDB,
+    saveDB: persistDbDirectly,
+    persistDbDirectly,
+    isDegraded,
+    queue: serializedQueue,
+    getLogicalGameKeys,
+    hasCommittedSessionId,
+  };
+
   return {
     loadDB,
     saveDB,
@@ -840,14 +942,8 @@ export function createLibraryStore(options: LibraryStoreOptions): LibraryStore {
     getDbFilePath: () => dbFilePath,
     getPendingMigratedAddons,
     clearPendingMigratedAddon,
-    getLogicalGameKeys: (logicalId: string): readonly string[] => {
-      if (!logicalId) return EMPTY_GAME_KEYS;
-      return ensureLogicalIdIndex().get(logicalId) ?? EMPTY_GAME_KEYS;
-    },
-    hasCommittedSessionId: (sessionId: string): boolean => {
-      if (!sessionId) return false;
-      return committedSessionIdsSet.has(sessionId);
-    },
+    getLogicalGameKeys,
+    hasCommittedSessionId,
     queue: serializedQueue,
     resolveLibraryConfig: (
       callTargetPlatform?: PlatformInput,
@@ -872,5 +968,65 @@ export function createLibraryStore(options: LibraryStoreOptions): LibraryStore {
       serializedQueue(() =>
         updateLibraryConfig(configManagerContext, updates, callTargetPlatform)
       ),
+    setFolderAlias: (
+      folderPath: string,
+      alias: string,
+      callTargetPlatform?: PlatformInput
+    ) =>
+      serializedQueue(() =>
+        setFolderAlias(
+          configManagerContext,
+          folderPath,
+          alias,
+          callTargetPlatform || targetPlatform
+        )
+      ),
+    renameGame: (gameKey: string, newName: string) =>
+      serializedQueue(() => renameGame(actionContext, gameKey, newName)),
+    toggleFavorite: (gameKey: string, targetFavorite?: boolean) =>
+      serializedQueue(() => toggleFavorite(actionContext, gameKey, targetFavorite)),
+    getGameRecord: (gameKey: string) => getGameRecord(actionContext, gameKey),
+    setSaveFolderOverride: (gameKey: string, folderPath: string) =>
+      serializedQueue(() =>
+        setSaveFolderOverride(actionContext, gameKey, folderPath)
+      ),
+    getGameEs3Password: (gameKey: string) =>
+      getGameEs3Password(actionContext, gameKey),
+    setGameEs3Password: (gameKey: string, password: string | null) =>
+      serializedQueue(() =>
+        setGameEs3Password(actionContext, gameKey, password)
+      ),
+    hideGame: (gameKey: string) =>
+      serializedQueue(() => hideGame(actionContext, gameKey)),
+    unhideGame: (gameKey: string) =>
+      serializedQueue(() => unhideGame(actionContext, gameKey)),
+    listHiddenGames: () => listHiddenGames(actionContext),
+    setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
+      serializedQueue(() => setGameAddonConfig(actionContext, gameKey, config)),
+    removeGameAddonConfig: (gameKey: string, addonId: string) =>
+      serializedQueue(() => removeGameAddonConfig(actionContext, gameKey, addonId)),
+    pruneAddonFromAllGames: (addonId: string) =>
+      serializedQueue(() => pruneAddonFromAllGames(actionContext, addonId)),
+    addPlaytime: (gameKey: string, durationMs: number) =>
+      serializedQueue(() => addPlaytime(actionContext, gameKey, durationMs)),
+    finalizeTrackedSession: (
+      gameKey: string,
+      durationMs: number,
+      endedAt: number,
+      exePath?: string,
+      sessionId?: string
+    ) =>
+      serializedQueue(() =>
+        finalizeTrackedSession(
+          actionContext,
+          gameKey,
+          durationMs,
+          endedAt,
+          exePath,
+          sessionId
+        )
+      ),
+    addManualGameCore: (targetPath: string, callOptions?: AddManualGameOptions) =>
+      addManualGameCore(actionContext, targetPath, callOptions),
   };
 }

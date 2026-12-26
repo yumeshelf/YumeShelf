@@ -1461,7 +1461,7 @@ export async function setFolderAlias(
       alias,
       error: err,
     }));
-    throw err;
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

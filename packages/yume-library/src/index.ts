@@ -154,3 +154,49 @@ export {
   type LibraryStoreLifecycle,
   type LibraryStoreOptions,
 } from './catalog/library-store.js';
+
+export {
+  assertNotDegraded,
+  choosePrimaryEntryDeterministic,
+  isValidGameKey,
+  persistWithFallback,
+  readStoredGames,
+  resolveLogicalGroupKeys,
+  resolvePrimaryLogicalGameKey,
+  type LibraryActionContext,
+  type LogicalGroupKeysLookup,
+} from './actions/target-resolution.js';
+
+export {
+  getGameEs3Password,
+  getGameRecord,
+  renameGame,
+  setGameEs3Password,
+  setSaveFolderOverride,
+  toggleFavorite,
+} from './actions/game-metadata-actions.js';
+
+export {
+  hideGame,
+  listHiddenGames,
+  unhideGame,
+  type HiddenGameSummary,
+} from './actions/game-visibility-actions.js';
+
+export {
+  pruneAddonFromAllGames,
+  removeGameAddonConfig,
+  setGameAddonConfig,
+} from './actions/game-addons-actions.js';
+
+export {
+  addPlaytime,
+  finalizeTrackedSession,
+  type FinalizeTrackedSessionResult,
+} from './actions/playtime-actions.js';
+
+export {
+  addManualGameCore,
+  type AddManualGameCoreResult,
+  type AddManualGameOptions,
+} from './actions/manual-game-importer.js';
