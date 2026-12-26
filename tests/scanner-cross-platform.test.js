@@ -180,7 +180,7 @@ test('pickPreferredExecutable applies tiered composite priority based on targetP
 
     // On Windows: prefers native MyGame.exe over MyGame.x86_64
     const winChoice = pickPreferredExecutable('C:\\library\\MyGame', candidates, 'win32');
-    assert.equal(path.basename(winChoice.exePath), 'MyGame.exe');
+    assert.equal(path.win32.basename(winChoice.exePath), 'MyGame.exe');
     assert.equal(winChoice.platform, 'windows');
 });
 
@@ -539,7 +539,7 @@ test('pickPreferredExecutable handles composite ranking across multi-platform li
     // On Windows: prefers Windows .exe
     const winChoice = pickPreferredExecutable('C:\\games\\Fantasy', candidates, 'win32');
     assert.equal(winChoice.platform, 'windows');
-    assert.equal(path.basename(winChoice.exePath), 'FantasyGame.exe');
+    assert.equal(path.win32.basename(winChoice.exePath), 'FantasyGame.exe');
 });
 
 test('isRecognizedExecutable validates Darwin POSIX mode checks and extensionless Mach-O detection', async () => {
