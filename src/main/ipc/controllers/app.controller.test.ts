@@ -97,8 +97,10 @@ describe('AppIpcController (bootstrap-app)', () => {
       }),
       on: vi.fn(),
     };
-    const bootstrapAppState = vi.fn(async () => ({ ok: true }));
-    const triggerBackgroundChecks = vi.fn(async () => {});
+    const bootstrapAppState = vi.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>(
+      async () => ({ ok: true })
+    );
+    const triggerBackgroundChecks = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
 
     const controller = new AppIpcController({
       ipcMain: mockIpcMain,
