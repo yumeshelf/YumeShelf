@@ -23,7 +23,7 @@ import {
     extractSanitizedCauseChain
 } from '../../shared/path-sanitizer';
 import { YumeEngine, resolveGameTitle } from '@yumeshelf/engine';
-import type { ArchivedGameReason, ArchivedGameRecord, HiddenGameRecord } from './migrations';
+import type { ArchivedGameReason, ArchivedGameRecord, HiddenGameRecord, StoredGameRecord } from '@yumeshelf/library';
 
 import {
     mapStoredGamesByFolderPath,
@@ -32,7 +32,7 @@ import {
     normalizeGameRecord,
     normalizeGameAddons,
     buildLogicalGames
-} from './continuity';
+} from '@yumeshelf/library';
 
 function isRegularFileSafe(fsSync: any, targetPath: string): boolean {
     if (!fsSync?.statSync || typeof targetPath !== 'string' || !targetPath.trim()) return false;
@@ -62,7 +62,7 @@ export async function loadGamesForConfig(
         console.warn('[LOADER] Library database is in DEGRADED state, skipping scan and persistence:', { isDegraded: true });
         const storedGamesDegraded = db.games && typeof db.games === 'object' && !Array.isArray(db.games) ? db.games : {};
         const normalizedGamesDegraded = Object.entries(storedGamesDegraded).map(([storedGameKey, record]) =>
-            normalizeGameRecord(storedGameKey, record)
+            normalizeGameRecord(storedGameKey, record as StoredGameRecord)
         );
         let categorySnapshot = { assignments: {} };
         if (categoryState?.isDegraded?.() === true) {
@@ -797,7 +797,7 @@ export async function loadGamesForConfig(
 
     const finalGames = context.queue ? await context.queue(persistPhase) : await persistPhase();
     const normalizedGames = Object.entries(finalGames).map(([storedGameKey, record]) =>
-        normalizeGameRecord(storedGameKey, record)
+        normalizeGameRecord(storedGameKey, record as StoredGameRecord)
     );
 
     let categorySnapshot = { assignments: {} };

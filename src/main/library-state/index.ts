@@ -1,28 +1,38 @@
 import * as scanner from './scanner';
-import * as continuity from './continuity';
-import * as config from './config';
 import * as loader from './loader';
 import * as actions from './actions';
 import {
     CURRENT_SCHEMA_VERSION,
     MAX_COMMITTED_SESSION_IDS,
     runStorageMigrations,
-    registerMigrationForTest,
-    resetMigrationsForTest,
+    buildLogicalGameId,
+    normalizeGameAddons,
+    mergeGameAddons,
+    normalizeLibraryConfigShape,
+    resolveLibraryConfig,
+    setupLibrary,
+    addLibraryPath,
+    removeLibraryPath,
+    changeLibraryPath,
+    updateLibraryConfig,
+    resolveLibraryFolderToOpen,
     type ArchivedGameRecord,
     type ArchivedGameReason,
+    type FolderPickerPort,
     type HiddenGameRecord,
     type HiddenGameReason,
+    type ILibraryFileSystem,
     type LibraryDatabase,
+    type StorageMigrationFunction,
     type StoredGameRecord
-} from './migrations';
-import { normalizeLibraryConfigShape } from './scanner';
+} from '@yumeshelf/library';
 import type { PlatformInput } from '../../shared/path-subsumption';
 import type { GameAddonConfig } from '@yumeshelf/addons';
 import {
     sanitizeUserPaths,
     extractSanitizedCauseChain
 } from '../../shared/path-sanitizer';
+import { createSanitizedLibraryHostLogger } from '../core/library-host-logger';
 import {
     writeAtomicJsonWithBackup,
     readJsonWithBackupRecovery,
@@ -43,35 +53,28 @@ export const {
 
 export type { DetailedScanResult } from './scanner';
 
-export const {
+export {
     buildLogicalGameId,
     normalizeGameAddons,
-    mergeGameAddons
-} = continuity;
-
-export {
+    mergeGameAddons,
     CURRENT_SCHEMA_VERSION,
     MAX_COMMITTED_SESSION_IDS,
     runStorageMigrations,
-    registerMigrationForTest,
-    resetMigrationsForTest,
-    type ArchivedGameRecord,
-    type ArchivedGameReason,
-    type HiddenGameRecord,
-    type HiddenGameReason,
-    type LibraryDatabase,
-    type StoredGameRecord
-};
-
-export const {
     resolveLibraryConfig,
     setupLibrary,
     addLibraryPath,
     removeLibraryPath,
     changeLibraryPath,
     updateLibraryConfig,
-    resolveLibraryFolderToOpen
-} = config;
+    resolveLibraryFolderToOpen,
+    type ArchivedGameRecord,
+    type ArchivedGameReason,
+    type HiddenGameRecord,
+    type HiddenGameReason,
+    type LibraryDatabase,
+    type StorageMigrationFunction,
+    type StoredGameRecord
+};
 
 export const {
     loadGamesForConfig
@@ -115,6 +118,65 @@ export interface LibraryContext {
     saveDB?: (db: any) => Promise<void>;
     retryCount?: number;
     retryDelayMs?: number;
+    migrations?: Readonly<Record<number, StorageMigrationFunction>>;
+}
+
+function adaptLibraryFs(fsAsync: any, fsSync: any): ILibraryFileSystem | null {
+    if (!fsAsync && !fsSync) {
+        return null;
+    }
+    return {
+        writeFile: async (filePath: string, data: string) => {
+            if (typeof fsAsync?.writeFile === 'function') {
+                await fsAsync.writeFile(filePath, data, 'utf8');
+                return;
+            }
+            fsSync?.writeFileSync?.(filePath, data, 'utf8');
+        },
+        exists: async (targetPath: string) => {
+            if (typeof fsAsync?.exists === 'function') {
+                return Boolean(await fsAsync.exists(targetPath));
+            }
+            if (typeof fsAsync?.access === 'function') {
+                try {
+                    await fsAsync.access(targetPath);
+                    return true;
+                } catch {
+                    return false;
+                }
+            }
+            if (typeof fsSync?.existsSync === 'function') {
+                return Boolean(fsSync.existsSync(targetPath));
+            }
+            return false;
+        },
+        mkdir: async (targetPath: string, opts?: { recursive?: boolean }) => {
+            if (typeof fsAsync?.mkdir === 'function') {
+                return await fsAsync.mkdir(targetPath, opts);
+            }
+            return fsSync?.mkdirSync?.(targetPath, opts);
+        },
+        access: typeof fsAsync?.access === 'function' ? (p: string) => fsAsync.access(p) : undefined
+    };
+}
+
+function adaptFolderPicker(options: LibraryContext): FolderPickerPort | null {
+    if (typeof options.folderPickerSeam === 'function') {
+        return async (pickerOptions) => {
+            const result = await options.folderPickerSeam!(pickerOptions);
+            return Array.isArray(result) ? result : undefined;
+        };
+    }
+    if (typeof options.dialog?.showOpenDialog === 'function') {
+        return async (pickerOptions) => {
+            const result = await options.dialog.showOpenDialog(pickerOptions);
+            if (Array.isArray(result)) {
+                return result;
+            }
+            return result?.canceled ? undefined : result?.filePaths;
+        };
+    }
+    return null;
 }
 
 export function createLibraryState(options: LibraryContext) {
@@ -125,6 +187,9 @@ export function createLibraryState(options: LibraryContext) {
     let inFlightMigration: Promise<LibraryDatabase> | null = null;
     const targetPlatform = options.targetPlatform || (process.platform as PlatformInput);
     const serializedQueue = createSerializedQueue();
+    const hostLogger = createSanitizedLibraryHostLogger();
+    const adaptedFs = adaptLibraryFs(options.fs, options.fsSync);
+    const folderPicker = adaptFolderPicker(options);
 
     const isPlainRecord = (raw: unknown): raw is Record<string, any> =>
         raw !== null && typeof raw === 'object' && !Array.isArray(raw);
@@ -251,7 +316,19 @@ export function createLibraryState(options: LibraryContext) {
             return (cachedDb || {}) as LibraryDatabase;
         }
 
-        const initialVersion = data.schemaVersion ?? 0;
+        const rawVersion: unknown = data.schemaVersion ?? 0;
+
+        if (typeof rawVersion !== 'number' || !Number.isSafeInteger(rawVersion) || rawVersion < 0) {
+            isDegradedState = true;
+            console.error('[LIBRARY_STATE] Storage load failed, entering degraded state:', {
+                dbFilePath: sanitizeUserPaths(options.dbFilePath),
+                reason: 'invalid-shape',
+                errorChain: extractSanitizedCauseChain(new Error('Invalid database schemaVersion: expected non-negative safe integer'))
+            });
+            return (cachedDb || data) as LibraryDatabase;
+        }
+
+        const initialVersion = rawVersion;
 
         if (initialVersion > CURRENT_SCHEMA_VERSION) {
             console.error('[STORAGE_MIGRATIONS] Database schema version is newer than supported version, entering degraded state:', {
@@ -291,7 +368,17 @@ export function createLibraryState(options: LibraryContext) {
             }
 
             try {
-                data = await runStorageMigrations(data, context, options.targetPlatform || targetPlatform);
+                data = await runStorageMigrations(
+                    data,
+                    {
+                        categoryState: context.categoryState,
+                        defaultGamesDir: context.defaultGamesDir,
+                        fs: adaptedFs,
+                        logger: hostLogger,
+                        migrations: options.migrations
+                    },
+                    options.targetPlatform || targetPlatform
+                );
                 isDegradedState = false;
                 await persistDbDirectly(data);
                 console.info('[STORAGE_MIGRATIONS] Successfully completed and persisted storage migrations:', {
@@ -343,15 +430,23 @@ export function createLibraryState(options: LibraryContext) {
         defaultGamesDir: options.defaultGamesDir,
         dialog: options.dialog,
         folderPickerSeam: options.folderPickerSeam,
+        folderPicker,
         fs: options.fs,
         fsSync: options.fsSync,
         dbFilePath: options.dbFilePath,
         targetPlatform,
+        logger: hostLogger,
+        migrations: options.migrations,
         loadDB,
         saveDB: persistDbDirectly,
         persistDbDirectly,
         isDegraded,
         queue: serializedQueue
+    };
+
+    const configManagerContext = {
+        ...context,
+        fs: adaptedFs
     };
 
     return {
@@ -360,15 +455,22 @@ export function createLibraryState(options: LibraryContext) {
         getGameRecord: (gameKey: string) => getGameRecord(context, gameKey),
         loadGamesForConfig: (config: any, targetPlatform?: PlatformInput) => loadGamesForConfig(context, config, targetPlatform || context.targetPlatform),
         renameGame: (gameKey: string, newName: string) => serializedQueue(() => renameGame(context, gameKey, newName)),
-        resolveLibraryConfig: (targetPlatform?: PlatformInput) => serializedQueue(() => resolveLibraryConfig(context, targetPlatform)),
-        resolveLibraryFolderToOpen: () => resolveLibraryFolderToOpen(context),
+        resolveLibraryConfig: (targetPlatform?: PlatformInput) =>
+            serializedQueue(() =>
+                resolveLibraryConfig(configManagerContext, targetPlatform, {
+                    forceWelcomeSetup: process.argv.some(
+                        (arg) => arg.toLowerCase() === '--welcome' || arg.toLowerCase() === '-w'
+                    )
+                })
+            ),
+        resolveLibraryFolderToOpen: () => resolveLibraryFolderToOpen(configManagerContext),
         setSaveFolderOverride: (gameKey: string, folderPath: string) => serializedQueue(() => setSaveFolderOverride(context, gameKey, folderPath)),
         getGameEs3Password: (gameKey: string) => getGameEs3Password(context, gameKey),
         setGameEs3Password: (gameKey: string, password: string | null) => serializedQueue(() => setGameEs3Password(context, gameKey, password)),
-        setupLibrary: (type: 'default' | 'custom', targetPlatform?: PlatformInput) => setupLibrary(context, type, targetPlatform),
-        addLibraryPath: (targetPlatform?: PlatformInput) => addLibraryPath(context, targetPlatform),
-        removeLibraryPath: (path: string, targetPlatform?: PlatformInput) => removeLibraryPath(context, path, targetPlatform),
-        changeLibraryPath: (oldPath: string, targetPlatform?: PlatformInput) => changeLibraryPath(context, oldPath, targetPlatform),
+        setupLibrary: (type: 'default' | 'custom', targetPlatform?: PlatformInput) => setupLibrary(configManagerContext, type, targetPlatform),
+        addLibraryPath: (targetPlatform?: PlatformInput) => addLibraryPath(configManagerContext, targetPlatform),
+        removeLibraryPath: (path: string, targetPlatform?: PlatformInput) => removeLibraryPath(configManagerContext, path, targetPlatform),
+        changeLibraryPath: (oldPath: string, targetPlatform?: PlatformInput) => changeLibraryPath(configManagerContext, oldPath, targetPlatform),
         toggleFavorite: (gameKey: string, targetFavorite?: boolean) => serializedQueue(() => toggleFavorite(context, gameKey, targetFavorite)),
         hideGame: (gameKey: string) => serializedQueue(() => hideGame(context, gameKey)),
         unhideGame: (gameKey: string) => serializedQueue(() => unhideGame(context, gameKey)),
@@ -411,7 +513,7 @@ export function createLibraryState(options: LibraryContext) {
                 await persistDbDirectly(db);
             }),
         setFolderAlias: (folderPath: string, alias: string, targetPlatform?: PlatformInput) => serializedQueue(() => setFolderAlias(context, folderPath, alias, targetPlatform || context.targetPlatform)),
-        updateLibraryConfig: (updates: any, targetPlatform?: PlatformInput) => serializedQueue(() => updateLibraryConfig(context, updates, targetPlatform)),
+        updateLibraryConfig: (updates: any, targetPlatform?: PlatformInput) => serializedQueue(() => updateLibraryConfig(configManagerContext, updates, targetPlatform)),
         addManualGameCore: (targetPath: string, options?: actions.AddManualGameOptions) =>
             addManualGameCore(context, targetPath, options),
         addManualGame: (options?: { folderPath?: string; targetPlatform?: PlatformInput } | string) => {

@@ -9,7 +9,19 @@ import {
     adaptFileSystem,
     type LibraryConfig
 } from './scanner';
-import { MAX_COMMITTED_SESSION_IDS } from './migrations';
+import {
+    MAX_COMMITTED_SESSION_IDS,
+    normalizeGameRecord,
+    normalizeGameAddons,
+    mergeGameAddons,
+    choosePrimaryRecord,
+    compareLogicalRecordDepth,
+    buildLogicalGames,
+    buildLogicalGameId,
+    resolveLibraryFolderToOpen,
+    type LogicalGame,
+    type StoredGameRecord
+} from '@yumeshelf/library';
 import {
     YumeEngine,
     resolveAppBundleExecutable,
@@ -25,17 +37,6 @@ import {
     normalizePlatformInput,
     type PlatformInput
 } from '../../shared/path-subsumption';
-import {
-    normalizeGameRecord,
-    normalizeGameAddons,
-    mergeGameAddons,
-    choosePrimaryRecord,
-    compareLogicalRecordDepth,
-    buildLogicalGames,
-    buildLogicalGameId,
-    type LogicalGame
-} from './continuity';
-import { resolveLibraryFolderToOpen } from './config';
 import { sanitizeUserPaths, extractSanitizedCauseChain } from '../../shared/path-sanitizer';
 
 function readStoredGames(db: any): Record<string, any> {
@@ -1372,7 +1373,7 @@ export async function addManualGameCore(
         const matchingRecords: any[] = [];
         for (const [storedGameKey, record] of Object.entries(latestDb.games || {})) {
             if (record && typeof record === 'object') {
-                const normalized = normalizeGameRecord(storedGameKey, record);
+                const normalized = normalizeGameRecord(storedGameKey, record as StoredGameRecord);
                 if (buildLogicalGameId(normalized) === targetGameId) {
                     matchingRecords.push(normalized);
                 }
@@ -1380,7 +1381,7 @@ export async function addManualGameCore(
         }
 
         if (!matchingRecords.some((r) => r.gameKey === canonicalGameKey)) {
-            matchingRecords.push(normalizeGameRecord(canonicalGameKey, recordCopy));
+            matchingRecords.push(normalizeGameRecord(canonicalGameKey, recordCopy as StoredGameRecord));
         }
 
         const logicalGames = buildLogicalGames(matchingRecords, catState?.assignments || {});

@@ -43,8 +43,7 @@ import {
 } from '@yumeshelf/addons';
 import type { GameAddonItemsDeleteResult } from '../../shared/types/ipc';
 import type { GameEngineProfile } from '@yumeshelf/engine';
-import { buildLogicalGameId } from '../library-state/continuity';
-import type { StoredGameRecord } from '../library-state/migrations';
+import { buildLogicalGameId, type StoredGameRecord } from '@yumeshelf/library';
 import { isSafeRecordKey } from '../../shared/object-guards';
 import type { PlaytimeSessionManager } from '../playtime-session-manager';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
