@@ -15,8 +15,9 @@ import {
   mergeLocaleStrings,
   normalizeLanguageCode,
   parseLanguageCode,
+  resolveLocaleStringsFromState,
 } from '../src/index.ts';
-import type { LanguageCode } from '../src/index.ts';
+import type { LanguageCode, LocaleStateInput } from '../src/index.ts';
 import { NodeI18nFileSystem } from '../src/node.ts';
 import type { NodeI18nFsOps } from '../src/node.ts';
 
@@ -213,6 +214,95 @@ describe('mergeLocaleStrings', () => {
     assert.deepEqual(c, { title: 'A' });
     assert.equal(Object.hasOwn(c, 'placeholders'), false);
     assert.equal(Object.hasOwn(c, 'no_results'), false);
+  });
+});
+
+describe('resolveLocaleStringsFromState', () => {
+  it('resolves built-in packs, installed packs, regional subtags, and per-key English fallback', () => {
+    const state: LocaleStateInput = {
+      builtIn: [
+        { code: 'en', strings: { title: 'Built-in EN', body: 'EN Body' } },
+        { code: 'ja', aliases: ['japanese'], strings: { title: '日本語タイトル' } },
+      ],
+      installed: [
+        { code: 'vi', aliases: ['tieng viet'] },
+        { code: 'ja', strings: { title: 'Installed JA should lose to built-in' } },
+      ],
+      locales: {
+        en: { title: 'State EN', body: 'State EN Body', shared: 'From State EN' },
+        vi: { title: 'Tiếng Việt' },
+      },
+    };
+
+    const jaStrings = resolveLocaleStringsFromState(state, 'ja-JP', {
+      title: 'Default Title',
+      body: 'Default Body',
+      onlyDefault: 'Fallback',
+    });
+    assert.equal(jaStrings.title, '日本語タイトル');
+    assert.equal(jaStrings.body, 'State EN Body');
+    assert.equal(jaStrings.shared, 'From State EN');
+    assert.equal(jaStrings.onlyDefault, 'Fallback');
+
+    const viStrings = resolveLocaleStringsFromState(state, 'tieng viet', {
+      title: 'Default Title',
+      body: 'Default Body',
+    });
+    assert.equal(viStrings.title, 'Tiếng Việt');
+    assert.equal(viStrings.body, 'State EN Body');
+
+    const enStrings = resolveLocaleStringsFromState(state, 'en', {
+      title: 'Default Title',
+      body: 'Default Body',
+      onlyDefault: 'Fallback',
+    });
+    assert.equal(enStrings.title, 'State EN');
+    assert.equal(enStrings.onlyDefault, 'Fallback');
+  });
+
+  it('rejects prototype-pollution keys and handles null/undefined state safely', () => {
+    const state: LocaleStateInput = {
+      builtIn: [{ code: 'en', strings: { title: 'Safe EN' } }],
+      installed: [
+        { code: '__proto__', strings: { title: 'PWNED_PROTO' } },
+        { code: 'constructor', strings: { title: 'PWNED_CTOR' } },
+      ],
+      locales: JSON.parse(
+        '{"__proto__":{"polluted":true},"en":{"title":"Safe State EN"}}'
+      ) as Record<string, unknown>,
+    };
+
+    const protoResult = resolveLocaleStringsFromState(state, '__proto__', { title: 'Base' });
+    assert.equal(protoResult.title, 'Safe State EN');
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+    assert.equal(Object.hasOwn(protoResult, '__proto__'), false);
+
+    const ctorResult = resolveLocaleStringsFromState(state, 'constructor', { title: 'Base' });
+    assert.equal(ctorResult.title, 'Safe State EN');
+
+    const nullStateResult = resolveLocaleStringsFromState(null, 'ja-JP', {
+      title: 'Fallback Title',
+      body: 'Fallback Body',
+    });
+    assert.deepEqual(nullStateResult, {
+      title: 'Fallback Title',
+      body: 'Fallback Body',
+    });
+  });
+
+  it('supports locales-only state and alias matching', () => {
+    const state: LocaleStateInput = {
+      locales: {
+        en: { title: 'EN', body: 'EN Body' },
+        zh: { title: 'ZH' },
+      },
+    };
+    const zhStrings = resolveLocaleStringsFromState(state, 'zh_CN', {
+      title: 'Default',
+      body: 'Default Body',
+    });
+    assert.equal(zhStrings.title, 'ZH');
+    assert.equal(zhStrings.body, 'EN Body');
   });
 });
 

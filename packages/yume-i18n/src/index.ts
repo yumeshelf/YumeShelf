@@ -8,8 +8,14 @@ export {
   parseLanguageCode,
   matchLocaleCandidate,
   mergeLocaleStrings,
+  resolveLocaleStringsFromState,
 } from './locale-code.ts';
-export type { LanguageCode, LocaleStringsRecord } from './locale-code.ts';
+export type {
+  LanguageCode,
+  LocaleCandidateInput,
+  LocaleStateInput,
+  LocaleStringsRecord,
+} from './locale-code.ts';
 
 export { InMemoryI18nFileSystem } from './vfs.ts';
 export type {

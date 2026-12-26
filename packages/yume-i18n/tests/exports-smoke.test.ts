@@ -13,6 +13,7 @@ const EXPECTED_ROOT_EXPORTS: ReadonlyArray<readonly [string, string]> = [
   ['normalizeLanguageCode', 'function'],
   ['matchLocaleCandidate', 'function'],
   ['mergeLocaleStrings', 'function'],
+  ['resolveLocaleStringsFromState', 'function'],
   ['compareVersions', 'function'],
   ['LanguagePackManager', 'function'],
   ['InMemoryI18nFileSystem', 'function'],

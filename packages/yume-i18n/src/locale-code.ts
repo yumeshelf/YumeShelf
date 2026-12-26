@@ -3,6 +3,18 @@ import { I18nError } from './errors.ts';
 export type LanguageCode = string & { readonly __brand: 'LanguageCode' };
 export type LocaleStringsRecord = Readonly<Record<string, unknown>>;
 
+export interface LocaleCandidateInput {
+  readonly code: string;
+  readonly aliases?: readonly string[];
+  readonly strings?: LocaleStringsRecord;
+}
+
+export interface LocaleStateInput {
+  readonly builtIn?: readonly LocaleCandidateInput[];
+  readonly installed?: readonly LocaleCandidateInput[];
+  readonly locales?: Readonly<Record<string, unknown>>;
+}
+
 export const MAX_LANGUAGE_CODE_LENGTH = 64;
 export const MAX_NORMALIZED_LOCALE_DISPLAY_LENGTH = 256;
 
@@ -135,4 +147,91 @@ export function mergeLocaleStrings(
     applyLocaleEntries(acc, override, true);
   }
   return { ...acc };
+}
+
+function findPackStringsFromState(
+  state: LocaleStateInput,
+  normalizedLanguage: string
+): LocaleStringsRecord | undefined {
+  const candidates: LocaleCandidateInput[] = [];
+  for (const entry of state.builtIn ?? []) {
+    if (entry && typeof entry.code === 'string' && isSafeRecordKey(entry.code)) {
+      candidates.push(entry);
+    }
+  }
+  for (const entry of state.installed ?? []) {
+    if (entry && typeof entry.code === 'string' && isSafeRecordKey(entry.code)) {
+      candidates.push(entry);
+    }
+  }
+
+  const locales = isPlainObject(state.locales) ? state.locales : undefined;
+  if (locales) {
+    const knownCodes = new Set(candidates.map((candidate) => normalizeLanguageCode(candidate.code)));
+    for (const key of Object.keys(locales)) {
+      if (!isSafeRecordKey(key)) {
+        continue;
+      }
+      const normKey = normalizeLanguageCode(key);
+      if (normKey && !knownCodes.has(normKey)) {
+        candidates.push({ code: key });
+        knownCodes.add(normKey);
+      }
+    }
+  }
+
+  const matched = matchLocaleCandidate(candidates, normalizedLanguage);
+  if (!matched || !isSafeRecordKey(matched.code)) {
+    return undefined;
+  }
+
+  if (locales) {
+    if (Object.hasOwn(locales, matched.code)) {
+      const exactStrings = locales[matched.code];
+      if (isPlainObject(exactStrings)) {
+        return exactStrings;
+      }
+    }
+    const matchedNorm = normalizeLanguageCode(matched.code);
+    const fallbackKey = Object.keys(locales).find(
+      (key) => isSafeRecordKey(key) && normalizeLanguageCode(key) === matchedNorm
+    );
+    if (fallbackKey) {
+      const fallbackStrings = locales[fallbackKey];
+      if (isPlainObject(fallbackStrings)) {
+        return fallbackStrings;
+      }
+    }
+  }
+
+  return isPlainObject(matched.strings) ? matched.strings : undefined;
+}
+
+export function resolveLocaleStringsFromState(
+  state: LocaleStateInput | null | undefined,
+  requestedLanguage: string | null | undefined,
+  baseFallbackStrings?: LocaleStringsRecord
+): Record<string, unknown> {
+  const base = baseFallbackStrings ?? {};
+  if (!state || typeof state !== 'object') {
+    return mergeLocaleStrings(base);
+  }
+
+  const normalized =
+    typeof requestedLanguage === 'string'
+      ? normalizeLanguageCode(requestedLanguage) || 'en'
+      : 'en';
+
+  const locales = isPlainObject(state.locales) ? state.locales : undefined;
+  const enFromState =
+    locales && Object.hasOwn(locales, 'en') && isPlainObject(locales.en)
+      ? locales.en
+      : findPackStringsFromState(state, 'en');
+
+  if (normalized === 'en') {
+    return mergeLocaleStrings(base, enFromState);
+  }
+
+  const packStrings = findPackStringsFromState(state, normalized);
+  return mergeLocaleStrings(base, enFromState, packStrings);
 }
