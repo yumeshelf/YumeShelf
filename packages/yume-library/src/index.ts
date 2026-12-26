@@ -13,6 +13,7 @@ export {
 
 export type {
   ILibraryFileSystem,
+  LibraryDirEntry,
   LibraryFileHandle,
   LibraryFileStat,
 } from './vfs.js';
@@ -139,3 +140,17 @@ export {
   type ResolveLibraryConfigOptions,
   type SetFolderAliasResult,
 } from './catalog/config-manager.js';
+
+export {
+  loadGamesForConfig,
+  type LibraryLoaderContext,
+  type LoadGamesForConfigOptions,
+} from './catalog/loader.js';
+
+export {
+  createLibraryStore,
+  withCategoryRollback,
+  type LibraryStore,
+  type LibraryStoreLifecycle,
+  type LibraryStoreOptions,
+} from './catalog/library-store.js';

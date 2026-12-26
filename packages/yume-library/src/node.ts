@@ -53,7 +53,32 @@ function wrapNativeFileHandle(handle: fsPromises.FileHandle): LibraryFileHandle 
     writeFile: (data: string, encoding: BufferEncoding = 'utf8') => handle.writeFile(data, encoding),
     sync: () => handle.sync(),
     close: () => handle.close(),
+    ...(typeof handle.read === 'function'
+      ? {
+          read: (
+            buffer: number | Uint8Array | Buffer,
+            offset?: number,
+            length?: number,
+            position?: number | null
+          ) => {
+            if (Buffer.isBuffer(buffer)) {
+              return handle.read(buffer, offset ?? 0, length ?? buffer.length, position ?? null);
+            }
+            const view = buffer instanceof Uint8Array ? buffer : Buffer.alloc(0);
+            return handle.read(view, offset ?? 0, length ?? view.byteLength, position ?? null);
+          },
+        }
+      : {}),
   };
+}
+
+async function nativeReadFile(filePath: string, encoding: BufferEncoding): Promise<string>;
+async function nativeReadFile(filePath: string, encoding?: BufferEncoding): Promise<string | Buffer>;
+async function nativeReadFile(
+  filePath: string,
+  encoding?: BufferEncoding
+): Promise<string | Buffer> {
+  return encoding ? fsPromises.readFile(filePath, encoding) : fsPromises.readFile(filePath);
 }
 
 export function createNodeLibraryFileSystem(
@@ -70,8 +95,12 @@ export function createNodeLibraryFileSystem(
       writeFile: (filePath: string, data: string) => fsPromises.writeFile(filePath, data, 'utf8'),
       open: async (filePath: string, flags: string) =>
         wrapNativeFileHandle(await fsPromises.open(filePath, flags)),
-      readFile: (filePath: string, encoding: BufferEncoding) =>
-        fsPromises.readFile(filePath, encoding),
+      readFile: nativeReadFile,
+      readdir: (dirPath: string, options?: { withFileTypes?: boolean }) =>
+        options?.withFileTypes
+          ? fsPromises.readdir(dirPath, { withFileTypes: true })
+          : fsPromises.readdir(dirPath),
+      realpath: (filePath: string) => fsPromises.realpath(filePath),
       stat: (filePath: string) => fsPromises.stat(filePath),
       chmod: (filePath: string, mode: number) => fsPromises.chmod(filePath, mode),
       rename: nativeRename,
@@ -137,8 +166,23 @@ export function createNodeLibraryFileSystem(
       : {}),
     ...(typeof fsImpl.readFile === 'function'
       ? {
-          readFile: (filePath: string, encoding: BufferEncoding) =>
-            fsImpl.readFile!(filePath, encoding),
+          readFile: ((filePath: string, encoding?: BufferEncoding) =>
+            encoding !== undefined
+              ? fsImpl.readFile!(filePath, encoding)
+              : fsImpl.readFile!(filePath)) as ILibraryFileSystem['readFile'],
+        }
+      : {}),
+    ...(typeof fsImpl.readdir === 'function'
+      ? {
+          readdir: (dirPath: string, options?: { withFileTypes?: boolean }) =>
+            options?.withFileTypes
+              ? fsImpl.readdir!(dirPath, { withFileTypes: true })
+              : fsImpl.readdir!(dirPath),
+        }
+      : {}),
+    ...(typeof fsImpl.realpath === 'function'
+      ? {
+          realpath: (filePath: string) => fsImpl.realpath!(filePath),
         }
       : {}),
     ...(typeof fsImpl.stat === 'function'
