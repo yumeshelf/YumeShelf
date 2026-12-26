@@ -1,4 +1,13 @@
-import { sanitizeUserPaths } from '../shared/path-sanitizer';
+import type { LocaleStateInput } from '@yumeshelf/i18n';
+import { isPlainObject } from '../shared/object-guards';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../shared/path-sanitizer';
+import type { PostUpdateNotice } from './app-updates/post-update';
+
+export interface PostUpdateNotificationPayload {
+    readonly notice: PostUpdateNotice;
+    readonly languageState: LocaleStateInput | null;
+    readonly preferredLanguage?: string;
+}
 
 export interface StartupServicesOptions {
     app: any;
@@ -19,6 +28,7 @@ export interface StartupServicesOptions {
     loadGamesForConfig: (config: any) => Promise<any[]>;
     resolveLibraryConfig: () => Promise<any>;
     startupNetworkTimeoutMs: number;
+    notifyPostUpdateComplete?: (payload: PostUpdateNotificationPayload) => void;
 }
 
 function emitBootStatus(webContents: any, payload: any) {
@@ -45,12 +55,18 @@ export function createStartupServices({
     getCategoryTree,
     loadGamesForConfig,
     resolveLibraryConfig,
-    startupNetworkTimeoutMs
+    startupNetworkTimeoutMs,
+    notifyPostUpdateComplete
 }: StartupServicesOptions) {
 
     async function bootstrapAppState(webContents: any, options: any = {}) {
-        const appUpdatesMode = String(options.appUpdatesMode || 'notify').toLowerCase();
-        const languagePackUpdatesMode = String(options.languagePackUpdatesMode || 'automatic').toLowerCase();
+        const safeOptions = isPlainObject(options) ? options : {};
+        const appUpdatesMode = String(safeOptions.appUpdatesMode || 'notify').toLowerCase();
+        const languagePackUpdatesMode = String(safeOptions.languagePackUpdatesMode || 'automatic').toLowerCase();
+        const preferredLanguage =
+            typeof safeOptions.language === 'string' && safeOptions.language.trim()
+                ? safeOptions.language.trim()
+                : undefined;
         const postUpdateNotice = typeof consumePostUpdateMarker === 'function'
             ? await consumePostUpdateMarker()
             : null;
@@ -140,11 +156,30 @@ export function createStartupServices({
             fallbackText: 'Checking library configuration'
         });
         const config = await resolveLibraryConfig();
+
+        const emitPostUpdateNotificationIfEligible = (): void => {
+            if (!postUpdateNotice || typeof notifyPostUpdateComplete !== 'function') {
+                return;
+            }
+            try {
+                notifyPostUpdateComplete({
+                    notice: postUpdateNotice,
+                    languageState: languageState ?? null,
+                    ...(preferredLanguage !== undefined ? { preferredLanguage } : {}),
+                });
+            } catch (err: unknown) {
+                console.warn('[MAIN][BOOT] Failed to dispatch post-update OS notification:', {
+                    errorChain: extractSanitizedCauseChain(err),
+                });
+            }
+        };
+
         if (!config?.libraryPath) {
             emitBootStatus(webContents, {
                 key: 'boot_waiting_for_library_setup',
                 fallbackText: 'Library not configured yet'
             });
+            emitPostUpdateNotificationIfEligible();
             return {
                 appVersion: app.getVersion(),
                 languageState,
@@ -178,6 +213,7 @@ export function createStartupServices({
             fallbackText: 'Preparing interface'
         });
 
+        emitPostUpdateNotificationIfEligible();
         console.log(`[MAIN][BOOT] bootstrapAppState complete. returning appVersion=${app.getVersion()} and languageState.appVersion=${languageState ? languageState.appVersion : 'null'}`);
         return {
             appVersion: app.getVersion(),

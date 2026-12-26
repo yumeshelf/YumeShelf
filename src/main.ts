@@ -1,4 +1,4 @@
-import { app, ipcMain, shell, dialog, protocol, BrowserWindow, safeStorage, utilityProcess } from 'electron';
+import { app, ipcMain, shell, dialog, protocol, BrowserWindow, Notification, safeStorage, utilityProcess } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSaveEditorTranslationOrchestrator, redactSecrets } from '@yumeshelf/translator';
@@ -14,6 +14,8 @@ import {
     logBootDiagnostics,
 } from './main/core/runtime-bootstrap';
 import { installSafeConsole } from './main/core/safe-console';
+import { createSystemNotificationService } from './main/core/system-notifications';
+import { resolvePostUpdateNotificationCopy } from './main/app-updates/post-update';
 import { compareAppReleaseVersions } from './main/app-updates/release-utils';
 import { createIconPipeline } from './main/icon-pipeline/service';
 import { registerMainIpc } from './main/ipc/register';
@@ -28,7 +30,12 @@ import { startMainRuntime, attachProcessDiagnostics, createBeforeQuitFlushHandle
 import { AddonCredentialVault } from './main/addons/addon-credential-vault';
 import { AddonHostService } from './main/addons/addon-host-service';
 import { createStatusBroadcaster } from './main/window/broadcast-status';
-import { createMainWindow, logStartupDiagnostics } from './main/window/main-window';
+import {
+    createMainWindow,
+    focusMainWindow,
+    isMainWindowFocused,
+    logStartupDiagnostics,
+} from './main/window/main-window';
 import { createSaveEditorService, sanitizeLoggerContext } from './main/save-editor';
 import { FileTranslationCache, createNodeTranslationCacheFs } from '@yumeshelf/translator/file-cache';
 import { resilientRename } from './main/core/resilient-rename';
@@ -60,12 +67,7 @@ if (!isSingleInstance) {
 }
 
 app.on('second-instance', () => {
-    const mainWin = BrowserWindow.getAllWindows()[0];
-    if (mainWin) {
-        if (mainWin.isMinimized()) mainWin.restore();
-        mainWin.show();
-        mainWin.focus();
-    }
+    focusMainWindow();
 });
 
 applyVersionOverride(app);
@@ -74,6 +76,14 @@ registerPrivilegedSchemes(protocol);
 installSafeConsole();
 
 const paths = createAppPaths(app, __dirname);
+
+const systemNotificationService = createSystemNotificationService({
+    Notification,
+    isWindowFocused: () => BrowserWindow.getFocusedWindow() !== null || isMainWindowFocused(),
+    onActivateFallback: () => {
+        focusMainWindow();
+    },
+});
 
 const languagePackServices = createLanguagePackServices({
     app,
@@ -132,7 +142,24 @@ const startupServices = createStartupServices({
     loadGamesForConfig: (config: any) => libraryState.loadGamesForConfig(config),
     resolveLibraryConfig: () => libraryState.resolveLibraryConfig(),
     getCategoryTree: () => categoryState.getCategoryTree(),
-    startupNetworkTimeoutMs: 3500
+    startupNetworkTimeoutMs: 3500,
+    notifyPostUpdateComplete: ({ notice, languageState, preferredLanguage }) => {
+        const { title, body } = resolvePostUpdateNotificationCopy({
+            languageState,
+            version: notice.version,
+            preferredLanguage,
+            osLocale: typeof app.getLocale === 'function' ? app.getLocale() : undefined,
+        });
+        systemNotificationService.show({
+            title,
+            body,
+            iconPath: paths.mainWindowIconPath,
+            suppressIfFocused: true,
+            onClick: () => {
+                focusMainWindow();
+            },
+        });
+    },
 });
 
 const formatLogPayload = (value: unknown): string => {
@@ -337,7 +364,8 @@ const beforeQuitFlush = createBeforeQuitFlushHandler({
     iconPipeline,
     saveEditorTranslationOrchestrator,
     bergamotWorkerHost,
-    addonHostService
+    addonHostService,
+    systemNotificationService,
 });
 
 app.on('before-quit', beforeQuitFlush.handler);

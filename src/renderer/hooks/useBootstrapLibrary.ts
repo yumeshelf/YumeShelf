@@ -4,6 +4,7 @@ import type { ElectronAPI } from '../../shared/types/ipc';
 import { LibraryStoreContext } from '../context/LibraryStateContext';
 import type { CategoryNode } from '../domain/category-tree';
 import { annotateGamesForDisplay } from '../game-annotations';
+import { getStoredLanguage } from '../i18n/locale-strings';
 import {
   migrateStoredCustomOrderAliases,
   readStoredCustomOrder,
@@ -165,7 +166,9 @@ export function useBootstrapLibrary(
       try {
         let result: AppBootstrapResult;
         if (typeof api.bootstrapApp === 'function') {
-          result = (await api.bootstrapApp({})) as AppBootstrapResult;
+          result = (await api.bootstrapApp({
+            language: getStoredLanguage(storage),
+          })) as AppBootstrapResult;
         } else {
           const [config, games, categoryTree] = await Promise.all([
             api.checkConfig(),

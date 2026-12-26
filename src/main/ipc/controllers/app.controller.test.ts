@@ -83,3 +83,95 @@ describe('AppIpcController (open-external-url)', () => {
     expect(JSON.stringify(warnSpy.mock.calls)).toContain('<USER_DIR>');
   });
 });
+
+describe('AppIpcController (bootstrap-app)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function createBootstrapHarness() {
+    const handlers = new Map<string, (...args: any[]) => any>();
+    const mockIpcMain: any = {
+      handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
+        handlers.set(channel, handler);
+      }),
+      on: vi.fn(),
+    };
+    const bootstrapAppState = vi.fn(async () => ({ ok: true }));
+    const triggerBackgroundChecks = vi.fn(async () => {});
+
+    const controller = new AppIpcController({
+      ipcMain: mockIpcMain,
+      startupServices: {
+        bootstrapAppState,
+        triggerBackgroundChecks,
+      },
+    } as any);
+    controller.registerHandlers();
+
+    return {
+      handler: handlers.get('bootstrap-app')!,
+      bootstrapAppState,
+      triggerBackgroundChecks,
+    };
+  }
+
+  it('forwards only allowlisted sanitized fields to bootstrapAppState and triggerBackgroundChecks', async () => {
+    const { handler, bootstrapAppState, triggerBackgroundChecks } = createBootstrapHarness();
+    const sender = { id: 1 };
+    const maliciousPayload = JSON.parse(
+      '{"language":"  JA_JP  ","appUpdatesMode":" AUTOMATIC ","languagePackUpdatesMode":"Off","extra":"drop","__proto__":{"polluted":true}}'
+    ) as Record<string, unknown>;
+
+    await handler({ sender }, maliciousPayload);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const expected = {
+      language: 'ja-jp',
+      appUpdatesMode: 'automatic',
+      languagePackUpdatesMode: 'off',
+    };
+    expect(bootstrapAppState).toHaveBeenCalledWith(sender, expected);
+    expect(triggerBackgroundChecks).toHaveBeenCalledWith(expected);
+    const received = bootstrapAppState.mock.calls[0][1] as Record<string, unknown>;
+    expect(Object.keys(received).sort()).toEqual([
+      'appUpdatesMode',
+      'language',
+      'languagePackUpdatesMode',
+    ]);
+    expect(Object.hasOwn(received, '__proto__')).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('drops invalid modes, non-object payloads, blank/overlong language inputs without throwing', async () => {
+    const { handler, bootstrapAppState, triggerBackgroundChecks } = createBootstrapHarness();
+    const sender = { id: 2 };
+
+    const invalidInputs: unknown[] = [
+      null,
+      undefined,
+      'ja',
+      123,
+      ['ja'],
+      {
+        language: '   ',
+        appUpdatesMode: 'bogus',
+        languagePackUpdatesMode: 'never',
+      },
+      {
+        language: 'a'.repeat(257),
+        appUpdatesMode: 42,
+        languagePackUpdatesMode: null,
+      },
+    ];
+
+    for (const input of invalidInputs) {
+      bootstrapAppState.mockClear();
+      triggerBackgroundChecks.mockClear();
+      await handler({ sender }, input);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(bootstrapAppState).toHaveBeenCalledWith(sender, {});
+      expect(triggerBackgroundChecks).toHaveBeenCalledWith({});
+    }
+  });
+});
