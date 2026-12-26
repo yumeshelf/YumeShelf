@@ -5,6 +5,7 @@ import {
   AppBundleInspector,
   WRAPPER_DIRECTORY_NAMES,
   collectCandidateDirectories,
+  collectGameCandidates,
   collectGameCandidatesDetailed,
   createConcurrencyLimiter,
   dedupeCandidates,
@@ -14,6 +15,7 @@ import {
   isRecognizedExecutable,
   normalizePathForComparison,
   resolveAppBundleExecutable,
+  resolveEffectiveEngineExePath,
   resolveGameTitle,
   resolveRpgMakerTitle,
   resolveUnityTitle,
@@ -584,5 +586,320 @@ describe('executable-scanner and title-resolver (@yumeshelf/engine)', () => {
     assert.equal(winTitle, 'Cross Platform Quest');
     assert.equal(linuxTitle, 'Cross Platform Quest');
     assert.equal(darwinTitle, 'Cross Platform Quest');
+  });
+
+  // Ported from src/main/library-state/scanner.test.ts (7 scanner tests)
+  it('exports WRAPPER_DIRECTORY_NAMES set containing core wrapper folders', () => {
+    assert.equal(WRAPPER_DIRECTORY_NAMES instanceof Set, true);
+    assert.equal(WRAPPER_DIRECTORY_NAMES.has('app'), true);
+    assert.equal(WRAPPER_DIRECTORY_NAMES.has('bin'), true);
+    assert.equal(WRAPPER_DIRECTORY_NAMES.has('game'), true);
+    assert.equal(WRAPPER_DIRECTORY_NAMES.has('win64'), true);
+    assert.equal(WRAPPER_DIRECTORY_NAMES.has('linux64'), true);
+    assert.equal(WRAPPER_DIRECTORY_NAMES.has('x86_64'), true);
+  });
+
+  it('sets hadRootError = true and records libraryPath in unreadableDirs when root readdir throws', async () => {
+    for (const code of ['EACCES', 'EBUSY', 'EIO', 'ENOENT']) {
+      const mockFs: ScannerFileSystem = {
+        async readdir() {
+          const err = new Error(`${code}: cannot read`) as NodeJS.ErrnoException;
+          err.code = code;
+          throw err;
+        },
+      };
+      const result = await collectGameCandidatesDetailed(
+        mockFs,
+        'D:\\Games',
+        'D:\\Games',
+        0,
+        5,
+        'win32'
+      );
+      assert.deepEqual(result.candidates, []);
+      assert.equal(result.hadRootError, true);
+      assert.deepEqual(result.unreadableDirs, ['D:\\Games']);
+
+      const legacy = await collectGameCandidates(
+        mockFs,
+        'D:\\Games',
+        'D:\\Games',
+        0,
+        5,
+        'win32'
+      );
+      assert.deepEqual(legacy, []);
+    }
+  });
+
+  it('propagates nested unreadableDirs across Case A, Case B (direct, wrapper, plain), and Case C', async () => {
+    const makeMockFs = (
+      tree: Record<string, ReadonlyArray<ScannerDirEntry & { isDirectory(): boolean }> | Error>
+    ): ScannerFileSystem => ({
+      async readdir(dirPath: string) {
+        const normalized = dirPath.replace(/\\/g, '/');
+        const entry = tree[normalized];
+        if (entry instanceof Error) throw entry;
+        if (!entry) return [];
+        return entry;
+      },
+    });
+
+    const err = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+
+    const caseAFs = makeMockFs({
+      '/lib': [
+        makeDirEntry('GameA', { isDirectory: true }),
+        makeDirEntry('GameB', { isDirectory: true }),
+        makeDirEntry('LockedDir', { isDirectory: true }),
+      ],
+      '/lib/GameA': [makeDirEntry('GameA.exe', { isFile: true })],
+      '/lib/GameB': [makeDirEntry('GameB.exe', { isFile: true })],
+      '/lib/LockedDir': err,
+    });
+    const resA = await collectGameCandidatesDetailed(caseAFs, '/lib', '/lib', 0, 5, 'win32');
+    assert.equal(resA.hadRootError, false);
+    assert.equal(resA.candidates.length, 2);
+    assert.deepEqual(
+      resA.unreadableDirs.map((p) => p.replace(/\\/g, '/')),
+      ['/lib/LockedDir']
+    );
+
+    const caseBDirectFs = makeMockFs({
+      '/lib': [makeDirEntry('ParentGame', { isDirectory: true })],
+      '/lib/ParentGame': [
+        makeDirEntry('parent.exe', { isFile: true }),
+        makeDirEntry('data', { isDirectory: true }),
+        makeDirEntry('secret', { isDirectory: true }),
+      ],
+      '/lib/ParentGame/data': [makeDirEntry('helper.exe', { isFile: true })],
+      '/lib/ParentGame/secret': err,
+    });
+    const resBDirect = await collectGameCandidatesDetailed(
+      caseBDirectFs,
+      '/lib',
+      '/lib',
+      0,
+      5,
+      'win32'
+    );
+    assert.equal(resBDirect.hadRootError, false);
+    assert.equal(resBDirect.candidates.length, 1);
+    assert.equal(resBDirect.candidates[0].folderPath.replace(/\\/g, '/'), '/lib/ParentGame');
+    assert.deepEqual(
+      resBDirect.unreadableDirs.map((p) => p.replace(/\\/g, '/')),
+      ['/lib/ParentGame/secret']
+    );
+
+    const caseBWrapperFs = makeMockFs({
+      '/lib': [makeDirEntry('WrappedGame', { isDirectory: true })],
+      '/lib/WrappedGame': [
+        makeDirEntry('bin', { isDirectory: true }),
+        makeDirEntry('locked', { isDirectory: true }),
+      ],
+      '/lib/WrappedGame/bin': [makeDirEntry('Game.exe', { isFile: true })],
+      '/lib/WrappedGame/locked': err,
+    });
+    const resBWrapper = await collectGameCandidatesDetailed(
+      caseBWrapperFs,
+      '/lib',
+      '/lib',
+      0,
+      5,
+      'win32'
+    );
+    assert.equal(resBWrapper.hadRootError, false);
+    assert.equal(resBWrapper.candidates.length, 1);
+    assert.equal(resBWrapper.candidates[0].folderPath.replace(/\\/g, '/'), '/lib/WrappedGame');
+    assert.deepEqual(
+      resBWrapper.unreadableDirs.map((p) => p.replace(/\\/g, '/')),
+      ['/lib/WrappedGame/locked']
+    );
+
+    const caseCFs = makeMockFs({
+      '/lib': [makeDirEntry('LeafGame', { isDirectory: true })],
+      '/lib/LeafGame': [
+        makeDirEntry('game.exe', { isFile: true }),
+        makeDirEntry('locked', { isDirectory: true }),
+      ],
+      '/lib/LeafGame/locked': err,
+    });
+    const resC = await collectGameCandidatesDetailed(caseCFs, '/lib', '/lib', 0, 5, 'win32');
+    assert.equal(resC.hadRootError, false);
+    assert.equal(resC.candidates.length, 1);
+    assert.deepEqual(
+      resC.unreadableDirs.map((p) => p.replace(/\\/g, '/')),
+      ['/lib/LeafGame/locked']
+    );
+  });
+
+  it('Case B attaches nested candidate exePath as engineExePath while keeping direct wrapper exePath', async () => {
+    const makeSimpleVfs = (tree: Record<string, string[]>): ScannerFileSystem => {
+      const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+      const map = new Map<string, string[]>();
+      for (const [k, v] of Object.entries(tree)) {
+        map.set(normalize(k), v);
+      }
+      return {
+        async readdir(dir: string) {
+          const key = normalize(dir);
+          const entries = map.get(key) || [];
+          return entries.map((name) => {
+            const childPath = `${key}/${name}`;
+            const isDir = map.has(childPath);
+            return makeDirEntry(name, { isFile: !isDir, isDirectory: isDir });
+          });
+        },
+        async stat(p: string) {
+          const key = normalize(p);
+          const isDir = map.has(key);
+          return {
+            isFile: () => !isDir,
+            isDirectory: () => isDir,
+            size: 1024,
+            mode: 0o100755,
+          };
+        },
+      };
+    };
+
+    const vfs = makeSimpleVfs({
+      '/lib': ['ochiba-daichi'],
+      '/lib/ochiba-daichi': ['start.exe', 'ochiba'],
+      '/lib/ochiba-daichi/ochiba': ['RPG_RT.EXE'],
+    });
+    const res = await collectGameCandidatesDetailed(vfs, '/lib', '/lib', 0, 5, 'win32');
+    assert.equal(res.candidates.length, 1);
+    const c = res.candidates[0];
+    assert.equal(c.folderPath.replace(/\\/g, '/'), '/lib/ochiba-daichi');
+    assert.equal(c.exePath.replace(/\\/g, '/'), '/lib/ochiba-daichi/start.exe');
+    assert.equal(c.engineExePath?.replace(/\\/g, '/'), '/lib/ochiba-daichi/ochiba/RPG_RT.EXE');
+  });
+
+  it('Case B forwards deepest engineExePath through multi-level wrappers and wrapper directory promotion', async () => {
+    const makeSimpleVfs = (tree: Record<string, string[]>): ScannerFileSystem => {
+      const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+      const map = new Map<string, string[]>();
+      for (const [k, v] of Object.entries(tree)) {
+        map.set(normalize(k), v);
+      }
+      return {
+        async readdir(dir: string) {
+          const key = normalize(dir);
+          const entries = map.get(key) || [];
+          return entries.map((name) => {
+            const childPath = `${key}/${name}`;
+            const isDir = map.has(childPath);
+            return makeDirEntry(name, { isFile: !isDir, isDirectory: isDir });
+          });
+        },
+        async stat(p: string) {
+          const key = normalize(p);
+          const isDir = map.has(key);
+          return {
+            isFile: () => !isDir,
+            isDirectory: () => isDir,
+            size: 1024,
+            mode: 0o100755,
+          };
+        },
+      };
+    };
+
+    const multiLevelFs = makeSimpleVfs({
+      '/lib': ['OuterGame'],
+      '/lib/OuterGame': ['launcher.exe', 'mid'],
+      '/lib/OuterGame/mid': ['mid.exe', 'deep'],
+      '/lib/OuterGame/mid/deep': ['RPG_RT.EXE'],
+    });
+    const multiRes = await collectGameCandidatesDetailed(multiLevelFs, '/lib', '/lib', 0, 5, 'win32');
+    assert.equal(multiRes.candidates.length, 1);
+    assert.equal(multiRes.candidates[0].exePath.replace(/\\/g, '/'), '/lib/OuterGame/launcher.exe');
+    assert.equal(
+      multiRes.candidates[0].engineExePath?.replace(/\\/g, '/'),
+      '/lib/OuterGame/mid/deep/RPG_RT.EXE'
+    );
+
+    const promotedFs = makeSimpleVfs({
+      '/lib': ['PromotedGame'],
+      '/lib/PromotedGame': ['bin'],
+      '/lib/PromotedGame/bin': ['start.exe', 'inner'],
+      '/lib/PromotedGame/bin/inner': ['RPG_RT.EXE'],
+    });
+    const promotedRes = await collectGameCandidatesDetailed(promotedFs, '/lib', '/lib', 0, 5, 'win32');
+    assert.equal(promotedRes.candidates.length, 1);
+    assert.equal(promotedRes.candidates[0].folderPath.replace(/\\/g, '/'), '/lib/PromotedGame');
+    assert.equal(promotedRes.candidates[0].exePath.replace(/\\/g, '/'), '/lib/PromotedGame/bin/start.exe');
+    assert.equal(
+      promotedRes.candidates[0].engineExePath?.replace(/\\/g, '/'),
+      '/lib/PromotedGame/bin/inner/RPG_RT.EXE'
+    );
+  });
+
+  it('Case B preserves macOS native .app precedence over non-native root exe', async () => {
+    const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+    const map = new Map<string, string[]>([
+      ['/lib', ['MacGame']],
+      ['/lib/MacGame', ['helper.exe', 'Game.app']],
+      ['/lib/MacGame/Game.app', []],
+    ]);
+    const macFs: ScannerFileSystem = {
+      async readdir(dir: string) {
+        const key = normalize(dir);
+        const entries = map.get(key) || [];
+        return entries.map((name) => {
+          const childPath = `${key}/${name}`;
+          const isDir = map.has(childPath);
+          return makeDirEntry(name, { isFile: !isDir, isDirectory: isDir });
+        });
+      },
+      async stat(p: string) {
+        const key = normalize(p);
+        const isDir = map.has(key);
+        return {
+          isFile: () => !isDir,
+          isDirectory: () => isDir,
+          size: 1024,
+          mode: 0o100755,
+        };
+      },
+    };
+    const res = await collectGameCandidatesDetailed(macFs, '/lib', '/lib', 0, 5, 'darwin');
+    assert.equal(res.candidates.length, 1);
+    assert.equal(res.candidates[0].platform, 'macos');
+    assert.equal(
+      res.candidates[0].exePath.replace(/\\/g, '/'),
+      '/lib/MacGame/Game.app/Contents/MacOS/Game'
+    );
+    assert.equal(res.candidates[0].engineExePath, undefined);
+  });
+
+  it('resolveEffectiveEngineExePath trims valid values and falls back to exePath for empty/whitespace/non-string', () => {
+    assert.equal(
+      resolveEffectiveEngineExePath({
+        exePath: 'C:/g/start.exe',
+        engineExePath: '  C:/g/sub/RPG_RT.EXE  ',
+      }),
+      'C:/g/sub/RPG_RT.EXE'
+    );
+    assert.equal(
+      resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe', engineExePath: '   ' }),
+      'C:/g/start.exe'
+    );
+    assert.equal(
+      resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe', engineExePath: '' }),
+      'C:/g/start.exe'
+    );
+    assert.equal(
+      resolveEffectiveEngineExePath({
+        exePath: 'C:/g/start.exe',
+        engineExePath: null as unknown as string,
+      }),
+      'C:/g/start.exe'
+    );
+    assert.equal(
+      resolveEffectiveEngineExePath({ exePath: 'C:/g/start.exe' }),
+      'C:/g/start.exe'
+    );
   });
 });
