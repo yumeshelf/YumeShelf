@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { addManualGameCore, addManualGame, type AddManualGameOptions } from './actions';
 import { createLibraryState } from './index';
-import { buildLogicalGameId } from './continuity';
+import { buildLogicalGameId } from '@yumeshelf/library';
 import { YumeEngine, AppBundleInspector } from '@yumeshelf/engine';
 
 function createVirtualFs(files: Record<string, { isDir?: boolean; content?: string; mtimeMs?: number; birthtimeMs?: number }>) {

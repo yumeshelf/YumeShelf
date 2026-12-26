@@ -4,7 +4,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { loadGamesForConfig } from './loader';
 import { isAutoHiddenExecutable } from './scanner';
 import { hideGame, unhideGame, listHiddenGames } from './actions';
-import { normalizeComparableText, buildContinuitySignature, buildArchiveRestoreMap, normalizeGameRecord } from './continuity';
+import { normalizeComparableText, buildContinuitySignature } from '@yumeshelf/library/identity';
+import { buildArchiveRestoreMap, normalizeGameRecord } from '@yumeshelf/library';
 import { YumeEngine, resolveGameTitle } from '@yumeshelf/engine';
 
 vi.mock('@yumeshelf/engine', async (importOriginal) => {
@@ -2120,8 +2121,8 @@ describe('loader wrapped game engineExePath handling', () => {
             .toBe('/a/sub/y.exe');
         expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: '' })).toBe(false);
         expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: '   ' })).toBe(false);
-        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: null })).toBe(false);
-        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: 123 })).toBe(false);
+        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: null as any })).toBe(false);
+        expect('engineExePath' in normalizeGameRecord('k', { folderPath: '/a', exePath: '/a/x.exe', engineExePath: 123 as any })).toBe(false);
     });
 
     it('persistPhase manual-override branch syncs and deletes engineExePath and engineRulesVersion from latest', async () => {

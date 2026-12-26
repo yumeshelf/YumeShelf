@@ -6,9 +6,8 @@ import {
     setSaveFolderOverride,
     addPlaytime
 } from './actions';
-import { buildLogicalGames, normalizeGameRecord } from './continuity';
+import { buildLogicalGames, normalizeGameRecord, CURRENT_SCHEMA_VERSION } from '@yumeshelf/library';
 import { createLibraryState } from './index';
-import { CURRENT_SCHEMA_VERSION } from './migrations';
 
 describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollback', () => {
     let mockDb: any;
@@ -80,7 +79,7 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
 
             // Simulate launching Instance B so its lastPlayed becomes newer than Instance A
             mockDb.games['inst-b'].lastPlayed = 2000;
-            const normalized = Object.entries(mockDb.games).map(([k, r]) => normalizeGameRecord(k, r));
+            const normalized = Object.entries(mockDb.games).map(([k, r]) => normalizeGameRecord(k, r as any));
             const logical = buildLogicalGames(normalized);
             expect(logical).toHaveLength(1);
             expect(logical[0].gameKey).toBe('inst-b');

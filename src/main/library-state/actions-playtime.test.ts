@@ -2,8 +2,7 @@
 // @ts-ignore
 import { describe, it, expect, vi } from 'vitest';
 import { finalizeTrackedSession } from './actions';
-import { MAX_COMMITTED_SESSION_IDS } from './migrations';
-import { buildLogicalGameId } from './continuity';
+import { MAX_COMMITTED_SESSION_IDS, buildLogicalGameId } from '@yumeshelf/library';
 
 function makeContext(db: Record<string, any>, overrides: Record<string, any> = {}) {
     return {

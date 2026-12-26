@@ -8,7 +8,7 @@ import {
     pruneAddonFromAllGames,
     CURRENT_SCHEMA_VERSION
 } from './index';
-import { buildArchiveRestoreMap, buildLogicalGames, mergeGameAddons, normalizeGameRecord } from './continuity';
+import { buildArchiveRestoreMap, buildLogicalGames, mergeGameAddons, normalizeGameRecord } from '@yumeshelf/library';
 import { normalizePathForComparison } from './scanner';
 import { loadGamesForConfig } from './loader';
 

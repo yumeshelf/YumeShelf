@@ -15,7 +15,7 @@ const {
 const {
     getExecutableStem,
     buildContinuitySignature
-} = require('../dist/main/library-state/continuity');
+} = require('@yumeshelf/library/identity');
 
 async function makeTempDir() {
     return fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-scanner-test-'));
