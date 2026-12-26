@@ -12,7 +12,7 @@ None — can start immediately
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Domain-Agnostic Core Electron System Notification Adapter (`SystemNotificationService`)**:
+- [x] 1. **Domain-Agnostic Core Electron System Notification Adapter (`SystemNotificationService`)**:
   - **Files:** **[NEW]** [src/main/core/system-notifications.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/core/system-notifications.ts)
   - Implement a reusable, dependency-injected host notification service at common ancestor scope (`src/main/core/`) with **zero** `@yumeshelf/i18n` or `app-updates` imports:
     ```ts
@@ -48,7 +48,7 @@ None — can start immediately
   - **Packaged `.asar`-Safe Icon Resolution Seam:** Accept an optional injectable `resolveIcon?: (iconPath: string) => NativeImage | string | undefined` (defaulting to a helper that returns `undefined` on `darwin`, otherwise calls `nativeImage.createFromPath(iconPath)`, checks `!img.isEmpty()`, and returns `img.resize({ width: 128, height: 128 })` inside `try/catch` so packaged `app.asar` paths work cleanly without 64 MB RGBA decodes). Omit `icon` from `NotificationConstructorOptions` when `resolveIcon` returns `undefined`.
   - Wrap `onClick`, `onActivateFallback`, `resolveIcon`, and `.show()` in `try/catch`, deleting the instance from the active `Set` inside the `.show()` `catch` block before returning `{ shown: false, reason: 'show-failed' }` and logging sanitized warnings via injected `logger` (default `console.warn`) using `sanitizeUserPaths` / `extractSanitizedCauseChain` so notification failures are strictly non-fatal and never leak references.
 
-- [ ] 2. **Headless Locale Lookup in `@yumeshelf/i18n` & Thin Post-Update Copy Formatter**:
+- [x] 2. **Headless Locale Lookup in `@yumeshelf/i18n` & Thin Post-Update Copy Formatter**:
   - **Files:** **[MODIFY]** [packages/yume-i18n/src/locale-code.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-i18n/src/locale-code.ts), **[MODIFY]** [packages/yume-i18n/src/index.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-i18n/src/index.ts), **[MODIFY]** [src/main/app-updates/post-update.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/app-updates/post-update.ts)
   - Export structural input types and pure, browser-safe `resolveLocaleStringsFromState` from `@yumeshelf/i18n`:
     ```ts
@@ -77,13 +77,13 @@ None — can start immediately
     - Calls `resolveLocaleStringsFromState(languageState, requestedLocale, DEFAULT_POST_UPDATE_NOTIFICATION_STRINGS)` where the built-in English defaults are `post_update_notification_title: 'YumeShelf Updated to v{version}'` and `post_update_os_notification_body: 'Update complete. Click to open YumeShelf.'`.
     - Reads string values safely (`Object.hasOwn` + non-empty trimmed string fallback to default) and substitutes `{version}` via callback replacement `.replace('{version}', () => safeVersion)` (or `.replaceAll('{version}', safeVersion)`) so replacement metacharacters (`$&`, `$$`) cannot corrupt output.
 
-- [ ] 3. **Windows AppUserModelID Bootstrap Helper**:
+- [x] 3. **Windows AppUserModelID Bootstrap Helper**:
   - **Files:** **[MODIFY]** [src/main/core/runtime-bootstrap.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/core/runtime-bootstrap.ts), **[MODIFY]** [src/main.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main.ts)
   - Export `APP_USER_MODEL_ID = 'com.loerei.yumeshelf'` (matching `build.appId` in [package.json](file:///d:/Projects/YumeShelf-Org/YumeShelf/package.json)) and `configureAppUserModelId(app, options?: { appId?: string; platform?: NodeJS.Platform }): boolean` in `runtime-bootstrap.ts`.
   - On `platform === 'win32'`, when `typeof app.setAppUserModelId === 'function'` and `appId.trim().length > 0`, invoke `app.setAppUserModelId(appId.trim())` inside `try/catch` (logging a sanitized warning via `extractSanitizedCauseChain` and returning `false` on error) and return `true`; otherwise return `false` without throwing.
   - Call `configureAppUserModelId(app)` early in [src/main.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main.ts) alongside `applyVersionOverride(app)` / `registerPrivilegedSchemes(protocol)` (after `requestSingleInstanceLock`, before `app.whenReady()`).
 
-- [ ] 4. **5-File Locale Parity for `post_update_os_notification_body` & Manifest Checksum Sync**:
+- [x] 4. **5-File Locale Parity for `post_update_os_notification_body` & Manifest Checksum Sync**:
   - **Files:** **[MODIFY]** [src/locales/builtins/en.json](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/locales/builtins/en.json), **[MODIFY]** [src/locales/builtins/ja.json](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/locales/builtins/ja.json), **[MODIFY]** [src/locales/builtins/zh.json](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/locales/builtins/zh.json), **[MODIFY]** [language-packs/packs/vi.json](file:///d:/Projects/YumeShelf-Org/YumeShelf/language-packs/packs/vi.json), **[MODIFY]** [language-packs/templates/en.sample.json](file:///d:/Projects/YumeShelf-Org/YumeShelf/language-packs/templates/en.sample.json), **[MODIFY]** [language-packs/manifest.json](file:///d:/Projects/YumeShelf-Org/YumeShelf/language-packs/manifest.json)
   - Preserve existing `post_update_notification_title` keys in all 5 files and add `post_update_os_notification_body` directly adjacent (maintaining 100% key parity checked by [locale-strings.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/i18n/locale-strings.test.ts)):
     - `src/locales/builtins/en.json` & `language-packs/templates/en.sample.json`: `"Update complete. Click to open YumeShelf."`
@@ -92,7 +92,7 @@ None — can start immediately
     - `language-packs/packs/vi.json`: `"Cập nhật hoàn tất. Nhấn để mở YumeShelf."`
   - Sync `language-packs/manifest.json`'s `sha256` for `vi.json` (run `npm run sync:release-metadata` with no version argument so `package.json` version stays unchanged while `sha256` updates accurately).
 
-- [ ] 5. **Unit & Contract Tests for `@yumeshelf/i18n`, System Notification Service, AUMID & Post-Update Copy**:
+- [x] 5. **Unit & Contract Tests for `@yumeshelf/i18n`, System Notification Service, AUMID & Post-Update Copy**:
   - **Files:** **[MODIFY]** [packages/yume-i18n/tests/locale-code-and-vfs.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-i18n/tests/locale-code-and-vfs.test.ts), **[MODIFY]** [packages/yume-i18n/tests/exports-smoke.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-i18n/tests/exports-smoke.test.ts), **[NEW]** [src/main/core/system-notifications.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/core/system-notifications.test.ts), **[NEW]** [src/main/app-updates/post-update.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/app-updates/post-update.test.ts), **[MODIFY]** [src/main/core/runtime-bootstrap.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/core/runtime-bootstrap.test.ts)
   - Cover:
     - `@yumeshelf/i18n`: `resolveLocaleStringsFromState` across built-in packs, installed packs, regional subtags (`ja-JP` -> `ja`), per-key English fallback when an installed pack omits keys, prototype-pollution keys (`__proto__`), `null` state, and ESM/CJS root export smoke parity (zero `node:*` imports).
@@ -101,11 +101,11 @@ None — can start immediately
     - `resolvePostUpdateNotificationCopy`: `en`/`ja`/`zh`/`vi`, partial installed pack inheriting English body while keeping localized title, `preferredLanguage` omitted -> `osLocale` (`ja-JP` -> `ja`), `version` containing `$&` / `$$`, and `null` language state.
 
 ## Acceptance Criteria
-- [ ] `@yumeshelf/i18n` exports browser-safe `resolveLocaleStringsFromState` (typed with structural `LocaleStateInput` / `LocaleCandidateInput`) in both ESM and CJS with per-key English fallback and prototype-pollution safety.
-- [ ] `createSystemNotificationService` has zero domain/i18n coupling, retains active `Notification` wrappers in a `Set` until `click`/`close`/`failed` or `dispose()`, deletes failed instances on synchronous `.show()` throw (`getActiveCount() === 0`), registers `Notification.handleActivation` on `win32` with bidirectional monotonic deduplication (`click` -> `handleActivation` and `handleActivation` -> `click` each invoke once) and post-`dispose()` suppression, resolves icons via the `128x128` `NativeImage` seam (omitting on `darwin` or empty/error), suppresses when `isWindowFocused()` is `true`, and isolates all errors non-fatally with path-sanitized warnings.
-- [ ] `configureAppUserModelId(app)` sets `com.loerei.yumeshelf` on `win32` before `app.whenReady()`, catches and logs failures safely, and is a clean no-op on non-Windows platforms.
-- [ ] All 5 locale files (`en.json`, `ja.json`, `zh.json`, `vi.json`, `en.sample.json`) define `post_update_os_notification_body`, `language-packs/manifest.json` matches `vi.json`'s SHA-256, and `resolvePostUpdateNotificationCopy` in `src/main/app-updates/post-update.ts` interpolates `{version}` safely with deterministic precedence (`preferredLanguage -> osLocale (when omitted/blank) -> en`).
-- [ ] Execute automated verification command: `npm run build:main && npm run typecheck && npm run test:i18n && npm run test:unit`.
+- [x] `@yumeshelf/i18n` exports browser-safe `resolveLocaleStringsFromState` (typed with structural `LocaleStateInput` / `LocaleCandidateInput`) in both ESM and CJS with per-key English fallback and prototype-pollution safety.
+- [x] `createSystemNotificationService` has zero domain/i18n coupling, retains active `Notification` wrappers in a `Set` until `click`/`close`/`failed` or `dispose()`, deletes failed instances on synchronous `.show()` throw (`getActiveCount() === 0`), registers `Notification.handleActivation` on `win32` with bidirectional monotonic deduplication (`click` -> `handleActivation` and `handleActivation` -> `click` each invoke once) and post-`dispose()` suppression, resolves icons via the `128x128` `NativeImage` seam (omitting on `darwin` or empty/error), suppresses when `isWindowFocused()` is `true`, and isolates all errors non-fatally with path-sanitized warnings.
+- [x] `configureAppUserModelId(app)` sets `com.loerei.yumeshelf` on `win32` before `app.whenReady()`, catches and logs failures safely, and is a clean no-op on non-Windows platforms.
+- [x] All 5 locale files (`en.json`, `ja.json`, `zh.json`, `vi.json`, `en.sample.json`) define `post_update_os_notification_body`, `language-packs/manifest.json` matches `vi.json`'s SHA-256, and `resolvePostUpdateNotificationCopy` in `src/main/app-updates/post-update.ts` interpolates `{version}` safely with deterministic precedence (`preferredLanguage -> osLocale (when omitted/blank) -> en`).
+- [x] Execute automated verification command: `npm run build:main && npm run typecheck && npm run test:i18n && npm run test:unit`.
 
 ## Verification Command
 ```bash
