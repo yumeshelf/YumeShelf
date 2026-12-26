@@ -53,7 +53,10 @@ function stopChild(child) {
 async function main() {
     const fakeVersion = parseFakeVersion(process.argv.slice(2));
     const repoRoot = path.resolve(__dirname, '..');
-    const viteEntry = require.resolve('vite/bin/vite.js', { paths: [repoRoot] });
+    const viteEntry = path.join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+    if (!require('node:fs').existsSync(viteEntry)) {
+        throw new Error(`Vite CLI entry not found at ${viteEntry}`);
+    }
     const electronBinary = require('electron');
     const viteUrl = `http://localhost:${DEFAULT_VITE_PORT}`;
     const viteProbeUrl = `http://127.0.0.1:${DEFAULT_VITE_PORT}`;
