@@ -8,15 +8,19 @@ import {
   MAX_COMMITTED_SESSION_IDS,
   buildLogicalGameId,
   canonicalizeStoredGames,
+  createLibraryStore,
   mergeStoredGameRecords,
   normalizeGameRecord,
+  normalizeLibraryConfigShape,
   runStorageMigrations,
   type CategoryState,
   type CategoryStatePort,
+  type ILibraryFileSystem,
   type LibraryDatabase,
   type MigrationContext,
   type StoredGameRecord,
 } from '@yumeshelf/library';
+import { createNodeLibraryFileSystem } from '@yumeshelf/library/node';
 import { createRecordingLogger } from './helpers/recording-logger.js';
 
 function createDeepFrozen<T>(value: T): Readonly<T> {
@@ -1556,6 +1560,582 @@ describe('Storage Schema Versioning & Migration Runner', () => {
         { addonId: 'a2', enabled: true },
       ]);
       expect(buildLogicalGameId(merged)).toContain('game:');
+    });
+  });
+
+  describe('createLibraryStore migration & lifecycle integration', () => {
+    const nodeFs: ILibraryFileSystem = createNodeLibraryFileSystem(null);
+
+    it('isDegraded() returns false when neither dbFilePath nor loadDB is configured', () => {
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: '/games',
+        fs: null,
+        dbFilePath: '',
+      });
+
+      expect(store.isDegraded()).toBe(false);
+    });
+
+    it('isDegraded() reports degraded state when injected loadDB throws', async () => {
+      const logger = createRecordingLogger();
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: '/games',
+        fs: null,
+        dbFilePath: '',
+        logger,
+        loadDB: async () => {
+          throw new Error('Load failed');
+        },
+      });
+
+      expect(store.isDegraded()).toBe(false);
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+    });
+
+    it('persistDbDirectly and saveDB throw and log structured warning when database is in degraded state', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'library_db.json');
+      await fs.writeFile(dbPath, '');
+      const logger = createRecordingLogger();
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+        logger,
+      });
+
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+
+      await expect(store.saveDB({ test: true } as unknown as LibraryDatabase)).rejects.toThrow(
+        'Database is in degraded state'
+      );
+      expect(
+        logger.warnCalls.some(
+          (entry) =>
+            entry.message === '[LIBRARY_STATE] Persistence aborted: database is in DEGRADED state.' &&
+            entry.context?.dbFilePath === dbPath
+        )
+      ).toBe(true);
+    });
+
+    it('fresh install ENOENT returns canonical schemaVersion 5 without running migrations across stat and readJsonWithRetry', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'non_existent_db.json');
+      const migrationSpy = vi.fn(async (db: Record<string, unknown>) => db);
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+        migrations: { 1: migrationSpy },
+      });
+
+      const db = await store.loadDB();
+      expect(db.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(db.games).toEqual({});
+      expect(db.archivedGames).toEqual({});
+      expect(db.committedSessionIds).toEqual([]);
+      expect(db.config).toEqual(normalizeLibraryConfigShape({}));
+      expect(store.isDegraded()).toBe(false);
+      expect(migrationSpy).not.toHaveBeenCalled();
+
+      await fs.writeFile(dbPath, '');
+      const loadedTruncated = await store.loadDB();
+      expect(loadedTruncated).toEqual({});
+      expect(store.isDegraded()).toBe(true);
+    });
+
+    it('trips circuit breaker on 0-byte file and logs structured error', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'empty_db.json');
+      await fs.writeFile(dbPath, '');
+      const logger = createRecordingLogger();
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+        logger,
+      });
+
+      const res = await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(res).toEqual({});
+      expect(
+        logger.errorCalls.some(
+          (entry) =>
+            entry.message === '[LIBRARY_STATE] Storage load failed, entering degraded state:' &&
+            entry.context?.dbFilePath === dbPath &&
+            entry.context?.reason === 'zero-byte-file'
+        )
+      ).toBe(true);
+    });
+
+    it('trips circuit breaker on invalid non-plain object root database structure', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'array_db.json');
+      await fs.writeFile(dbPath, JSON.stringify([1, 2, 3]));
+      const logger = createRecordingLogger();
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+        logger,
+      });
+
+      const res = await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(res).toEqual({});
+      expect(
+        logger.errorCalls.some(
+          (entry) =>
+            entry.message === '[LIBRARY_STATE] Storage load failed, entering degraded state:' &&
+            entry.context?.dbFilePath === dbPath &&
+            entry.context?.reason === 'invalid-shape' &&
+            entry.context?.error instanceof Error
+        )
+      ).toBe(true);
+    });
+
+    it('trips circuit breaker on unsupported future schemaVersion > CURRENT_SCHEMA_VERSION', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'future_db.json');
+      await fs.writeFile(
+        dbPath,
+        JSON.stringify({ schemaVersion: 999, config: { libraryPaths: [] }, games: {} })
+      );
+      const logger = createRecordingLogger();
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+        logger,
+      });
+
+      const res = await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(res.schemaVersion).toBe(999);
+      expect(
+        logger.errorCalls.some(
+          (entry) =>
+            entry.message ===
+              '[STORAGE_MIGRATIONS] Database schema version is newer than supported version, entering degraded state:' &&
+            entry.context?.dbFilePath === dbPath &&
+            entry.context?.databaseVersion === 999 &&
+            entry.context?.maxSupportedVersion === CURRENT_SCHEMA_VERSION
+        )
+      ).toBe(true);
+    });
+
+    it('preserves prior healthy cached snapshot on degraded transitions', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'healthy_db.json');
+      await fs.writeFile(
+        dbPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          config: { libraryPaths: [], folderAliases: {} },
+          games: { gameA: { name: 'Healthy Game', folderPath: '/a', exePath: '/a/game.exe' } },
+        })
+      );
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+      });
+
+      const initial = await store.loadDB();
+      expect(store.isDegraded()).toBe(false);
+      expect(initial.games.gameA.name).toBe('Healthy Game');
+
+      await fs.unlink(`${dbPath}.bak`);
+      await fs.writeFile(dbPath, '{ invalid json');
+
+      const degradedRes = await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(degradedRes.games.gameA.name).toBe('Healthy Game');
+
+      await fs.writeFile(dbPath, '');
+      const zeroByteRes = await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(zeroByteRes.games.gameA.name).toBe('Healthy Game');
+    });
+
+    it('recovers (DEGRADED -> HEALTHY) when restored canonical schemaVersion database is loaded', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'recovery_db.json');
+      await fs.writeFile(dbPath, '');
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+      });
+
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+
+      const canonicalDb = {
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        config: normalizeLibraryConfigShape({}),
+        games: { restored: { name: 'Restored', folderPath: '/r', exePath: '/r/g.exe' } },
+        archivedGames: {},
+        committedSessionIds: [],
+      };
+      await fs.writeFile(dbPath, JSON.stringify(canonicalDb));
+
+      const recovered = await store.loadDB();
+      expect(store.isDegraded()).toBe(false);
+      expect(recovered.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(recovered.games.restored.name).toBe('Restored');
+
+      await store.saveDB({ ...canonicalDb, updated: true } as unknown as LibraryDatabase);
+      expect(store.isDegraded()).toBe(false);
+      const onDisk = JSON.parse(await fs.readFile(dbPath, 'utf8')) as Record<string, unknown>;
+      expect(onDisk.updated).toBe(true);
+    });
+
+    it('recovers (DEGRADED -> HEALTHY) when restored unversioned legacy database is loaded with instance migration', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'legacy_recovery_db.json');
+      await fs.writeFile(
+        dbPath,
+        JSON.stringify({ config: { libraryPaths: [] }, games: { oldGame: { name: 'Old Game' } } })
+      );
+
+      let shouldFail = true;
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+        migrations: {
+          1: async (db) => {
+            if (shouldFail) {
+              throw new Error('Initial migration failure');
+            }
+            return {
+              ...db,
+              schemaVersion: 1,
+              games: { ...(db.games as Record<string, unknown>), migrated: { name: 'Migrated' } },
+            };
+          },
+        },
+      });
+
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+
+      shouldFail = false;
+
+      const recovered = await store.loadDB();
+      expect(store.isDegraded()).toBe(false);
+      expect(recovered.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(recovered.games.migrated).toBeDefined();
+
+      const fileOnDisk = JSON.parse(await fs.readFile(dbPath, 'utf8')) as Record<string, unknown>;
+      expect(fileOnDisk.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+
+      await store.saveDB({ ...recovered, savedAgain: true } as unknown as LibraryDatabase);
+      const finalDisk = JSON.parse(await fs.readFile(dbPath, 'utf8')) as Record<string, unknown>;
+      expect(finalDisk.savedAgain).toBe(true);
+    });
+
+    it('joins in-flight migration under concurrent loadDB invocations and executes migration only once', async () => {
+      let migrationCount = 0;
+      let storedDb: Record<string, unknown> = { schemaVersion: 0, games: {} };
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: '/games',
+        fs: null,
+        dbFilePath: '',
+        loadDB: async () => structuredClone(storedDb),
+        saveDB: async (nextDb) => {
+          storedDb = structuredClone(nextDb) as unknown as Record<string, unknown>;
+        },
+        migrations: {
+          1: async (db) => {
+            migrationCount++;
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return { ...db, schemaVersion: 1, migrated: true };
+          },
+        },
+      });
+
+      const results = await Promise.all([
+        store.loadDB(),
+        store.loadDB(),
+        store.loadDB(),
+        store.loadDB(),
+        store.loadDB(),
+      ]);
+
+      expect(migrationCount).toBe(1);
+      for (const res of results) {
+        expect(res.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+        expect((res as unknown as Record<string, unknown>).migrated).toBe(true);
+      }
+      expect(store.isDegraded()).toBe(false);
+    });
+
+    it('evaluates double-checked locking: aborts secondary migration if preceding task failed or completed', async () => {
+      let migrationCalls = 0;
+      const storedDb: Record<string, unknown> = { schemaVersion: 0 };
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: '/games',
+        fs: null,
+        dbFilePath: '',
+        loadDB: async () => structuredClone(storedDb),
+        saveDB: async () => {},
+        migrations: {
+          1: async () => {
+            migrationCalls++;
+            throw new Error('Migration task failed');
+          },
+        },
+      });
+
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(migrationCalls).toBe(1);
+    });
+
+    it('snapshots category state before migration and executes category rollback if migration fails', async () => {
+      let currentCategories: CategoryState = {
+        version: 1,
+        tree: [{ id: 'cat-1', name: 'Cat1', children: [] }],
+        assignments: { game1: ['cat-1'] },
+      };
+      let savedCategorySnapshot: CategoryState | null = null;
+
+      const mockCategoryState: CategoryStatePort = {
+        async loadCategoryState() {
+          return structuredClone(currentCategories);
+        },
+        async saveCategoryState(snapshot) {
+          savedCategorySnapshot = structuredClone(snapshot);
+          currentCategories = structuredClone(snapshot);
+        },
+      };
+
+      const store = createLibraryStore({
+        categoryState: mockCategoryState,
+        defaultGamesDir: '/games',
+        fs: null,
+        dbFilePath: '',
+        loadDB: async () => ({ schemaVersion: 0 }),
+        saveDB: async () => {},
+        migrations: {
+          1: async () => {
+            currentCategories.tree.push({ id: 'corrupt', name: 'CorruptedCat', children: [] });
+            throw new Error('Migration failed unexpectedly');
+          },
+        },
+      });
+
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(savedCategorySnapshot).toEqual({
+        version: 1,
+        tree: [{ id: 'cat-1', name: 'Cat1', children: [] }],
+        assignments: { game1: ['cat-1'] },
+      });
+      expect(currentCategories.tree).toEqual([{ id: 'cat-1', name: 'Cat1', children: [] }]);
+    });
+
+    it('handles secondary category rollback failure gracefully without unhandled rejection', async () => {
+      const logger = createRecordingLogger();
+      const mockCategoryState: CategoryStatePort = {
+        async loadCategoryState() {
+          return { version: 1, tree: [{ id: 'cat-1', name: 'Cat1', children: [] }], assignments: {} };
+        },
+        async saveCategoryState() {
+          throw new Error('Rollback persistence failed');
+        },
+      };
+
+      const store = createLibraryStore({
+        categoryState: mockCategoryState,
+        defaultGamesDir: '/games',
+        fs: null,
+        dbFilePath: '',
+        logger,
+        loadDB: async () => ({ schemaVersion: 0 }),
+        saveDB: async () => {},
+        migrations: {
+          1: async () => {
+            throw new Error('Migration failure');
+          },
+        },
+      });
+
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(
+        logger.errorCalls.some(
+          (entry) =>
+            entry.message === '[STORAGE_MIGRATIONS] Secondary category rollback failed:' &&
+            entry.context?.dbFilePath === '' &&
+            entry.context?.rollbackError instanceof Error &&
+            entry.context?.originalError instanceof Error
+        )
+      ).toBe(true);
+    });
+
+    it('re-throws category state failure during bootstrap migration to trip degraded circuit-breaker in loadDB()', async () => {
+      const dir = await createTempDir();
+      const dbPath = path.join(dir, 'category_fail_db.json');
+      const logger = createRecordingLogger();
+      await fs.writeFile(
+        dbPath,
+        JSON.stringify({
+          schemaVersion: 0,
+          config: { libraryPaths: [dir] },
+          games: {
+            old_game: {
+              folderPath: path.join(dir, 'GameA'),
+              exePath: path.join(dir, 'GameA', 'game.exe'),
+            },
+          },
+        })
+      );
+
+      const failingCategoryState: CategoryStatePort = {
+        isDegraded: () => false,
+        loadCategoryState: async () => {
+          throw new Error('Category store corrupted');
+        },
+      };
+
+      const store = createLibraryStore({
+        categoryState: failingCategoryState,
+        defaultGamesDir: dir,
+        fs: nodeFs,
+        dbFilePath: dbPath,
+        logger,
+      });
+
+      await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(
+        logger.errorCalls.some(
+          (entry) =>
+            entry.message === '[STORAGE_MIGRATIONS] Migration runner failed, entering degraded state:' &&
+            entry.context?.dbFilePath === dbPath &&
+            entry.context?.initialVersion === 0 &&
+            entry.context?.targetVersion === CURRENT_SCHEMA_VERSION &&
+            entry.context?.error instanceof Error
+        )
+      ).toBe(true);
+    });
+
+    it('preserves es3Password through V2 -> V5 store migration and rolls back cleanly on failed saveDB', async () => {
+      let storedDb: Record<string, unknown> = {
+        schemaVersion: 2,
+        config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+        games: {
+          UnityGame: {
+            folderPath: 'D:/Games/UnityGame',
+            exePath: 'D:/Games/UnityGame/Game.exe',
+            name: 'UnityGame',
+            gameKey: 'UnityGame',
+            relativePath: 'UnityGame',
+            es3Password: 'my-es3-key',
+          },
+        },
+      };
+      let failNextSave = false;
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: 'D:/Games',
+        fs: null,
+        dbFilePath: '',
+        targetPlatform: 'win32',
+        loadDB: async () => structuredClone(storedDb),
+        saveDB: async (nextDb) => {
+          if (failNextSave) {
+            throw new Error('EACCES writing library.json');
+          }
+          storedDb = structuredClone(nextDb) as unknown as Record<string, unknown>;
+        },
+      });
+
+      const migrated = await store.loadDB();
+      expect(migrated.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(migrated.games.UnityGame.es3Password).toBe('my-es3-key');
+
+      const logicalId = buildLogicalGameId(migrated.games.UnityGame);
+      expect(logicalId).toBeTruthy();
+      expect(store.getLogicalGameKeys(logicalId!)).toEqual(['UnityGame']);
+
+      failNextSave = true;
+      const attempted = structuredClone(migrated) as LibraryDatabase;
+      attempted.games.UnityGame.es3Password = 'updated-key';
+      await expect(store.saveDB(attempted)).rejects.toThrow('EACCES');
+      failNextSave = false;
+
+      const reloaded = await store.loadDB();
+      expect(reloaded.games.UnityGame.es3Password).toBe('my-es3-key');
+    });
+
+    it('options.loadDB ENOENT returns cold-start v5 on first load and enters degraded mode if ENOENT occurs after prior load', async () => {
+      let mode: 'enoent' | 'loaded' = 'enoent';
+      const loadedDb: LibraryDatabase = {
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        config: normalizeLibraryConfigShape({ libraryPaths: ['D:/Games'] }, 'win32'),
+        games: {
+          g1: { folderPath: 'D:/Games/G1', exePath: 'D:/Games/G1/Game.exe', name: 'G1' },
+        },
+        archivedGames: {},
+        committedSessionIds: [],
+      };
+
+      const store = createLibraryStore({
+        categoryState: null,
+        defaultGamesDir: 'D:/Games',
+        fs: null,
+        dbFilePath: '',
+        targetPlatform: 'win32',
+        loadDB: async () => {
+          if (mode === 'enoent') {
+            throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+          }
+          return structuredClone(loadedDb);
+        },
+      });
+
+      const cold = await store.loadDB();
+      expect(cold.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(cold.games).toEqual({});
+      expect(cold.archivedGames).toEqual({});
+      expect(cold.committedSessionIds).toEqual([]);
+      expect(store.isDegraded()).toBe(false);
+
+      mode = 'loaded';
+      const healthy = await store.loadDB();
+      expect(healthy.games.g1.name).toBe('G1');
+      expect(store.isDegraded()).toBe(false);
+
+      mode = 'enoent';
+      const degraded = await store.loadDB();
+      expect(store.isDegraded()).toBe(true);
+      expect(degraded.games.g1.name).toBe('G1');
     });
   });
 });

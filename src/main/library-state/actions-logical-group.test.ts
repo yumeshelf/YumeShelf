@@ -1,4 +1,5 @@
 // @ts-ignore
+import * as path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     renameGame,
@@ -6,7 +7,7 @@ import {
     setSaveFolderOverride,
     addPlaytime
 } from './actions';
-import { buildLogicalGames, normalizeGameRecord, CURRENT_SCHEMA_VERSION } from '@yumeshelf/library';
+import { buildLogicalGameId, buildLogicalGames, normalizeGameRecord, CURRENT_SCHEMA_VERSION } from '@yumeshelf/library';
 import { createLibraryState } from './index';
 
 describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollback', () => {
@@ -224,6 +225,73 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
             expect(mockDb.games['inst-b'].favorite).toBe(true);
             expect(mockDb.games['inst-a'].name).toBe('Queued Name');
             expect(mockDb.games['inst-b'].name).toBe('Queued Name');
+        });
+
+        it('setGameEs3Password resolves by logicalId, clears on null, serializes concurrent mutations, and rolls back without leaking secret on saveDB failure', async () => {
+            const logErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            try {
+                let storedDb: any = {
+                    schemaVersion: 2,
+                    config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+                    games: {
+                        UnityGame: {
+                            folderPath: 'D:/Games/UnityGame',
+                            exePath: 'D:/Games/UnityGame/Game.exe',
+                            name: 'UnityGame',
+                            gameKey: 'UnityGame',
+                            relativePath: 'UnityGame',
+                        },
+                    },
+                };
+
+                let failNextSave = false;
+                const homeDir = process.env.USERPROFILE || process.env.HOME || 'C:\\Users\\testuser';
+                const state = createLibraryState({
+                    categoryState: null,
+                    defaultGamesDir: 'D:/Games',
+                    dialog: null,
+                    fs: null,
+                    fsSync: null,
+                    dbFilePath: '',
+                    targetPlatform: 'win32',
+                    loadDB: async () => JSON.parse(JSON.stringify(storedDb)),
+                    saveDB: async (nextDb: any) => {
+                        if (failNextSave) {
+                            throw new Error(`EACCES writing ${path.join(homeDir, 'library.json')}`);
+                        }
+                        storedDb = JSON.parse(JSON.stringify(nextDb));
+                    },
+                });
+
+                const logicalId = buildLogicalGameId(storedDb.games.UnityGame);
+
+                const setRes = await state.setGameEs3Password(logicalId, '  my-es3-key  ');
+                expect(setRes).toEqual({ ok: true, hasEs3Password: true });
+                expect(await state.getGameEs3Password(logicalId)).toBe('my-es3-key');
+                expect(storedDb.games.UnityGame.es3Password).toBe('my-es3-key');
+
+                await Promise.all([
+                    state.setGameEs3Password('UnityGame', 'first-key'),
+                    state.setGameEs3Password('UnityGame', 'second-key'),
+                ]);
+                expect(await state.getGameEs3Password('UnityGame')).toBe('second-key');
+
+                failNextSave = true;
+                await expect(state.setGameEs3Password('UnityGame', 'super-secret-es3-key')).rejects.toThrow();
+                failNextSave = false;
+
+                expect(storedDb.games.UnityGame.es3Password).toBe('second-key');
+                const errorPayloads = logErrorSpy.mock.calls.map((c: any[]) => JSON.stringify(c));
+                expect(errorPayloads.some((p: string) => p.includes('super-secret-es3-key'))).toBe(false);
+                expect(errorPayloads.some((p: string) => p.includes(homeDir))).toBe(false);
+
+                const clearRes = await state.setGameEs3Password('UnityGame', null);
+                expect(clearRes).toEqual({ ok: true, hasEs3Password: false });
+                expect(await state.getGameEs3Password('UnityGame')).toBeNull();
+                expect('es3Password' in storedDb.games.UnityGame).toBe(false);
+            } finally {
+                logErrorSpy.mockRestore();
+            }
         });
     });
 });

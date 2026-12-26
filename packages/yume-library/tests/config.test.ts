@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   addLibraryPath,
   changeLibraryPath,
+  createLibraryStore,
   normalizeLibraryConfigShape,
   removeLibraryPath,
   resolveLibraryConfig,
@@ -683,5 +684,70 @@ describe('Library Path Mutation Seams, setFolderAlias & resolveLibraryConfig', (
     const cleared = await setFolderAlias(ctx, '/games/rpg', '   ', 'linux');
     expect(cleared.ok).toBe(true);
     expect(cleared.config?.folderAliases).toEqual({});
+  });
+});
+
+describe('createLibraryStore config facade integration', () => {
+  it('forwards targetPlatform through createLibraryStore facade', async () => {
+    let savedDb: LibraryDatabase | null = null;
+    const store = createLibraryStore({
+      defaultGamesDir: 'C:/DefaultGames',
+      dbFilePath: 'C:/mock/db.json',
+      fs: { writeFile: async () => {}, exists: async () => true },
+      categoryState: null,
+      loadDB: async () => ({
+        schemaVersion: 1,
+        config: {
+          libraryPaths: ['D:/Games/A', 'D:/Games/B'],
+          libraryPath: 'D:/Games/A',
+        },
+        games: {},
+      }),
+      saveDB: async (db) => {
+        savedDb = db;
+      },
+    });
+
+    const result = await store.updateLibraryConfig(
+      { libraryPaths: ['d:\\games\\b', 'D:\\GAMES\\A'] },
+      'win32'
+    );
+
+    expect(result.libraryPaths).toEqual(['d:\\games\\b', 'D:\\GAMES\\A']);
+    expect(savedDb!.config.libraryPaths).toEqual(['d:\\games\\b', 'D:\\GAMES\\A']);
+  });
+
+  it('forwards folderPicker and does not double-queue removeLibraryPath', async () => {
+    let currentDb: Record<string, unknown> = {
+      schemaVersion: 1,
+      config: {
+        libraryPaths: ['/games/a', '/games/b'],
+        libraryPath: '/games/a',
+      },
+      games: {},
+    };
+    const folderPicker = vi.fn(async () => ['/facade/selected']);
+
+    const store = createLibraryStore({
+      defaultGamesDir: '/default',
+      dbFilePath: '/mock/db.json',
+      folderPicker,
+      fs: { writeFile: async () => {}, exists: async () => true },
+      categoryState: {
+        loadCategoryState: async () => ({ version: 1, tree: [], assignments: {} }),
+        saveCategoryState: async () => {},
+      },
+      loadDB: async () => structuredClone(currentDb),
+      saveDB: async (db) => {
+        currentDb = structuredClone(db) as unknown as Record<string, unknown>;
+      },
+    });
+
+    const addResult = await store.addLibraryPath('linux');
+    expect(folderPicker).toHaveBeenCalled();
+    expect(addResult?.libraryPaths).toEqual(['/games/a', '/games/b', '/facade/selected']);
+
+    const removeResult = await store.removeLibraryPath('/games/a', 'linux');
+    expect(removeResult?.libraryPaths).toEqual(['/games/b', '/facade/selected']);
   });
 });

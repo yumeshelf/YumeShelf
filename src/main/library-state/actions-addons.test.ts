@@ -10,7 +10,7 @@ import {
 } from './index';
 import { buildArchiveRestoreMap, buildLogicalGames, mergeGameAddons, normalizeGameRecord } from '@yumeshelf/library';
 import { normalizePathForComparison } from './scanner';
-import { loadGamesForConfig } from './loader';
+import { loadGamesForConfig, type ILibraryFileSystem } from '@yumeshelf/library';
 
 function makeVirtualFs(files: Record<string, { isDir?: boolean; content?: string }>) {
     const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -193,7 +193,7 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
 
     describe('createLibraryState addon actions, serialization & rollback', () => {
         it('persists setGameAddonConfig and removeGameAddonConfig across logical groups, returns updated GameAddonConfig[], and deletes addons property on last removal', async () => {
-            const dbState: any = {
+            let dbState: any = {
                 schemaVersion: CURRENT_SCHEMA_VERSION,
                 config: { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games', maxDepth: 5, autoLaunch: false, minimizeToTray: false },
                 games: {
@@ -210,7 +210,9 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                 committedSessionIds: []
             };
 
-            const saveDB = vi.fn(async () => {});
+            const saveDB = vi.fn(async (nextDb: any) => {
+                dbState = nextDb;
+            });
             const state = createLibraryState({
                 categoryState: null,
                 defaultGamesDir: 'D:/Games',
@@ -408,7 +410,7 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
         it('prunes uninstalled addonId across db.games and db.archivedGames, skips persistFn when prunedCount === 0, enforces assertNotDegraded, and prevents buildArchiveRestoreMap resurrection', async () => {
             const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
             try {
-                const dbState: any = {
+                let dbState: any = {
                     schemaVersion: CURRENT_SCHEMA_VERSION,
                     config: { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games', maxDepth: 5, autoLaunch: false, minimizeToTray: false },
                     games: {
@@ -443,7 +445,9 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                 };
 
                 let degraded = false;
-                const persistFn = vi.fn(async () => {});
+                const persistFn = vi.fn(async (nextDb: any) => {
+                    dbState = nextDb;
+                });
                 const state = createLibraryState({
                     categoryState: null,
                     defaultGamesDir: 'D:/Games',
@@ -487,19 +491,27 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                 });
                 const scannedGames = await loadGamesForConfig(
                     {
-                        fs,
-                        fsSync,
+                        fs: {
+                            stat: fs.stat,
+                            readdir: fs.readdir,
+                            exists: fs.exists,
+                            writeFile: vi.fn(async () => {}),
+                            readFile: (async (p: string, encoding?: BufferEncoding) => {
+                                const buf = await fs.readFile(p);
+                                return encoding ? buf.toString(encoding) : buf;
+                            }) as ILibraryFileSystem['readFile']
+                        },
                         targetPlatform: 'win32',
                         loadDB: async () => dbState,
                         saveDB: persistFn,
-                        categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+                        categoryState: { loadCategoryState: async () => ({ version: 1, tree: [], assignments: {} }) }
                     },
                     dbState.config,
                     'win32'
                 );
                 const restoredLogical = scannedGames.find((g) => g.gameKey === 'RJ555666');
                 expect(restoredLogical).toBeDefined();
-                expect(restoredLogical.addons).toBeUndefined();
+                expect(restoredLogical!.addons).toBeUndefined();
                 expect('addons' in dbState.games.RJ555666).toBe(false);
 
                 // Degraded state guard
@@ -525,7 +537,7 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                 'D:/Games/ManualGame': { isDir: true },
                 'D:/Games/ManualGame/CustomLauncher.exe': { content: 'MZ-stub' }
             });
-            const dbState: any = {
+            let dbState: any = {
                 schemaVersion: CURRENT_SCHEMA_VERSION,
                 config: { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games', maxDepth: 5, autoLaunch: false, minimizeToTray: false },
                 games: {
@@ -551,7 +563,9 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                 dbFilePath: '',
                 targetPlatform: 'win32',
                 loadDB: async () => dbState,
-                saveDB: async () => {}
+                saveDB: async (nextDb: any) => {
+                    dbState = nextDb;
+                }
             });
 
             const res = await state.addManualGameCore('D:/Games/ManualGame/CustomLauncher.exe', {
@@ -567,7 +581,7 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
         });
 
         it('preserves explicit boolean cleanOnExit across setGameAddonConfig, cloneAddonEntry, normalizeGameAddons, and mergeGameAddons while omitting inherit/invalid', async () => {
-            const dbState: any = {
+            let dbState: any = {
                 schemaVersion: CURRENT_SCHEMA_VERSION,
                 config: { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games', maxDepth: 5, autoLaunch: false, minimizeToTray: false },
                 games: {
@@ -588,7 +602,9 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                 dbFilePath: '',
                 targetPlatform: 'win32',
                 loadDB: async () => dbState,
-                saveDB: async () => {}
+                saveDB: async (nextDb: any) => {
+                    dbState = nextDb;
+                }
             });
 
             // Explicit true without settings

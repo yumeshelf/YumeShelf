@@ -32,6 +32,8 @@ const EXPECTED_ROOT_EXPORTS: ReadonlyArray<readonly [string, string]> = [
   ['updateLibraryConfig', 'function'],
   ['setFolderAlias', 'function'],
   ['resolveLibraryFolderToOpen', 'function'],
+  ['loadGamesForConfig', 'function'],
+  ['createLibraryStore', 'function'],
 ];
 
 const EXPECTED_DIST_ARTIFACTS: readonly string[] = [
