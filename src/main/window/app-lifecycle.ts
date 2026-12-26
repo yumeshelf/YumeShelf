@@ -17,6 +17,10 @@ export function attachProcessDiagnostics(app: any): void {
     });
 }
 
+export function isPostUpdateRelaunch(argv: readonly string[] = process.argv): boolean {
+    return argv.includes('--updated');
+}
+
 export interface MainRuntimeConfig {
     app: any;
     appUpdateServices: any;
@@ -38,6 +42,7 @@ export interface MainRuntimeConfig {
     shell: any;
     startupServices: any;
     createMainWindow: any;
+    readonly argv?: readonly string[];
 }
 
 export async function startMainRuntime({
@@ -60,7 +65,8 @@ export async function startMainRuntime({
     addonHostService,
     shell,
     startupServices,
-    createMainWindow
+    createMainWindow,
+    argv = process.argv
 }: MainRuntimeConfig): Promise<void> {
     iconPipeline.registerProtocolHandler();
     logStartupDiagnostics(app);
@@ -95,7 +101,7 @@ export async function startMainRuntime({
     });
     iconPipeline.registerIpcHandler();
 
-    const launchedAfterUpdate = process.argv.includes('--after-update');
+    const launchedAfterUpdate = isPostUpdateRelaunch(argv);
     createMainWindow({
         app,
         paths,
@@ -118,6 +124,7 @@ export interface BeforeQuitFlushDeps {
     readonly saveEditorTranslationOrchestrator: { flushCache(): Promise<unknown> };
     readonly bergamotWorkerHost: { dispose(): Promise<unknown> };
     readonly addonHostService?: { dispose(): Promise<unknown> };
+    readonly systemNotificationService?: { dispose(): void | Promise<unknown> };
     readonly timeoutMs?: number;
 }
 
@@ -147,6 +154,14 @@ export function createBeforeQuitFlushHandler(deps: BeforeQuitFlushDeps) {
                 { name: 'bergamotWorkerHost.dispose', run: () => deps.bergamotWorkerHost.dispose() },
                 ...(deps.addonHostService
                     ? [{ name: 'addonHostService.dispose', run: () => deps.addonHostService!.dispose() }]
+                    : []),
+                ...(deps.systemNotificationService
+                    ? [
+                        {
+                            name: 'systemNotificationService.dispose',
+                            run: () => Promise.resolve(deps.systemNotificationService!.dispose()),
+                        },
+                    ]
                     : []),
             ];
             const pendingTasks = new Set(namedTasks.map((task) => task.name));

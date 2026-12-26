@@ -6,6 +6,7 @@ import { attachWindowNavigationGuard } from './navigation-guard';
 
 let tray: Tray | null = null;
 let minimizeToTray = false;
+let isHiddenToTray = false;
 let isQuitting = false;
 let mainWindow: BrowserWindow | null = null;
 let pathsConfig: any = null;
@@ -14,10 +15,30 @@ let electronApp: any = null;
 export function _resetMainWindowStateForTesting(): void {
     isQuitting = false;
     minimizeToTray = false;
+    isHiddenToTray = false;
     tray = null;
     mainWindow = null;
     pathsConfig = null;
     electronApp = null;
+}
+
+export function revealAndFocusWindow(win: BrowserWindow | null | undefined): boolean {
+    if (!win || win.isDestroyed()) return false;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return true;
+}
+
+export function focusMainWindow(): boolean {
+    isHiddenToTray = false;
+    const focused = revealAndFocusWindow(mainWindow);
+    updateTrayState();
+    return focused;
+}
+
+export function isMainWindowFocused(): boolean {
+    return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused());
 }
 
 function createTrayIcon(): void {
@@ -30,10 +51,7 @@ function createTrayIcon(): void {
             {
                 label: 'Show YumeShelf',
                 click: () => {
-                    if (mainWindow && !mainWindow.isDestroyed()) {
-                        mainWindow.show();
-                        mainWindow.focus();
-                    }
+                    focusMainWindow();
                 }
             },
             { type: 'separator' },
@@ -54,10 +72,7 @@ function createTrayIcon(): void {
         tray.setContextMenu(contextMenu);
 
         tray.on('double-click', () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.show();
-                mainWindow.focus();
-            }
+            focusMainWindow();
         });
     } catch (e) {
         console.error('[TRAY] Failed to initialize tray:', sanitizeUserPaths(e instanceof Error ? (e.stack || e.message) : e));
@@ -76,12 +91,8 @@ function destroyTrayIcon(): void {
 }
 
 function updateTrayState(): void {
-    if (minimizeToTray) {
-        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-            createTrayIcon();
-        } else {
-            destroyTrayIcon();
-        }
+    if (minimizeToTray && isHiddenToTray && mainWindow && !mainWindow.isDestroyed()) {
+        createTrayIcon();
     } else {
         destroyTrayIcon();
     }
@@ -150,16 +161,19 @@ export interface CreateMainWindowOptions {
     paths: any;
     launchedAfterUpdate: boolean;
     platform?: NodeJS.Platform;
+    startMinimized?: boolean;
 }
 
 export function createMainWindow({
     app,
     paths,
     launchedAfterUpdate,
-    platform
+    platform,
+    startMinimized
 }: CreateMainWindowOptions): BrowserWindow {
     isQuitting = false;
     minimizeToTray = false;
+    isHiddenToTray = false;
     tray = null;
 
     // Read initial DB config for minimizeToTray
@@ -174,14 +188,17 @@ export function createMainWindow({
         console.error('[TRAY] Failed to read initial minimizeToTray config:', sanitizeUserPaths(e instanceof Error ? (e.stack || e.message) : e));
     }
 
-    const startMinimized = process.argv.includes('--minimized');
+    const resolvedStartMinimized = startMinimized ?? process.argv.includes('--minimized');
+    const shouldStartHiddenToTray = !launchedAfterUpdate && resolvedStartMinimized && minimizeToTray;
+    const shouldStartMinimizedOnTaskbar = launchedAfterUpdate || (resolvedStartMinimized && !minimizeToTray);
+
     const win = new BrowserWindow({
         width: 1200,
         height: 800,
         backgroundColor: '#121212',
         autoHideMenuBar: true,
         icon: paths.mainWindowIconPath,
-        show: !startMinimized,
+        show: !shouldStartHiddenToTray && !shouldStartMinimizedOnTaskbar,
         webPreferences: {
             preload: paths.preloadPath,
             contextIsolation: true,
@@ -287,13 +304,16 @@ export function createMainWindow({
     mainWindow = win;
     pathsConfig = paths;
     electronApp = app;
+    isHiddenToTray = shouldStartHiddenToTray;
 
     // Listen to visibility and close events to update tray
     win.on('show', () => {
+        isHiddenToTray = false;
         updateTrayState();
     });
 
-    win.on('hide', () => {
+    win.on('restore', () => {
+        isHiddenToTray = false;
         updateTrayState();
     });
 
@@ -301,7 +321,9 @@ export function createMainWindow({
     win.on('close', (event) => {
         if (!isQuitting && minimizeToTray) {
             event.preventDefault();
+            isHiddenToTray = true;
             win.hide();
+            updateTrayState();
         }
     });
 
@@ -310,32 +332,17 @@ export function createMainWindow({
         destroyTrayIcon();
     });
 
+    if (shouldStartMinimizedOnTaskbar) {
+        win.minimize();
+    }
+
     // Initialize/Update tray state at startup
     updateTrayState();
-
-    if (startMinimized) {
-        if (!minimizeToTray) {
-            win.minimize();
-        }
-    }
 
     if (process.env.VITE_DEV_SERVER_URL) {
         win.loadURL(process.env.VITE_DEV_SERVER_URL);
     } else {
         win.loadFile(paths.indexHtmlPath);
-    }
-    if (launchedAfterUpdate) {
-        const restoreUpdatedWindow = () => {
-            if (win.isDestroyed()) return;
-            if (win.isMinimized()) {
-                win.restore();
-            }
-            win.show();
-            win.focus();
-        };
-
-        win.once('ready-to-show', restoreUpdatedWindow);
-        setTimeout(restoreUpdatedWindow, 1200);
     }
 
     return win;

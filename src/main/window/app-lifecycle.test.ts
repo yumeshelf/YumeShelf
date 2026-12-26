@@ -1,5 +1,9 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { createBeforeQuitFlushHandler, startMainRuntime } from './app-lifecycle';
+import {
+  createBeforeQuitFlushHandler,
+  isPostUpdateRelaunch,
+  startMainRuntime,
+} from './app-lifecycle';
 import type { AddonHostService } from '../addons/addon-host-service';
 import type { SaveEditorTranslationOrchestrator } from '@yumeshelf/translator';
 
@@ -249,6 +253,43 @@ describe('startMainRuntime', () => {
       expect.stringContaining('<USER_DIR>')
     );
   });
+
+  it('detects --updated relaunch via isPostUpdateRelaunch and forwards launchedAfterUpdate using injected argv', async () => {
+    expect(isPostUpdateRelaunch(['YumeShelf.exe', '--updated'])).toBe(true);
+    expect(isPostUpdateRelaunch(['YumeShelf.exe', '--after-update'])).toBe(false);
+    expect(isPostUpdateRelaunch(['YumeShelf.exe'])).toBe(false);
+    expect(isPostUpdateRelaunch(['YumeShelf.exe', '--minimized'])).toBe(false);
+
+    const createMainWindow = vi.fn();
+    const baseConfig = {
+      app: { isPackaged: false },
+      appUpdateServices: {},
+      categoryState: {},
+      iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() },
+      ipcMain: {},
+      languagePackServices: {},
+      libraryState: {},
+      logStartupDiagnostics: vi.fn(),
+      paths: { defaultGamesDir: '/games' },
+      playtimeSessionManager: {},
+      registerMainIpc: vi.fn(),
+      saveFolderResolver: {},
+      saveEditorService: {},
+      shell: {},
+      startupServices: {},
+      createMainWindow,
+    };
+
+    await startMainRuntime({ ...baseConfig, argv: ['YumeShelf.exe', '--updated'] });
+    expect(createMainWindow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ launchedAfterUpdate: true })
+    );
+
+    await startMainRuntime({ ...baseConfig, argv: ['YumeShelf.exe', '--after-update'] });
+    expect(createMainWindow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ launchedAfterUpdate: false })
+    );
+  });
 });
 
 describe('createBeforeQuitFlushHandler', () => {
@@ -263,6 +304,7 @@ describe('createBeforeQuitFlushHandler', () => {
     const saveEditorTranslationOrchestrator = { flushCache: vi.fn(async () => undefined) };
     const bergamotWorkerHost = { dispose: vi.fn(async () => undefined) };
     const addonHostService = { dispose: vi.fn(async () => undefined) };
+    const systemNotificationService = { dispose: vi.fn() };
 
     const flush = createBeforeQuitFlushHandler({
       app,
@@ -270,6 +312,7 @@ describe('createBeforeQuitFlushHandler', () => {
       saveEditorTranslationOrchestrator,
       bergamotWorkerHost,
       addonHostService,
+      systemNotificationService,
     });
 
     expect(flush.getState()).toBe('idle');
@@ -282,6 +325,7 @@ describe('createBeforeQuitFlushHandler', () => {
     expect(saveEditorTranslationOrchestrator.flushCache).toHaveBeenCalledTimes(1);
     expect(bergamotWorkerHost.dispose).toHaveBeenCalledTimes(1);
     expect(addonHostService.dispose).toHaveBeenCalledTimes(1);
+    expect(systemNotificationService.dispose).toHaveBeenCalledTimes(1);
     expect(app.quit).toHaveBeenCalledTimes(1);
     expect(flush.getState()).toBe('done');
 

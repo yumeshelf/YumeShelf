@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => {
     isDestroyed: vi.fn(() => false),
     isMinimized: vi.fn(() => false),
     isVisible: vi.fn(() => true),
+    isFocused: vi.fn(() => false),
     restore: vi.fn(),
     show: vi.fn(),
     focus: vi.fn(),
@@ -41,18 +42,24 @@ const mocks = vi.hoisted(() => {
     return mockWin;
   });
 
+  const trayDestroyMock = vi.fn();
+  const trayListeners = new Map<string, (...args: any[]) => any>();
   const TrayMock: any = vi.fn(function () {
     return {
       setToolTip: vi.fn(),
       setContextMenu: vi.fn(),
-      on: vi.fn(),
-      destroy: vi.fn(),
+      on: vi.fn((event: string, cb: (...args: any[]) => any) => {
+        trayListeners.set(event, cb);
+      }),
+      destroy: trayDestroyMock,
     };
   });
 
   return {
     webContentsListeners,
     winListeners,
+    trayListeners,
+    trayDestroyMock,
     getWindowOpenHandler: () => windowOpenHandler,
     setWindowOpenHandler: (h: any) => {
       windowOpenHandler = h;
@@ -68,6 +75,7 @@ const mocks = vi.hoisted(() => {
     shellOpenExternal: vi.fn(async () => {}),
     ipcMainOn: vi.fn(),
     existsSyncOverride: null as null | ((p: string) => boolean),
+    readFileSyncOverride: null as null | ((p: string) => string),
     writeFileSyncShouldThrow: false,
   };
 });
@@ -98,6 +106,10 @@ vi.mock('node:fs', async (importOriginal) => {
       if (mocks.existsSyncOverride) return mocks.existsSyncOverride(String(p));
       return actual.existsSync(p);
     }),
+    readFileSync: vi.fn((p: any, enc?: any) => {
+      if (mocks.readFileSyncOverride) return mocks.readFileSyncOverride(String(p));
+      return actual.readFileSync(p, enc);
+    }),
     mkdirSync: vi.fn(),
     writeFileSync: vi.fn(() => {
       if (mocks.writeFileSyncShouldThrow) {
@@ -112,7 +124,10 @@ vi.mock('node:fs', async (importOriginal) => {
 import {
   _resetMainWindowStateForTesting,
   createMainWindow,
+  focusMainWindow,
+  isMainWindowFocused,
   logStartupDiagnostics,
+  revealAndFocusWindow,
 } from './main-window';
 
 describe('main-window hardening and crash recovery', () => {
@@ -144,18 +159,31 @@ describe('main-window hardening and crash recovery', () => {
     _resetMainWindowStateForTesting();
     mocks.webContentsListeners.clear();
     mocks.winListeners.clear();
+    mocks.trayListeners.clear();
+    mocks.trayDestroyMock.mockClear();
     mocks.setWindowOpenHandler(null);
     mocks.setHeadersReceivedCb(null);
     mocks.BrowserWindowMock.mockClear();
+    mocks.TrayMock.mockClear();
     mocks.mockWin.isDestroyed.mockReturnValue(false);
+    mocks.mockWin.isMinimized.mockReturnValue(false);
+    mocks.mockWin.isVisible.mockReturnValue(true);
+    mocks.mockWin.isFocused.mockReturnValue(false);
+    mocks.mockWin.restore.mockClear();
+    mocks.mockWin.show.mockClear();
+    mocks.mockWin.focus.mockClear();
+    mocks.mockWin.hide.mockClear();
+    mocks.mockWin.minimize.mockClear();
     mocks.mockWin.destroy.mockClear();
     mocks.dialogShowMessageBoxSync.mockReset().mockReturnValue(1);
     mocks.shellOpenExternal.mockClear();
     mocks.existsSyncOverride = null;
+    mocks.readFileSyncOverride = null;
     mocks.writeFileSyncShouldThrow = false;
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
@@ -316,5 +344,114 @@ describe('main-window hardening and crash recovery', () => {
     goneHandler({}, { reason: 'killed', exitCode: -1 });
     expect(mocks.dialogShowMessageBoxSync).not.toHaveBeenCalled();
     expect(mockApp.quit).not.toHaveBeenCalled();
+  });
+
+  it('starts minimized on taskbar without focus steal or tray on post-update relaunch even when minimizeToTray and startMinimized are true', () => {
+    vi.useFakeTimers();
+    const dbPath = path.join('D:', 'Projects', 'YumeShelf', 'library_db.json');
+    mocks.existsSyncOverride = (p) => p === dbPath;
+    mocks.readFileSyncOverride = () => JSON.stringify({ config: { minimizeToTray: true } });
+
+    createMainWindow({
+      app: createMockApp(),
+      paths: { ...basePaths, dbFile: dbPath },
+      launchedAfterUpdate: true,
+      startMinimized: true,
+    });
+
+    expect(mocks.BrowserWindowMock).toHaveBeenCalledWith(
+      expect.objectContaining({ show: false })
+    );
+    expect(mocks.mockWin.minimize).toHaveBeenCalledTimes(1);
+    expect(mocks.mockWin.show).not.toHaveBeenCalled();
+    expect(mocks.mockWin.focus).not.toHaveBeenCalled();
+    expect(mocks.TrayMock).not.toHaveBeenCalled();
+
+    // Advance well past legacy 1200ms timer and emit ready-to-show
+    mocks.winListeners.get('ready-to-show')?.();
+    vi.advanceTimersByTime(5000);
+    expect(mocks.mockWin.show).not.toHaveBeenCalled();
+    expect(mocks.mockWin.focus).not.toHaveBeenCalled();
+    expect(mocks.TrayMock).not.toHaveBeenCalled();
+  });
+
+  it('preserves explicit isHiddenToTray semantics across close-to-tray, non-tray hide, and normal startMinimized', () => {
+    const dbPath = path.join('D:', 'Projects', 'YumeShelf', 'library_db.json');
+    mocks.existsSyncOverride = (p) => p === dbPath;
+    mocks.readFileSyncOverride = () => JSON.stringify({ config: { minimizeToTray: true } });
+
+    // Normal startMinimized + minimizeToTray starts hidden in tray without calling minimize()
+    createMainWindow({
+      app: createMockApp(),
+      paths: { ...basePaths, dbFile: dbPath },
+      launchedAfterUpdate: false,
+      startMinimized: true,
+    });
+    expect(mocks.BrowserWindowMock).toHaveBeenCalledWith(
+      expect.objectContaining({ show: false })
+    );
+    expect(mocks.mockWin.minimize).not.toHaveBeenCalled();
+    expect(mocks.TrayMock).toHaveBeenCalledTimes(1);
+
+    // Double-click tray restores window and destroys tray
+    mocks.mockWin.isMinimized.mockReturnValue(true);
+    mocks.trayListeners.get('double-click')?.();
+    expect(mocks.mockWin.restore).toHaveBeenCalledTimes(1);
+    expect(mocks.mockWin.show).toHaveBeenCalledTimes(1);
+    expect(mocks.mockWin.focus).toHaveBeenCalledTimes(1);
+    expect(mocks.trayDestroyMock).toHaveBeenCalledTimes(1);
+
+    // Non-tray hide does not instantiate Tray
+    mocks.TrayMock.mockClear();
+    mocks.mockWin.isVisible.mockReturnValue(false);
+    mocks.winListeners.get('hide')?.();
+    expect(mocks.TrayMock).not.toHaveBeenCalled();
+
+    // Closing the window while !isQuitting && minimizeToTray sets isHiddenToTray and spawns Tray
+    const closeEvent = { preventDefault: vi.fn() };
+    mocks.winListeners.get('close')?.(closeEvent);
+    expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(mocks.mockWin.hide).toHaveBeenCalledTimes(1);
+    expect(mocks.TrayMock).toHaveBeenCalledTimes(1);
+
+    // Emitting restore clears isHiddenToTray and destroys Tray
+    mocks.trayDestroyMock.mockClear();
+    mocks.winListeners.get('restore')?.();
+    expect(mocks.trayDestroyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reveals and focuses windows via revealAndFocusWindow, focusMainWindow, and reports focus via isMainWindowFocused', () => {
+    expect(revealAndFocusWindow(null)).toBe(false);
+    expect(revealAndFocusWindow(undefined)).toBe(false);
+    expect(focusMainWindow()).toBe(false);
+    expect(isMainWindowFocused()).toBe(false);
+
+    const destroyedWin = {
+      isDestroyed: () => true,
+      isMinimized: vi.fn(),
+      restore: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+    } as any;
+    expect(revealAndFocusWindow(destroyedWin)).toBe(false);
+    expect(destroyedWin.show).not.toHaveBeenCalled();
+
+    createMainWindow({
+      app: createMockApp(),
+      paths: basePaths,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+    });
+
+    mocks.mockWin.isFocused.mockReturnValue(true);
+    expect(isMainWindowFocused()).toBe(true);
+    mocks.mockWin.isFocused.mockReturnValue(false);
+    expect(isMainWindowFocused()).toBe(false);
+
+    mocks.mockWin.isMinimized.mockReturnValue(true);
+    expect(focusMainWindow()).toBe(true);
+    expect(mocks.mockWin.restore).toHaveBeenCalledTimes(1);
+    expect(mocks.mockWin.show).toHaveBeenCalledTimes(1);
+    expect(mocks.mockWin.focus).toHaveBeenCalledTimes(1);
   });
 });
