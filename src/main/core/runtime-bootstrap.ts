@@ -2,12 +2,22 @@ import type { App, Protocol } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isPlainObject } from '../../shared/object-guards';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+
+export const APP_USER_MODEL_ID = 'com.loerei.yumeshelf';
 
 export type VersionOverrideApp = Pick<App, 'isPackaged' | 'getVersion'>;
 export type PrivilegedSchemesProtocol = Pick<Protocol, 'registerSchemesAsPrivileged'>;
 export type BootDiagnosticsApp = Pick<App, 'isPackaged' | 'name' | 'getName' | 'getPath'>;
 export type BootDiagnosticsPathName = Parameters<App['getPath']>[0];
+export interface AppUserModelIdApp {
+  setAppUserModelId?: (id: string) => void;
+}
+
+export interface ConfigureAppUserModelIdOptions {
+  readonly appId?: string;
+  readonly platform?: NodeJS.Platform;
+}
 
 export interface ApplyVersionOverrideOptions {
   readonly readFileSync?: (filePath: string, encoding: BufferEncoding) => string;
@@ -104,6 +114,30 @@ export function registerPrivilegedSchemes(protocol: PrivilegedSchemesProtocol): 
       },
     },
   ]);
+}
+
+export function configureAppUserModelId(
+  app: AppUserModelIdApp,
+  options: ConfigureAppUserModelIdOptions = {}
+): boolean {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return false;
+  }
+  const rawAppId = options.appId ?? APP_USER_MODEL_ID;
+  const trimmedAppId = typeof rawAppId === 'string' ? rawAppId.trim() : '';
+  if (!trimmedAppId || typeof app.setAppUserModelId !== 'function') {
+    return false;
+  }
+  try {
+    app.setAppUserModelId(trimmedAppId);
+    return true;
+  } catch (err: unknown) {
+    console.warn('[MAIN][BOOT] Failed to set AppUserModelId:', {
+      errorChain: extractSanitizedCauseChain(err),
+    });
+    return false;
+  }
 }
 
 function safeGetPath(app: Pick<App, 'getPath'>, name: BootDiagnosticsPathName): string {

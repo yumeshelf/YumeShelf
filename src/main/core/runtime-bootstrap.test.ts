@@ -4,8 +4,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  APP_USER_MODEL_ID,
   applyVersionOverride,
+  configureAppUserModelId,
   logBootDiagnostics,
+  type AppUserModelIdApp,
   type BootDiagnosticsApp,
   type BootDiagnosticsPathName,
 } from './runtime-bootstrap';
@@ -201,6 +204,53 @@ describe('runtime-bootstrap and safe-console', () => {
       });
       expect(packagedApp.getVersion()).toBe('45.6.1');
       expect(readFileSync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('configureAppUserModelId', () => {
+    it('sets APP_USER_MODEL_ID on win32 and returns true', () => {
+      const setAppUserModelId = vi.fn();
+      const app: AppUserModelIdApp = { setAppUserModelId };
+
+      expect(APP_USER_MODEL_ID).toBe('com.loerei.yumeshelf');
+      expect(configureAppUserModelId(app, { platform: 'win32' })).toBe(true);
+      expect(setAppUserModelId).toHaveBeenCalledTimes(1);
+      expect(setAppUserModelId).toHaveBeenCalledWith('com.loerei.yumeshelf');
+
+      setAppUserModelId.mockClear();
+      expect(
+        configureAppUserModelId(app, { platform: 'win32', appId: '  com.example.custom  ' })
+      ).toBe(true);
+      expect(setAppUserModelId).toHaveBeenCalledWith('com.example.custom');
+    });
+
+    it('is a no-op returning false on non-win32 platforms, missing method, or blank appId', () => {
+      const setAppUserModelId = vi.fn();
+      const app: AppUserModelIdApp = { setAppUserModelId };
+
+      expect(configureAppUserModelId(app, { platform: 'darwin' })).toBe(false);
+      expect(configureAppUserModelId(app, { platform: 'linux' })).toBe(false);
+      expect(configureAppUserModelId(app, { platform: 'win32', appId: '   ' })).toBe(false);
+      expect(configureAppUserModelId({}, { platform: 'win32' })).toBe(false);
+      expect(setAppUserModelId).not.toHaveBeenCalled();
+    });
+
+    it('catches errors, logs sanitized cause chain warning, and returns false', () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const app: AppUserModelIdApp = {
+        setAppUserModelId: () => {
+          throw new Error('Registry error at C:\\Users\\alice\\AppData', {
+            cause: new Error('Access denied /Users/alice/test'),
+          });
+        },
+      };
+
+      expect(configureAppUserModelId(app, { platform: 'win32' })).toBe(false);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const serialized = JSON.stringify(warnSpy.mock.calls[0]);
+      expect(serialized).not.toContain('alice');
+      expect(serialized).toContain('<USER_DIR>');
+      expect(serialized).toContain('Access denied');
     });
   });
 
