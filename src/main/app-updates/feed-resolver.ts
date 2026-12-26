@@ -1,3 +1,5 @@
+import * as fs from 'node:fs/promises';
+import { load as loadYaml } from 'js-yaml';
 import { downloadBuffer, formatSafeUrlForLog } from '../core/http-download';
 import { formatSanitizedErrorForLog } from '../../shared/path-sanitizer';
 import {
@@ -12,6 +14,16 @@ import {
 export { APP_UPDATE_RELEASE_PAGE_URL };
 export const APP_UPDATE_RELEASES_API_URL = 'https://api.github.com/repos/yumeshelf/YumeShelf/releases?per_page=25';
 
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+export function isLoopbackHostname(hostname: string): boolean {
+    return LOOPBACK_HOSTNAMES.has(String(hostname || '').toLowerCase());
+}
+
+export function isAllowedDevLoopbackHttpUrl(parsedUrl: URL): boolean {
+    return parsedUrl.protocol === 'http:' && isLoopbackHostname(parsedUrl.hostname);
+}
+
 export interface FeedRuntimeInfo {
     channel?: string;
     provider?: string;
@@ -19,11 +31,15 @@ export interface FeedRuntimeInfo {
     usesDevConfig?: boolean;
 }
 
-export interface PackagedFeedOverride {
+export interface FeedOverride {
     channel: string;
     provider: string;
-    release: NormalizedRelease;
+    release?: NormalizedRelease;
     url: string;
+}
+
+export interface PackagedFeedOverride extends FeedOverride {
+    release: NormalizedRelease;
 }
 
 export interface FeedResolverOptions {
@@ -31,6 +47,10 @@ export interface FeedResolverOptions {
     appendUpdateLog?: (message: string) => Promise<void>;
     appendVerboseUpdateLog: (message: string) => Promise<void>;
     downloadBufferImpl?: typeof downloadBuffer;
+    isPackaged?: boolean;
+    devConfigPaths?: string[];
+    devFeedUrlEnv?: string;
+    readFileImpl?: (filePath: string, encoding: BufferEncoding) => Promise<string>;
 }
 
 export interface ResolveFeedOptions {
@@ -41,7 +61,9 @@ export interface FeedResolver {
     resolveReleaseFeed(options?: ResolveFeedOptions): Promise<NormalizedRelease[]>;
     resolveLatestRelease(options?: ResolveFeedOptions): Promise<NormalizedRelease | null>;
     resolveNewerReleases(fromVersion: string, toVersion?: string | null, options?: ResolveFeedOptions): Promise<NormalizedRelease[]>;
+    resolveDevFeedOverride(options: { runtime: FeedRuntimeInfo }): Promise<FeedOverride | null>;
     resolvePackagedFeedOverride(options: { currentVersion: string; runtime: FeedRuntimeInfo }): Promise<PackagedFeedOverride | null>;
+    resolveEffectiveFeedOverride(options: { currentVersion: string; runtime: FeedRuntimeInfo }): Promise<FeedOverride | null>;
 }
 
 function sanitizeTagForLog(tagName: unknown): string {
@@ -52,9 +74,95 @@ export function setupFeedResolver({
     startupNetworkTimeoutMs,
     appendUpdateLog,
     appendVerboseUpdateLog,
-    downloadBufferImpl
+    downloadBufferImpl,
+    isPackaged,
+    devConfigPaths = [],
+    devFeedUrlEnv,
+    readFileImpl
 }: FeedResolverOptions): FeedResolver {
     const downloadBufferFn = downloadBufferImpl ?? downloadBuffer;
+    const readFileFn = readFileImpl ?? ((filePath: string, encoding: BufferEncoding) => fs.readFile(filePath, encoding));
+
+    function parseValidatedDevFeedUrl(rawUrl: unknown): string | null {
+        const candidate = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+        if (!candidate) return null;
+        let parsed: URL;
+        try {
+            parsed = new URL(candidate);
+        } catch {
+            return null;
+        }
+        if (parsed.protocol === 'https:' || isAllowedDevLoopbackHttpUrl(parsed)) {
+            return parsed.href.replace(/\/$/, '');
+        }
+        return null;
+    }
+
+    async function readDevFeedUrlFromConfigs(): Promise<{ url: string | null; rejectedUrl: string | null }> {
+        for (const configPath of devConfigPaths) {
+            try {
+                const raw = await readFileFn(configPath, 'utf8');
+                const parsedYaml = loadYaml(raw);
+                const rawUrl = parsedYaml && typeof parsedYaml === 'object'
+                    ? (parsedYaml as { url?: unknown }).url
+                    : undefined;
+                if (typeof rawUrl === 'string' && rawUrl.trim()) {
+                    const validated = parseValidatedDevFeedUrl(rawUrl);
+                    if (validated) {
+                        return { url: validated, rejectedUrl: null };
+                    }
+                    return { url: null, rejectedUrl: rawUrl.trim() };
+                }
+            } catch (err: unknown) {
+                const code = typeof err === 'object' && err !== null
+                    ? (err as { code?: unknown }).code
+                    : undefined;
+                if (code !== 'ENOENT') {
+                    const logFn = appendUpdateLog ?? appendVerboseUpdateLog;
+                    await logFn(`resolveDevFeedOverride config-read-error error=${formatSanitizedErrorForLog(err)}`);
+                }
+            }
+        }
+        return { url: null, rejectedUrl: null };
+    }
+
+    async function resolveDevFeedOverride({ runtime }: { runtime: FeedRuntimeInfo }): Promise<FeedOverride | null> {
+        if (isPackaged === true || runtime?.usesDevConfig !== true || runtime?.channel !== 'development') {
+            return null;
+        }
+
+        const envCandidate = typeof devFeedUrlEnv === 'string' ? devFeedUrlEnv.trim() : '';
+        let resolvedUrl: string | null = null;
+        let source = 'dev-config';
+        if (envCandidate) {
+            resolvedUrl = parseValidatedDevFeedUrl(envCandidate);
+            source = 'env';
+            if (!resolvedUrl) {
+                const logFn = appendUpdateLog ?? appendVerboseUpdateLog;
+                await logFn(`resolveDevFeedOverride rejected-url source=env url=${formatSafeUrlForLog(envCandidate)}`);
+                return null;
+            }
+        } else {
+            const fromConfig = await readDevFeedUrlFromConfigs();
+            if (fromConfig.rejectedUrl) {
+                const logFn = appendUpdateLog ?? appendVerboseUpdateLog;
+                await logFn(`resolveDevFeedOverride rejected-url source=dev-config url=${formatSafeUrlForLog(fromConfig.rejectedUrl)}`);
+                return null;
+            }
+            resolvedUrl = fromConfig.url;
+        }
+
+        if (!resolvedUrl) {
+            return null;
+        }
+
+        await appendVerboseUpdateLog(`resolveDevFeedOverride selected source=${source} url=${formatSafeUrlForLog(resolvedUrl)}`);
+        return {
+            channel: 'dev-local-feed',
+            provider: 'generic',
+            url: resolvedUrl
+        };
+    }
 
     async function resolveReleaseFeed(options: ResolveFeedOptions = {}): Promise<NormalizedRelease[]> {
         const includePrerelease = options.includePrerelease === true;
@@ -158,10 +266,19 @@ export function setupFeedResolver({
         return override;
     }
 
+    async function resolveEffectiveFeedOverride({ currentVersion, runtime }: { currentVersion: string; runtime: FeedRuntimeInfo }): Promise<FeedOverride | null> {
+        if (isPackaged !== true && runtime?.usesDevConfig === true) {
+            return resolveDevFeedOverride({ runtime });
+        }
+        return resolvePackagedFeedOverride({ currentVersion, runtime });
+    }
+
     return {
         resolveReleaseFeed,
         resolveLatestRelease,
         resolveNewerReleases,
-        resolvePackagedFeedOverride
+        resolveDevFeedOverride,
+        resolvePackagedFeedOverride,
+        resolveEffectiveFeedOverride
     };
 }

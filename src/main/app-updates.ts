@@ -112,10 +112,23 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
     const appendVerboseLog = (message: string) => appendVerboseUpdateLog(logContext, message);
     const writeDebugLog = (message: string) => logDebug(logContext, message);
 
+    const appPath = typeof app.getAppPath === 'function'
+        ? app.getAppPath()
+        : process.cwd();
+    const devConfigPaths = app.isPackaged
+        ? []
+        : [
+            path.join(appPath, 'dev-app-update.yml'),
+            path.join(appPath, '..', 'dev-app-update.yml')
+        ];
+
     const resolver = setupFeedResolver({
         startupNetworkTimeoutMs,
         appendUpdateLog: appendLog,
-        appendVerboseUpdateLog: appendVerboseLog
+        appendVerboseUpdateLog: appendVerboseLog,
+        isPackaged: app.isPackaged,
+        devConfigPaths,
+        devFeedUrlEnv: app.isPackaged ? undefined : process.env.YUMESHELF_DEV_UPDATE_FEED_URL
     });
 
     const { consumePostUpdateMarker } = setupPostUpdateMarker({
@@ -134,7 +147,7 @@ export function createAppUpdateServices(options: AppUpdateServicesOptions): AppU
         compareVersions: compareAppReleaseVersions,
         ensureDir,
         releasePageUrl: APP_UPDATE_RELEASE_PAGE_URL,
-        resolveFeedOverride: resolver.resolvePackagedFeedOverride,
+        resolveFeedOverride: resolver.resolveEffectiveFeedOverride,
         updateCacheDir,
         postUpdateMarkerFile,
         installHandoffMarkerFile: options.installHandoffMarkerFile,

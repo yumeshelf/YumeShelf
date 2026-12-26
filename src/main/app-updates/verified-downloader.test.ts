@@ -280,6 +280,23 @@ describe('VerifiedArtifactDownloader & assertSafeArtifactFileName', () => {
     }
   });
 
+  it('forwards explicit requireHttps: false when caller authorizes dev loopback download', async () => {
+    const downloadFileImpl = vi.fn().mockResolvedValue(undefined);
+    const downloader = new VerifiedArtifactDownloader({ downloadFileImpl, targetPlatform: 'win32' });
+    await downloader.download({
+      url: 'http://127.0.0.1:5505/YumeShelf-Setup-3.6.4.exe',
+      fileName: 'YumeShelf-Setup-3.6.4.exe',
+      cacheDir: 'C:\\Users\\Alice\\cache',
+      expectedSha512: VALID_SHA512_BASE64,
+      requireHttps: false,
+    });
+
+    expect(downloadFileImpl).toHaveBeenCalledTimes(1);
+    const [, , calledOpts] = downloadFileImpl.mock.calls[0] as [string, string, DownloadFileOptions];
+    expect(calledOpts.requireHttps).toBe(false);
+    expect(calledOpts.verifyDigest).toEqual({ algorithm: 'sha512', expected: VALID_SHA512_BASE64 });
+  });
+
   it('throttles known-total progress to 7 exact calls with completion flush using fake monotonic clock', async () => {
     expect(DEFAULT_PROGRESS_THROTTLE_MS).toBe(300);
     let currentTime = 0;
