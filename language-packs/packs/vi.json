@@ -221,6 +221,7 @@
     "app_update_review_error_offline": "Ứng dụng không thể hoàn tất cập nhật vì bạn đang offline.",
     "app_update_review_error_generic": "Ứng dụng chưa thể hoàn tất cập nhật lúc này.",
     "post_update_notification_title": "YumeShelf đã được cập nhật lên v{version}",
+    "post_update_os_notification_body": "Cập nhật hoàn tất. Nhấn để mở YumeShelf.",
     "post_update_notification_handle": "Đã cập nhật",
     "post_update_notification_review": "Xem thay đổi",
     "post_update_notification_dismiss": "Đóng",

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-26T19:26:54.059Z",
+  "generatedAt": "2026-12-26T22:53:56.910Z",
   "packs": [
     {
       "code": "vi",
@@ -21,7 +21,7 @@
         "southeast asia"
       ],
       "downloadUrl": "https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/packs/vi.json",
-      "sha256": "ff1dec67bf029aaa32f721a9b0823e8f70c163a338c193e99239af116ba128ab"
+      "sha256": "d032f918ee27fc19d78160b44c9f0e2ea9a2aaf8f7dee8481905bc26e4c06015"
     }
   ]
 }

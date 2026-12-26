@@ -218,6 +218,7 @@
     "app_update_review_error_offline": "你当前离线，应用更新无法完成。",
     "app_update_review_error_generic": "应用更新暂时无法完成。",
     "post_update_notification_title": "梦之架已更新到 v{version}",
+    "post_update_os_notification_body": "更新已完成。点击打开 YumeShelf。",
     "post_update_notification_handle": "已更新",
     "post_update_notification_review": "查看变更",
     "post_update_notification_dismiss": "关闭",
