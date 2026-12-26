@@ -34,6 +34,21 @@ const EXPECTED_ROOT_EXPORTS: ReadonlyArray<readonly [string, string]> = [
   ['resolveLibraryFolderToOpen', 'function'],
   ['loadGamesForConfig', 'function'],
   ['createLibraryStore', 'function'],
+  ['renameGame', 'function'],
+  ['toggleFavorite', 'function'],
+  ['getGameRecord', 'function'],
+  ['setSaveFolderOverride', 'function'],
+  ['getGameEs3Password', 'function'],
+  ['setGameEs3Password', 'function'],
+  ['hideGame', 'function'],
+  ['unhideGame', 'function'],
+  ['listHiddenGames', 'function'],
+  ['setGameAddonConfig', 'function'],
+  ['removeGameAddonConfig', 'function'],
+  ['pruneAddonFromAllGames', 'function'],
+  ['addPlaytime', 'function'],
+  ['finalizeTrackedSession', 'function'],
+  ['addManualGameCore', 'function'],
 ];
 
 const EXPECTED_DIST_ARTIFACTS: readonly string[] = [
