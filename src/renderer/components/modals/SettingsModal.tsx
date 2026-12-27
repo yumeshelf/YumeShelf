@@ -35,6 +35,7 @@ import {
   type MascotPreferencesPatch,
 } from '../../providers/MascotProvider';
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
+import type { AppUpdatesMode, LanguagePackUpdatesMode } from '../../../shared/types/game';
 import type { LibraryConfig } from '../../types/game';
 import { applyTheme } from '../../utils/theme';
 import { AboutContent, DISCORD_INVITE_URL } from './AboutContent';
@@ -216,15 +217,28 @@ export function SettingsModal({
 
   // Updates preferences
   const [appUpdateMode, setAppUpdateMode] = useState<string>(
-    () => resolvedStorage?.getItem('yumeshelf_app_updates_pref') || 'notify'
+    () => config?.appUpdatesMode ?? 'notify'
   );
   const [langPackUpdateMode, setLangPackUpdateMode] = useState<string>(
-    () => resolvedStorage?.getItem('yumeshelf_language_pack_updates_pref') || 'automatic'
+    () => config?.languagePackUpdatesMode ?? 'automatic'
   );
+  const appUpdateSeqRef = useRef(0);
+  const langPackUpdateSeqRef = useRef(0);
+  const appUpdateInFlightRef = useRef(false);
+  const langPackUpdateInFlightRef = useRef(false);
   const [appUpdateCheckStatus, setAppUpdateCheckStatus] = useState<AppUpdateCheckStatus>({
     kind: 'idle',
   });
   const isCheckingAppUpdateRef = useRef(false);
+
+  useEffect(() => {
+    if (!appUpdateInFlightRef.current) {
+      setAppUpdateMode(config?.appUpdatesMode ?? 'notify');
+    }
+    if (!langPackUpdateInFlightRef.current) {
+      setLangPackUpdateMode(config?.languagePackUpdatesMode ?? 'automatic');
+    }
+  }, [config?.appUpdatesMode, config?.languagePackUpdatesMode]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -921,16 +935,85 @@ export function SettingsModal({
 
   // --- Handlers: Updates & System / Mascot ---
 
-  const handleAppUpdateModeChange = (nextMode: string) => {
-    setAppUpdateMode(nextMode);
-    resolvedStorage?.setItem('yumeshelf_app_updates_pref', nextMode);
-    showToast('App update preference saved');
+  const handleAppUpdateModeChange = async (nextMode: string) => {
+    if (typeof api?.updateLibraryConfig !== 'function') {
+      if (isMountedRef.current) {
+        showToast('Failed to update app update preference');
+      }
+      return;
+    }
+    const mode = nextMode as AppUpdatesMode;
+    const seq = ++appUpdateSeqRef.current;
+    appUpdateInFlightRef.current = true;
+    setAppUpdateMode(mode);
+    try {
+      const updatedConfig = await api.updateLibraryConfig({ appUpdatesMode: mode });
+      if (seq !== appUpdateSeqRef.current) return;
+      const latestConfig = store.getSnapshot().currentLibraryConfig;
+      const resolvedConfig =
+        updatedConfig ?? (latestConfig ? { ...latestConfig, appUpdatesMode: mode } : null);
+      if (resolvedConfig) {
+        store.setCurrentLibraryConfig(resolvedConfig);
+      }
+      if (isMountedRef.current) {
+        showToast('App update preference saved');
+      }
+    } catch (err) {
+      if (seq !== appUpdateSeqRef.current) return;
+      console.error('[SettingsModal] Failed to update app update preference:', {
+        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+      });
+      if (isMountedRef.current) {
+        setAppUpdateMode(store.getSnapshot().currentLibraryConfig?.appUpdatesMode ?? 'notify');
+        showToast('Failed to update app update preference');
+      }
+    } finally {
+      if (seq === appUpdateSeqRef.current) {
+        appUpdateInFlightRef.current = false;
+      }
+    }
   };
 
-  const handleLangPackUpdateModeChange = (nextMode: string) => {
-    setLangPackUpdateMode(nextMode);
-    resolvedStorage?.setItem('yumeshelf_language_pack_updates_pref', nextMode);
-    showToast('Language pack update preference saved');
+  const handleLangPackUpdateModeChange = async (nextMode: string) => {
+    if (typeof api?.updateLibraryConfig !== 'function') {
+      if (isMountedRef.current) {
+        showToast('Failed to update language pack update preference');
+      }
+      return;
+    }
+    const mode = nextMode as LanguagePackUpdatesMode;
+    const seq = ++langPackUpdateSeqRef.current;
+    langPackUpdateInFlightRef.current = true;
+    setLangPackUpdateMode(mode);
+    try {
+      const updatedConfig = await api.updateLibraryConfig({ languagePackUpdatesMode: mode });
+      if (seq !== langPackUpdateSeqRef.current) return;
+      const latestConfig = store.getSnapshot().currentLibraryConfig;
+      const resolvedConfig =
+        updatedConfig ??
+        (latestConfig ? { ...latestConfig, languagePackUpdatesMode: mode } : null);
+      if (resolvedConfig) {
+        store.setCurrentLibraryConfig(resolvedConfig);
+      }
+      if (isMountedRef.current) {
+        showToast('Language pack update preference saved');
+      }
+    } catch (err) {
+      if (seq !== langPackUpdateSeqRef.current) return;
+      console.error('[SettingsModal] Failed to update language pack update preference:', {
+        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+      });
+      if (isMountedRef.current) {
+        setLangPackUpdateMode(
+          store.getSnapshot().currentLibraryConfig?.languagePackUpdatesMode ?? 'automatic'
+        );
+        showToast('Failed to update language pack update preference');
+      }
+    } finally {
+      if (seq === langPackUpdateSeqRef.current) {
+        langPackUpdateInFlightRef.current = false;
+      }
+    }
   };
 
   const handleCheckForAppUpdate = useCallback(async () => {
@@ -1554,8 +1637,10 @@ export function SettingsModal({
                 strings={strings}
                 appUpdateMode={appUpdateMode}
                 langPackUpdateMode={langPackUpdateMode}
-                onAppUpdateModeChange={handleAppUpdateModeChange}
-                onLangPackUpdateModeChange={handleLangPackUpdateModeChange}
+                onAppUpdateModeChange={(nextMode) => void handleAppUpdateModeChange(nextMode)}
+                onLangPackUpdateModeChange={(nextMode) =>
+                  void handleLangPackUpdateModeChange(nextMode)
+                }
                 appUpdateCheckStatus={appUpdateCheckStatus}
                 onCheckForAppUpdate={handleCheckForAppUpdate}
                 onOpenAppUpdateDownloadPage={handleOpenAppUpdateDownloadPage}
