@@ -980,3 +980,121 @@ describe('normalizeLibraryConfigShape folderAliases string value sanitization', 
     expect(resultLinux.folderAliases?.['/home/user/games']).toBe('User Games');
   });
 });
+
+describe('LibraryConfig.runnerSettings validation and COW-safe cloning', () => {
+  it('rejects non-strict-plain-object runnerSettings fail-fast without calling saveDB', async () => {
+    class CustomRunnerSettings {
+      defaultWindowsExeMode = 'proton';
+    }
+    const invalidInputs: unknown[] = [
+      null,
+      'string',
+      123,
+      [],
+      new Date(),
+      new Map(),
+      new CustomRunnerSettings(),
+    ];
+
+    for (const invalid of invalidInputs) {
+      const ctx = createTestContext();
+      await expect(
+        updateLibraryConfig(
+          ctx,
+          { runnerSettings: invalid as unknown as LibraryConfig['runnerSettings'] },
+          'linux'
+        )
+      ).rejects.toMatchObject({
+        name: 'LibraryError',
+        code: 'INVALID_ARGUMENT',
+      });
+      expect(ctx.saveDB).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts null-prototype plain objects for runnerSettings and persists normalized settings', async () => {
+    const ctx = createTestContext();
+    const nullProtoSettings = Object.assign(Object.create(null), {
+      defaultWindowsExeMode: 'proton',
+    });
+
+    const updated = await updateLibraryConfig(
+      ctx,
+      { runnerSettings: nullProtoSettings as LibraryConfig['runnerSettings'] },
+      'linux'
+    );
+
+    expect(ctx.saveDB).toHaveBeenCalledTimes(1);
+    expect(updated.runnerSettings).toEqual({
+      defaultLinuxNativeMode: 'native',
+      defaultWindowsExeMode: 'proton',
+      defaultWinePrefix: '',
+      customRunners: [],
+    });
+    expect(ctx.getDb().config.runnerSettings?.defaultWindowsExeMode).toBe('proton');
+  });
+
+  it('omits runnerSettings from normalized empty config when absent', () => {
+    const normalized = normalizeLibraryConfigShape({}, 'linux');
+    expect('runnerSettings' in normalized).toBe(false);
+  });
+
+  it('sanitizes runnerSettings via cloneDatabaseForMutation on deep-frozen DB without throwing', async () => {
+    const rawRunnerSettings = {
+      defaultLinuxNativeMode: 'native',
+      defaultWindowsExeMode: 'proton',
+      defaultWinePrefix: '/opt/../etc/wine',
+      extraUnknownKey: 'should-be-stripped',
+      customRunners: [
+        {
+          id: 'good-wine',
+          name: 'Good Wine',
+          mode: 'wine',
+          path: '/opt/wine/bin/wine',
+          unexpectedProp: 123,
+        },
+        {
+          id: 'bad-rel',
+          name: 'Bad Relative',
+          mode: 'wine',
+          path: 'relative/wine',
+        },
+      ],
+    };
+
+    const ctx = createTestContext(
+      {
+        libraryPaths: ['/games/a'],
+        libraryPath: '/games/a',
+        runnerSettings: rawRunnerSettings as unknown as LibraryConfig['runnerSettings'],
+      },
+      {
+        freezeDb: true,
+        existingPaths: ['/games/a', '/games/c'],
+        pickerPaths: ['/games/c'],
+      }
+    );
+
+    await addLibraryPath(ctx, 'linux');
+
+    expect(ctx.getDb().config.runnerSettings).toEqual({
+      defaultLinuxNativeMode: 'native',
+      defaultWindowsExeMode: 'proton',
+      defaultWinePrefix: '',
+      customRunners: [
+        {
+          id: 'good-wine',
+          name: 'Good Wine',
+          mode: 'wine',
+          path: '/opt/wine/bin/wine',
+        },
+      ],
+    });
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        ctx.getDb().config.runnerSettings as unknown as Record<string, unknown>,
+        'extraUnknownKey'
+      )
+    ).toBe(false);
+  });
+});

@@ -3,6 +3,7 @@ import type { SaveEditorTranslationConfig } from '@yumeshelf/translator/types';
 import type { CategoryState } from '../categories/tree-utils.js';
 import type { PlatformInput } from '../identity/index.js';
 import type { LibraryLogger } from '../logger.js';
+import type { GameRunnerConfig, GlobalRunnerSettings } from '../runner/types.js';
 import type { ILibraryFileSystem } from '../vfs.js';
 
 export type ArchivedGameReason =
@@ -39,7 +40,7 @@ export interface StoredGameRecord {
    * while remaining omitted from `normalizeGameRecord` / `GameEntry` and redacted from logs.
    */
   es3Password?: string;
-  runnerConfig?: Record<string, unknown>;
+  runnerConfig?: GameRunnerConfig;
   manual?: boolean;
   platform?: GamePlatform;
   sizeBytes?: number;
@@ -75,6 +76,7 @@ export interface LibraryConfig {
   addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
   addonMarketplaceAutoFilterByEngine?: boolean;
   addonShowIncompatibleByDefault?: boolean;
+  runnerSettings?: GlobalRunnerSettings;
 }
 
 export interface TitleResolutionConfig {

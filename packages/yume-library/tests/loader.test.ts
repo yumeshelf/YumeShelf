@@ -1477,7 +1477,7 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity',
           lastPlayed: 99999,
           es3Password: 'pw-123',
           saveFolderOverride: 'D:/Saves/Alpha',
-          runnerConfig: { localeEmulator: true, profile: 'ja-JP' },
+          runnerConfig: { mode: 'wine', customArgs: ['--locale', 'ja-JP'] },
           gameKey: 'Sub/Alpha',
           relativePath: 'Sub/Alpha',
         },
@@ -1499,7 +1499,7 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity',
           customName: true,
           playtime: 500,
           lastPlayed: 12345,
-          runnerConfig: { customArg: '--copy-b' },
+          runnerConfig: { customArgs: ['--copy-b'] },
           archivedAt: 1000,
           archiveReason: 'missing-on-scan',
           archivedFromKey: 'ArchivedCopyB',
@@ -1523,8 +1523,8 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity',
     expect(dbState.games['Sub/Alpha']).toBeUndefined();
     expect(dbState.archivedGames['Sub/Alpha'].archiveReason).toBe('missing-on-scan');
     expect(dbState.archivedGames['Sub/Alpha'].runnerConfig).toEqual({
-      localeEmulator: true,
-      profile: 'ja-JP',
+      mode: 'wine',
+      customArgs: ['--locale', 'ja-JP'],
     });
 
     exePresent = true;
@@ -1545,14 +1545,14 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity',
     expect(dbState.games['Sub/Alpha'].es3Password).toBe('pw-123');
     expect(dbState.games['Sub/Alpha'].saveFolderOverride).toBe('D:/Saves/Alpha');
     expect(dbState.games['Sub/Alpha'].runnerConfig).toEqual({
-      localeEmulator: true,
-      profile: 'ja-JP',
+      mode: 'wine',
+      customArgs: ['--locale', 'ja-JP'],
     });
     expect('archivedAt' in dbState.games['Sub/Alpha']).toBe(false);
     expect(dbState.archivedGames['Sub/Alpha']).toBeUndefined();
 
     expect(dbState.games['TwinGame v1.0'].playtime).toBe(500);
-    expect(dbState.games['TwinGame v1.0'].runnerConfig).toEqual({ customArg: '--copy-b' });
+    expect(dbState.games['TwinGame v1.0'].runnerConfig).toEqual({ customArgs: ['--copy-b'] });
     expect(dbState.archivedGames.ArchivedCopyB).toBeUndefined();
   });
 
