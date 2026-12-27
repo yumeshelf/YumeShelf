@@ -60,7 +60,13 @@ describe('startMainRuntime', () => {
         saveEditorTranslationOrchestrator,
       })
     );
-    expect(iconPipeline.registerIpcHandler).toHaveBeenCalledTimes(1);
+    expect(iconPipeline.registerIpcHandler).toHaveBeenCalledWith({
+      senderGuardOptions: expect.objectContaining({
+        paths,
+        platform: process.platform,
+        isPackaged: false,
+      }),
+    });
     expect(createMainWindow).toHaveBeenCalledTimes(1);
   });
 

@@ -4,6 +4,7 @@ const fs = require('fs/promises');
 const fsSync = require('fs');
 const os = require('os');
 const path = require('path');
+const { pathToFileURL } = require('node:url');
 
 const { registerMainIpc } = require('../dist/main/ipc/register');
 
@@ -48,11 +49,14 @@ test('registerMainIpc syncs autoLaunch from DB on startup (dev mode)', async () 
         }
     };
 
+    const indexHtmlPath = path.join(tempDir, 'index.html');
+    const saveEditorHtmlPath = path.join(tempDir, 'save-editor.html');
+
     // Invoke registerMainIpc
     registerMainIpc({
         app: appMock,
         ipcMain: ipcMainMock,
-        paths: { dbFile }
+        paths: { dbFile, indexHtmlPath, saveEditorHtmlPath }
     });
 
     // Verify dev mode setup
@@ -60,8 +64,10 @@ test('registerMainIpc syncs autoLaunch from DB on startup (dev mode)', async () 
     
     // Retrieve registered get-auto-launch handler and invoke it
     assert.ok(ipcHandlers['get-auto-launch']);
-    const autoLaunchValue = await ipcHandlers['get-auto-launch']();
-    assert.equal(autoLaunchValue, 'minimized', 'devAutoLaunchState should have been initialized to minimized from the DB');
+    const autoLaunchValue = await ipcHandlers['get-auto-launch']({
+        senderFrame: { url: pathToFileURL(indexHtmlPath).href }
+    });
+    assert.deepEqual(autoLaunchValue, { __yumeshelfIpc: 'ok', data: 'minimized' }, 'devAutoLaunchState should have been initialized to minimized from the DB');
 });
 
 test('registerMainIpc syncs autoLaunch from DB on startup (packaged mode)', async () => {
@@ -104,11 +110,14 @@ test('registerMainIpc syncs autoLaunch from DB on startup (packaged mode)', asyn
         on() {}
     };
 
+    const indexHtmlPath = path.join(tempDir, 'index.html');
+    const saveEditorHtmlPath = path.join(tempDir, 'save-editor.html');
+
     // Invoke registerMainIpc
     registerMainIpc({
         app: appMock,
         ipcMain: ipcMainMock,
-        paths: { dbFile }
+        paths: { dbFile, indexHtmlPath, saveEditorHtmlPath }
     });
 
     // Verify packaged mode setup
@@ -118,6 +127,8 @@ test('registerMainIpc syncs autoLaunch from DB on startup (packaged mode)', asyn
 
     // Retrieve registered get-auto-launch handler and invoke it
     assert.ok(ipcHandlers['get-auto-launch']);
-    const autoLaunchValue = await ipcHandlers['get-auto-launch']();
-    assert.equal(autoLaunchValue, 'on', 'get-auto-launch should return correct value from OS settings');
+    const autoLaunchValue = await ipcHandlers['get-auto-launch']({
+        senderFrame: { url: pathToFileURL(indexHtmlPath).href }
+    });
+    assert.deepEqual(autoLaunchValue, { __yumeshelfIpc: 'ok', data: 'on' }, 'get-auto-launch should return correct value from OS settings');
 });

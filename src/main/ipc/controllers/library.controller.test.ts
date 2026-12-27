@@ -4,7 +4,71 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { GameRunnerService } from '@yumeshelf/library';
+import { IpcDomainError, type IpcWireResponse } from '../../../shared/ipc-error';
+import { createIpcRegistrar } from '../router';
 import { LibraryIpcController } from './library.controller';
+
+const TEST_LIB_PATHS = {
+    indexHtmlPath: '/app/dist/index.html',
+    saveEditorHtmlPath: '/app/dist/save-editor.html',
+};
+const ALLOWED_LIB_URL = 'file:///app/dist/index.html';
+
+function wrapLibTestIpc(rawIpcMain: any, platform: NodeJS.Platform = 'linux') {
+    const wrappedHandlers = new Map<string, (...args: any[]) => any>();
+    const wrappedListeners = new Map<string, (...args: any[]) => any>();
+    const lastListenerPromises = new Map<string, Promise<unknown>>();
+    const realIpcMain: any = {
+        handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
+            rawIpcMain.handle(channel, async (event: any, ...args: any[]) => {
+                const effectiveEvent =
+                    event && typeof event === 'object' && !('senderFrame' in event)
+                        ? { ...event, senderFrame: { url: ALLOWED_LIB_URL } }
+                        : event;
+                const res = (await handler(effectiveEvent, ...args)) as IpcWireResponse<unknown>;
+                if (res && typeof res === 'object' && '__yumeshelfIpc' in res) {
+                    if (res.__yumeshelfIpc === 'err') {
+                        throw new IpcDomainError(res.error);
+                    }
+                    return res.data;
+                }
+                return res;
+            });
+            wrappedHandlers.set(channel, handler);
+        }),
+        on: vi.fn((channel: string, listener: (...args: any[]) => any) => {
+            rawIpcMain.on(channel, async (event: any, ...args: any[]) => {
+                const effectiveEvent =
+                    event && typeof event === 'object' && !('senderFrame' in event)
+                        ? { ...event, senderFrame: { url: ALLOWED_LIB_URL } }
+                        : event;
+                listener(effectiveEvent, ...args);
+                await lastListenerPromises.get(channel)?.catch(() => {});
+            });
+            wrappedListeners.set(channel, listener);
+        }),
+    };
+    const realRegistrar = createIpcRegistrar(realIpcMain, {
+        paths: TEST_LIB_PATHS,
+        platform,
+        isPackaged: true,
+    });
+    const ipcRegistrar: typeof realRegistrar = {
+        handle: realRegistrar.handle.bind(realRegistrar),
+        on(channel, listener) {
+            realRegistrar.on(
+                channel,
+                ((...args: unknown[]) => {
+                    const result = (listener as (...a: unknown[]) => unknown)(...args);
+                    const promise = Promise.resolve(result);
+                    lastListenerPromises.set(channel, promise);
+                    return promise;
+                }) as typeof listener
+            );
+        },
+    };
+    return { realIpcMain, ipcRegistrar, wrappedHandlers, wrappedListeners };
+}
 
 describe('LibraryIpcController - update-library-config', () => {
     let handlers: Map<string, (...args: any[]) => any>;
@@ -32,8 +96,10 @@ describe('LibraryIpcController - update-library-config', () => {
             }))
         };
 
+        const { realIpcMain, ipcRegistrar } = wrapLibTestIpc(mockIpcMain);
         controller = new LibraryIpcController({
-            ipcMain: mockIpcMain,
+            ipcMain: realIpcMain,
+            ipcRegistrar,
             libraryState: mockLibraryState,
         } as any);
 
@@ -106,8 +172,10 @@ describe('LibraryIpcController - toggle-favorite', () => {
             toggleFavorite: vi.fn(async (_gameKey: string, _targetFavorite?: boolean) => true)
         };
 
+        const { realIpcMain, ipcRegistrar } = wrapLibTestIpc(mockIpcMain);
         controller = new LibraryIpcController({
-            ipcMain: mockIpcMain,
+            ipcMain: realIpcMain,
+            ipcRegistrar,
             libraryState: mockLibraryState,
         } as any);
 
@@ -164,8 +232,10 @@ describe('LibraryIpcController - library:set-folder-alias', () => {
             }))
         };
 
+        const { realIpcMain, ipcRegistrar } = wrapLibTestIpc(mockIpcMain);
         controller = new LibraryIpcController({
-            ipcMain: mockIpcMain,
+            ipcMain: realIpcMain,
+            ipcRegistrar,
             libraryState: mockLibraryState,
         } as any);
 
@@ -237,8 +307,10 @@ describe('LibraryIpcController - library:add-manual-game', () => {
             }))
         };
 
+        const { realIpcMain, ipcRegistrar } = wrapLibTestIpc(mockIpcMain);
         controller = new LibraryIpcController({
-            ipcMain: mockIpcMain,
+            ipcMain: realIpcMain,
+            ipcRegistrar,
             libraryState: mockLibraryState,
         } as any);
 
@@ -361,8 +433,10 @@ describe('LibraryIpcController - get-games secret stripping', () => {
             },
         ];
 
+        const { realIpcMain, ipcRegistrar } = wrapLibTestIpc(mockIpcMain);
         const controller = new LibraryIpcController({
-            ipcMain: mockIpcMain as any,
+            ipcMain: realIpcMain,
+            ipcRegistrar,
             libraryState: {
                 resolveLibraryConfig: vi.fn(async () => ({ libraryPaths: ['/games'] })),
                 loadGamesForConfig: vi.fn(async () => sampleGames),
@@ -449,8 +523,10 @@ describe('LibraryIpcController - GameRunnerService & launch-yume hardening', () 
             launchTrackedGame: vi.fn(async () => 'session-1'),
         };
 
+        const { realIpcMain, ipcRegistrar } = wrapLibTestIpc(mockIpcMain, 'linux');
         controller = new LibraryIpcController({
-            ipcMain: mockIpcMain,
+            ipcMain: realIpcMain,
+            ipcRegistrar,
             libraryState: mockLibraryState,
             playtimeSessionManager: mockPlaytimeSessionManager,
             platform: 'linux',
@@ -731,6 +807,37 @@ describe('LibraryIpcController - GameRunnerService & launch-yume hardening', () 
         expect(JSON.stringify(ctx)).not.toContain('Alice');
         expect(JSON.stringify(ctx)).not.toContain('sk-1234567890abcdef1234567890');
         expect(Array.isArray(ctx.errorChain)).toBe(true);
+    });
+
+    it('rejects null/primitive payloads on rename-category, assign-game-categories, remove-game-category, and rename-game', async () => {
+        for (const channel of [
+            'rename-category',
+            'assign-game-categories',
+            'remove-game-category',
+            'rename-game',
+        ]) {
+            const handler = handlers.get(channel)!;
+            for (const bad of [null, undefined, 'str', 42, []]) {
+                await expect(handler({}, bad)).rejects.toMatchObject({
+                    code: 'IPC_INVALID_PAYLOAD',
+                });
+            }
+        }
+    });
+
+    it('sanitizes user paths and redacts secrets when blocking unauthorized reveal-game and open-path', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const badPath = 'C:\\Users\\Alice\\outside\\secret.exe?api_key=leak44';
+        listeners.get('reveal-game')!({}, badPath);
+        listeners.get('open-path')!({}, badPath);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+        const logged = JSON.stringify(warnSpy.mock.calls);
+        expect(logged).toContain('<USER_DIR>');
+        expect(logged).toContain('[REDACTED]');
+        expect(logged).not.toContain('Alice');
+        expect(logged).not.toContain('leak44');
     });
 });
 

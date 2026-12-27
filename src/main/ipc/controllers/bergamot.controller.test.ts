@@ -1,6 +1,31 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IpcDomainError, type IpcWireResponse } from '../../../shared/ipc-error';
 import type { BergamotDownloadProgressEvent, BergamotModelListItem } from '../../../shared/types/ipc';
+import { createIpcRegistrar } from '../router';
 import { BergamotIpcController } from './bergamot.controller';
+
+const DEFAULT_TEST_PATHS = {
+    indexHtmlPath: '/app/dist/index.html',
+    saveEditorHtmlPath: '/app/dist/save-editor.html',
+};
+const ALLOWED_FRAME_URL = 'file:///app/dist/index.html';
+
+function unwrapForLegacy(fn: (...args: any[]) => Promise<IpcWireResponse<unknown>>) {
+    return async (event: any, ...args: any[]) => {
+        const effectiveEvent =
+            event && typeof event === 'object' && !('senderFrame' in event)
+                ? { ...event, senderFrame: { url: ALLOWED_FRAME_URL } }
+                : event;
+        const res = await fn(effectiveEvent, ...args);
+        if (res && typeof res === 'object' && '__yumeshelfIpc' in res) {
+            if (res.__yumeshelfIpc === 'err') {
+                throw new IpcDomainError(res.error);
+            }
+            return res.data;
+        }
+        return res;
+    };
+}
 
 function createDeferred<T>() {
     let resolve!: (value: T | PromiseLike<T>) => void;
@@ -27,13 +52,16 @@ function createSampleModels(installed = false): BergamotModelListItem[] {
 }
 
 function createHarness(overrides: Record<string, any> = {}) {
+    const rawHandlers = new Map<string, (...args: any[]) => any>();
     const handlers = new Map<string, (...args: any[]) => any>();
     const appListeners = new Map<string, Array<(...args: any[]) => any>>();
 
     const ipcMain: any = {
         handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
-            handlers.set(channel, handler);
+            rawHandlers.set(channel, handler);
+            handlers.set(channel, unwrapForLegacy(handler));
         }),
+        on: vi.fn(),
     };
 
     const app: any = {
@@ -70,9 +98,17 @@ function createHarness(overrides: Record<string, any> = {}) {
         unload: vi.fn(async () => undefined),
     };
 
+    const resolvedPaths = (overrides.paths ?? DEFAULT_TEST_PATHS) as any;
+    const ipcRegistrar = createIpcRegistrar(ipcMain, {
+        paths: resolvedPaths,
+        platform: overrides.platform ?? 'linux',
+        isPackaged: true,
+    });
+
     const controller = new BergamotIpcController({
         app,
         ipcMain,
+        ipcRegistrar,
         appUpdateServices: {} as any,
         categoryState: {} as any,
         languagePackServices: {} as any,
@@ -82,7 +118,7 @@ function createHarness(overrides: Record<string, any> = {}) {
         saveEditorService: {} as any,
         startupServices: {} as any,
         defaultGamesDir: '/games',
-        paths: (overrides.paths ?? undefined) as any,
+        paths: resolvedPaths,
         platform: overrides.platform,
         bergamotModelManager,
         bergamotWorkerHost,
@@ -93,6 +129,7 @@ function createHarness(overrides: Record<string, any> = {}) {
     return {
         controller,
         handlers,
+        rawHandlers,
         app,
         bergamotModelManager,
         bergamotWorkerHost,
@@ -162,22 +199,24 @@ describe('BergamotIpcController', () => {
 
     it('rejects requests from disallowed senderFrame when allowedHtmlPath is configured', async () => {
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const { handlers, bergamotModelManager } = createHarness({
+        const { rawHandlers, bergamotModelManager } = createHarness({
             paths: { indexHtmlPath: '/app/dist/index.html' },
             platform: 'linux',
         });
 
         const { event: badEvent } = createMockEvent({ frameUrl: 'https://evil.example.com/index.html' });
-        await expect(handlers.get('save-editor:bergamot-list-models')!(badEvent)).rejects.toThrow(
-            'disallowed-sender-frame'
-        );
+        await expect(rawHandlers.get('save-editor:bergamot-list-models')!(badEvent)).resolves.toMatchObject({
+            __yumeshelfIpc: 'err',
+            error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+        });
         expect(bergamotModelManager.listModels).not.toHaveBeenCalled();
         expect(warnSpy).toHaveBeenCalled();
 
         const { event: goodEvent } = createMockEvent({ frameUrl: 'file:///app/dist/index.html' });
-        await expect(handlers.get('save-editor:bergamot-list-models')!(goodEvent)).resolves.toEqual(
-            createSampleModels(false)
-        );
+        await expect(rawHandlers.get('save-editor:bergamot-list-models')!(goodEvent)).resolves.toEqual({
+            __yumeshelfIpc: 'ok',
+            data: createSampleModels(false),
+        });
     });
 
     it('rejects concurrent download for same pairId without overwriting or clearing active AbortController', async () => {
@@ -418,10 +457,12 @@ describe('BergamotIpcController', () => {
 
     it('sanitizes user paths in rejected IPC errors, progress error events, and structured console.error logs', async () => {
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-        const fsErr = new Error('EACCES: permission denied, open C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\ja-en');
+        const fsErr = new Error(
+            'EACCES: permission denied, open C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\ja-en Authorization: Bearer dl-secret-42'
+        );
         fsErr.stack = 'Error: EACCES\n    at C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\app.js:12:3';
 
-        const { handlers } = createHarness({
+        const { rawHandlers } = createHarness({
             bergamotModelManager: {
                 listModels: vi.fn(async () => {
                     throw fsErr;
@@ -436,39 +477,48 @@ describe('BergamotIpcController', () => {
         });
 
         // Download failure sanitizes IPC error, progress error event, and console.error
-        const { event, sent } = createMockEvent();
-        await expect(handlers.get('save-editor:bergamot-download-model')!(event, 'ja-en')).rejects.toSatisfy(
-            (e: Error) => {
-                expect(e.message).not.toContain('alice');
-                expect(e.message).toContain('<USER_DIR>');
-                return true;
-            }
-        );
+        const { event, sent } = createMockEvent({ frameUrl: ALLOWED_FRAME_URL });
+        const dlRes = await rawHandlers.get('save-editor:bergamot-download-model')!(event, 'ja-en');
+        expect(dlRes).toMatchObject({
+            __yumeshelfIpc: 'err',
+            error: {
+                message: expect.stringContaining('<USER_DIR>'),
+            },
+        });
+        expect(dlRes.error.message).toContain('[REDACTED]');
+        expect(dlRes.error.message).not.toContain('alice');
+        expect(dlRes.error.message).not.toContain('dl-secret-42');
         expect(sent).toHaveLength(1);
         expect(sent[0].payload.status).toBe('error');
         if (sent[0].payload.status === 'error') {
             expect(sent[0].payload.message).not.toContain('alice');
+            expect(sent[0].payload.message).not.toContain('dl-secret-42');
             expect(sent[0].payload.message).toContain('<USER_DIR>');
+            expect(sent[0].payload.message).toContain('[REDACTED]');
         }
 
         // Delete failure sanitizes IPC error and console.error
-        await expect(handlers.get('save-editor:bergamot-delete-model')!({}, 'ja-en')).rejects.toSatisfy((e: Error) => {
-            expect(e.message).not.toContain('alice');
-            expect(e.message).toContain('<USER_DIR>');
-            return true;
-        });
+        const delRes = await rawHandlers.get('save-editor:bergamot-delete-model')!(event, 'ja-en');
+        expect(delRes).toMatchObject({ __yumeshelfIpc: 'err' });
+        expect(delRes.error.message).not.toContain('alice');
+        expect(delRes.error.message).toContain('<USER_DIR>');
+        expect(delRes.error.message).toContain('[REDACTED]');
 
         // List failure sanitizes IPC error and console.error
-        await expect(handlers.get('save-editor:bergamot-list-models')!({})).rejects.toSatisfy((e: Error) => {
-            expect(e.message).not.toContain('alice');
-            expect(e.message).toContain('<USER_DIR>');
-            return true;
-        });
+        const listRes = await rawHandlers.get('save-editor:bergamot-list-models')!(event);
+        expect(listRes).toMatchObject({ __yumeshelfIpc: 'err' });
+        expect(listRes.error.message).not.toContain('alice');
+        expect(listRes.error.message).toContain('<USER_DIR>');
+        expect(listRes.error.message).toContain('[REDACTED]');
 
-        expect(errSpy).toHaveBeenCalledTimes(3);
+        expect(
+            errSpy.mock.calls.filter(([prefix]) => String(prefix).includes('Handler failed:'))
+        ).toHaveLength(3);
         const errJson = JSON.stringify(errSpy.mock.calls);
         expect(errJson).not.toContain('alice');
+        expect(errJson).not.toContain('dl-secret-42');
         expect(errJson).toContain('<USER_DIR>');
+        expect(errJson).toContain('[REDACTED]');
     });
 
     it('reports runtime status and unloads worker via save-editor:bergamot-runtime-status and save-editor:bergamot-unload', async () => {

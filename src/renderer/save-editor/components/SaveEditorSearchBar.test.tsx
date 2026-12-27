@@ -2,10 +2,8 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import type { NormalizedSaveDto, SaveFieldDto } from '@yumeshelf/engine/types';
-import {
-  TRANSLATION_ERROR_WIRE_PREFIX,
-  encodeTranslationIpcError,
-} from '../../../shared/translation-error-wire';
+import { IpcDomainError } from '../../../shared/ipc-error';
+const TRANSLATION_ERROR_WIRE_PREFIX = '[YUMESHELF_TRANSLATION_ERROR]';
 import { SaveEditorSearchBar } from './SaveEditorSearchBar';
 import {
   createSaveEditorStore,
@@ -1012,44 +1010,57 @@ describe('SaveEditorSearchBar', () => {
   it('parses Electron-prefixed wire errors for MODEL_MISSING, WORKER_CRASHED, and non-Bergamot providers without leaking wire sentinel', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const electronPrefix = "Error invoking remote method 'save-editor:translate-batch': Error: ";
       const translateBatch = vi
         .fn()
         .mockRejectedValueOnce(
-          new Error(
-            electronPrefix +
-              encodeTranslationIpcError('MODEL_MISSING', 'Missing local models', ['ja-en', 'en-vi'])
-          )
+          new IpcDomainError({
+            code: 'MODEL_MISSING',
+            domain: 'translator',
+            name: 'TranslationError',
+            message: 'Missing local models',
+            meta: { missingPairs: ['ja-en', 'en-vi'] },
+          })
         )
         .mockRejectedValueOnce(
-          new Error(
-            electronPrefix +
-              encodeTranslationIpcError('MODEL_MISSING', 'Missing local models', [])
-          )
+          new IpcDomainError({
+            code: 'MODEL_MISSING',
+            domain: 'translator',
+            name: 'TranslationError',
+            message: 'Missing local models',
+            meta: { missingPairs: [] },
+          })
         )
         .mockRejectedValueOnce(
-          new Error(
-            electronPrefix +
-              encodeTranslationIpcError('MODEL_MISSING', 'Missing local models')
-          )
+          new IpcDomainError({
+            code: 'MODEL_MISSING',
+            domain: 'translator',
+            name: 'TranslationError',
+            message: 'Missing local models',
+          })
         )
         .mockRejectedValueOnce(
-          new Error(
-            electronPrefix +
-              encodeTranslationIpcError('WORKER_CRASHED', 'Worker exited unexpectedly')
-          )
+          new IpcDomainError({
+            code: 'WORKER_CRASHED',
+            domain: 'translator',
+            name: 'TranslationError',
+            message: 'Worker exited unexpectedly',
+          })
         )
         .mockRejectedValueOnce(
-          new Error(
-            electronPrefix +
-              encodeTranslationIpcError('AUTH_FAILED', 'Invalid Azure subscription key')
-          )
+          new IpcDomainError({
+            code: 'AUTH_FAILED',
+            domain: 'translator',
+            name: 'TranslationError',
+            message: 'Invalid Azure subscription key',
+          })
         )
         .mockRejectedValueOnce(
-          new Error(
-            electronPrefix +
-              encodeTranslationIpcError('RATE_LIMITED', 'Provider rate limit exceeded')
-          )
+          new IpcDomainError({
+            code: 'RATE_LIMITED',
+            domain: 'translator',
+            name: 'TranslationError',
+            message: 'Provider rate limit exceeded',
+          })
         );
 
       const store = createSaveEditorStore('game-1');
@@ -1124,5 +1135,53 @@ describe('SaveEditorSearchBar', () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it('forwards IpcDomainError code and meta on handleReload and clears them for plain Error', async () => {
+    const loadSaveData = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new IpcDomainError({
+          code: 'SAVE_TOO_LARGE',
+          domain: 'engine',
+          name: 'SaveCodecError',
+          message: 'Too large',
+          meta: { actualBytes: 78_000_000, limitBytes: 67_108_864 },
+        })
+      )
+      .mockRejectedValueOnce(new Error('Plain reload failure'));
+
+    const store = createSaveEditorStore('game-1');
+    store.setFileLoaded(createMockDto('slot1.rpgsave'));
+    const api = createMockElectronAPI({ loadSaveData });
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={api}>
+        <SaveEditorSearchBar electronAPI={api} storage={createMemoryStorage({ yumeshelf_lang: 'en' })} />
+      </SaveEditorStoreProvider>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reload from disk' }));
+    });
+    expect(store.getSnapshot().fileStatus).toEqual({
+      state: 'error',
+      fileName: 'slot1.rpgsave',
+      errorMessage: 'Too large',
+      errorCode: 'SAVE_TOO_LARGE',
+      errorMeta: { actualBytes: 78_000_000, limitBytes: 67_108_864 },
+    });
+
+    act(() => {
+      store.setFileLoaded(createMockDto('slot1.rpgsave'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reload from disk' }));
+    });
+    expect(store.getSnapshot().fileStatus).toEqual({
+      state: 'error',
+      fileName: 'slot1.rpgsave',
+      errorMessage: 'Plain reload failure',
+    });
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AddonError,
+  ShimFileCollisionError,
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
   type AddonTaskRecord,
@@ -8,10 +9,24 @@ import {
   type InstalledAddonRecord,
   type SentRequestRecord,
 } from '@yumeshelf/addons';
+import { IpcDomainError, type IpcWireResponse } from '../../../shared/ipc-error';
 import type { AddonInstallProgressEvent } from '../../../shared/types/ipc';
 import type { AddonHostService } from '../../addons/addon-host-service';
-import { IpcRouter } from '../router';
+import { createIpcRegistrar, IpcRouter } from '../router';
 import { AddonsIpcController } from './addons.controller';
+
+function unwrapForLegacy(fn: (...args: any[]) => Promise<IpcWireResponse<unknown>>) {
+  return async (event: any, ...args: any[]) => {
+    const res = await fn(event, ...args);
+    if (res && typeof res === 'object' && '__yumeshelfIpc' in res) {
+      if (res.__yumeshelfIpc === 'err') {
+        throw new IpcDomainError(res.error);
+      }
+      return res.data;
+    }
+    return res;
+  };
+}
 
 function createSampleRecord(id = 'sample-addon'): InstalledAddonRecord {
   return {
@@ -64,10 +79,13 @@ function createHarness(overrides: {
   const progressListeners = new Set<(event: AddonInstallProgressEvent) => void>();
   const taskEventListeners = new Set<(event: AddonTaskEvent) => void>();
 
+  const rawHandlers = new Map<string, (...args: any[]) => any>();
   const ipcMain: any = {
     handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
-      handlers.set(channel, handler);
+      rawHandlers.set(channel, handler);
+      handlers.set(channel, unwrapForLegacy(handler));
     }),
+    on: vi.fn(),
   };
 
   const defaultService: Record<string, any> = {
@@ -162,9 +180,18 @@ function createHarness(overrides: {
     openExternal: vi.fn(async () => undefined),
   };
 
+  const resolvedPaths = (overrides.paths ?? { indexHtmlPath: '/app/dist/renderer/index.html' }) as any;
+  const resolvedPlatform = overrides.platform ?? 'linux';
+  const ipcRegistrar = createIpcRegistrar(ipcMain, {
+    paths: resolvedPaths,
+    platform: resolvedPlatform,
+    isPackaged: true,
+  });
+
   const controller = new AddonsIpcController({
     app: {} as any,
     ipcMain,
+    ipcRegistrar,
     dialog,
     browserWindow,
     shell,
@@ -178,8 +205,8 @@ function createHarness(overrides: {
     addonHostService,
     startupServices: {} as any,
     defaultGamesDir: '/games',
-    paths: (overrides.paths ?? { indexHtmlPath: '/app/dist/renderer/index.html' }) as any,
-    platform: overrides.platform ?? 'linux',
+    paths: resolvedPaths,
+    platform: resolvedPlatform,
   });
 
   controller.registerHandlers();
@@ -187,6 +214,7 @@ function createHarness(overrides: {
   return {
     controller,
     handlers,
+    rawHandlers,
     addonHostService: addonHostService as unknown as typeof defaultService,
     progressListeners,
     taskEventListeners,
@@ -290,7 +318,7 @@ describe('AddonsIpcController', () => {
   it('rejects disallowed sender frames across all handlers with sanitized console.warn without invoking AddonHostService, dialog, or shell', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { handlers, addonHostService, dialog, shell } = createHarness({
+    const { handlers, rawHandlers, addonHostService, dialog, shell } = createHarness({
       paths: { indexHtmlPath: 'C:\\Program Files\\YumeShelf\\resources\\app\\dist\\renderer\\index.html' },
       platform: 'win32',
     });
@@ -322,9 +350,10 @@ describe('AddonsIpcController', () => {
     ];
 
     for (const [channel, ...args] of invocations) {
-      await expect(handlers.get(channel)!(evilEvent, ...args)).rejects.toThrow(
-        'disallowed-sender-frame'
-      );
+      await expect(rawHandlers.get(channel)!(evilEvent, ...args)).resolves.toMatchObject({
+        __yumeshelfIpc: 'err',
+        error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+      });
     }
 
     // assertAllowedSenderFrame runs BEFORE logAndRethrow so console.error is never called
@@ -407,13 +436,13 @@ describe('AddonsIpcController', () => {
     addonHostService.install.mockImplementationOnce(async () => {
       throw new Error('Install failed at C:\\Users\\alice\\AppData\\Roaming\\YumeShelf');
     });
-    await expect(handlers.get('addons:install')!(mockEvtErr.event, 'my-addon')).rejects.toSatisfy(
-      (err: Error) => {
-        expect(err.message).toContain('<USER_DIR>');
-        expect(err.message).not.toContain('alice');
-        return true;
-      }
-    );
+    const installErrEnv = await (handlers.get('addons:install')!(mockEvtErr.event, 'my-addon').then(
+      () => null,
+      (err: Error) => err
+    ));
+    expect(installErrEnv).toBeInstanceOf(IpcDomainError);
+    expect(installErrEnv!.message).toContain('<USER_DIR>');
+    expect(installErrEnv!.message).not.toContain('alice');
     expect(progressListeners.size).toBe(0);
   });
 
@@ -429,7 +458,9 @@ describe('AddonsIpcController', () => {
     ).rejects.toThrow(/does not accept renderer arguments/);
     expect(dialog.showOpenDialog).not.toHaveBeenCalled();
     expect(addonHostService.importLocalArchive).not.toHaveBeenCalled();
-    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(
+      errSpy.mock.calls.filter(([prefix]) => String(prefix).includes('Handler failed:'))
+    ).toHaveLength(1);
 
     // 2. Valid selection via dialog.showOpenDialog imports archive
     const importedRes = await handlers.get('addons:import-archive')!(event);
@@ -613,7 +644,9 @@ describe('AddonsIpcController', () => {
     ).rejects.toThrow('invalid-description');
     expect(addonHostService.createSentRequest).not.toHaveBeenCalled();
     expect(shell.openExternal).not.toHaveBeenCalled();
-    expect(errSpy).toHaveBeenCalledTimes(2);
+    expect(
+      errSpy.mock.calls.filter(([prefix]) => String(prefix).includes('Handler failed:'))
+    ).toHaveLength(2);
 
     // 2. Valid create opens GitHub draft via shell.openExternal
     const createdOk = await handlers.get('sent-requests:create')!(event, {
@@ -1093,7 +1126,7 @@ describe('AddonsIpcController', () => {
     const deleteGameAddonItem = vi.fn(async () => mockDeleteResult);
     const cleanGameAddonDeployment = vi.fn(async () => mockSnapshot);
 
-    const { handlers } = createHarness({
+    const { handlers, rawHandlers } = createHarness({
       paths: { indexHtmlPath: '/app/dist/index.html' },
       addonHostService: {
         listGameAddonItems,
@@ -1130,12 +1163,14 @@ describe('AddonsIpcController', () => {
 
     // Fail-closed sender-frame checks across all 3 channels
     for (const ch of ['addons:list-items', 'addons:delete-item', 'addons:clean-deployed']) {
-      await expect(handlers.get(ch)!(missingEvt, { gameKey: 'g', addonId: 'a' })).rejects.toThrow(
-        'disallowed-sender-frame'
-      );
-      await expect(handlers.get(ch)!(evilEvt.event, { gameKey: 'g', addonId: 'a' })).rejects.toThrow(
-        'disallowed-sender-frame'
-      );
+      await expect(rawHandlers.get(ch)!(missingEvt, { gameKey: 'g', addonId: 'a' })).resolves.toMatchObject({
+        __yumeshelfIpc: 'err',
+        error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+      });
+      await expect(rawHandlers.get(ch)!(evilEvt.event, { gameKey: 'g', addonId: 'a' })).resolves.toMatchObject({
+        __yumeshelfIpc: 'err',
+        error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+      });
     }
 
     // Strict unset-origin fail-closed check
@@ -1148,8 +1183,11 @@ describe('AddonsIpcController', () => {
     try {
       for (const ch of ['addons:list-items', 'addons:delete-item', 'addons:clean-deployed']) {
         await expect(
-          unsetOriginHarness.handlers.get(ch)!(validEvt.event, { gameKey: 'g', addonId: 'a' })
-        ).rejects.toThrow('disallowed-sender-frame');
+          unsetOriginHarness.rawHandlers.get(ch)!(validEvt.event, { gameKey: 'g', addonId: 'a' })
+        ).resolves.toMatchObject({
+          __yumeshelfIpc: 'err',
+          error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+        });
       }
     } finally {
       if (prevVite !== undefined) {
@@ -1237,5 +1275,96 @@ describe('AddonsIpcController', () => {
         config: { addonId: 'a1', enabled: true, unknownKey: true },
       })
     ).rejects.toThrow('disallowed-config-key:unknownKey');
+  });
+
+  it('preserves AddonError and sanitized ShimFileCollisionError meta across router envelope', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { rawHandlers, addonHostService } = createHarness();
+    const evt = createMockEvent();
+
+    addonHostService.install.mockRejectedValueOnce(
+      new AddonError('CREDENTIAL_MISSING', 'Missing key')
+    );
+    await expect(rawHandlers.get('addons:install')!(evt.event, 'a1')).resolves.toMatchObject({
+      __yumeshelfIpc: 'err',
+      error: { code: 'CREDENTIAL_MISSING', domain: 'addons' },
+    });
+
+    addonHostService.install.mockRejectedValueOnce(
+      new ShimFileCollisionError(
+        ['a1', 'a2'],
+        'C:\\Users\\alice\\Games\\shim.dll Authorization: Bearer secret88',
+        'Collision'
+      )
+    );
+    const collisionRes = await rawHandlers.get('addons:install')!(evt.event, 'a1');
+    expect(collisionRes).toMatchObject({
+      __yumeshelfIpc: 'err',
+      error: {
+        code: 'SHIM_FILE_COLLISION',
+        domain: 'addons',
+        meta: {
+          collisionPaths: ['<USER_DIR>\\Games\\shim.dll Authorization: [REDACTED]'],
+        },
+      },
+    });
+  });
+
+  it('redacts secrets and sanitizes user paths in sanitizeTaskEventForBroadcast across statuses', async () => {
+    const sent: AddonTaskEvent[] = [];
+    const sendMock = vi.fn((_ch: string, payload: AddonTaskEvent) => sent.push(payload));
+    const browserWindow = {
+      fromWebContents: vi.fn(() => null),
+      getAllWindows: vi.fn(() => [
+        {
+          isDestroyed: () => false,
+          webContents: { isDestroyed: () => false, send: sendMock },
+        },
+      ]),
+    };
+    const { emitTaskEvent } = createHarness({ browserWindow });
+
+    emitTaskEvent({
+      type: 'updated',
+      seq: 1,
+      task: {
+        ...createSampleTaskRecord(),
+        status: 'running',
+        gameName: 'Game C:\\Users\\alice\\g api_key=runkey1',
+        step: 'Step /home/alice/x Authorization: Bearer runtok2',
+        progressPercent: 10,
+      },
+    } as unknown as AddonTaskEvent);
+
+    emitTaskEvent({
+      type: 'failed',
+      seq: 2,
+      task: {
+        ...createSampleTaskRecord(),
+        status: 'failed',
+        gameName: 'Game /Users/alice/f',
+        errorMessage: 'Boom C:\\Users\\alice\\e api_key=failkey3',
+      },
+    } as unknown as AddonTaskEvent);
+
+    emitTaskEvent({
+      type: 'updated',
+      seq: 3,
+      task: {
+        ...createSampleTaskRecord(),
+        status: 'queued',
+        gameName: 'Queued /home/alice/q api_key=qkey4',
+      },
+    } as unknown as AddonTaskEvent);
+
+    expect(sent).toHaveLength(3);
+    const json = JSON.stringify(sent);
+    expect(json).toContain('<USER_DIR>');
+    expect(json).toContain('[REDACTED]');
+    expect(json).not.toContain('alice');
+    expect(json).not.toContain('runkey1');
+    expect(json).not.toContain('runtok2');
+    expect(json).not.toContain('failkey3');
+    expect(json).not.toContain('qkey4');
   });
 });

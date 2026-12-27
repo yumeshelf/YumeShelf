@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 
 const mocks = vi.hoisted(() => {
@@ -55,11 +56,16 @@ const mocks = vi.hoisted(() => {
     };
   });
 
+  const ipcMainListeners = new Map<string, (...args: any[]) => any>();
+  const ipcMainOn = vi.fn((channel: string, cb: (...args: any[]) => void) => {
+    ipcMainListeners.set(channel, cb);
+  });
   return {
     webContentsListeners,
     winListeners,
     trayListeners,
     trayDestroyMock,
+    ipcMainListeners,
     getWindowOpenHandler: () => windowOpenHandler,
     setWindowOpenHandler: (h: any) => {
       windowOpenHandler = h;
@@ -73,7 +79,7 @@ const mocks = vi.hoisted(() => {
     TrayMock,
     dialogShowMessageBoxSync: vi.fn(() => 1),
     shellOpenExternal: vi.fn(async () => {}),
-    ipcMainOn: vi.fn(),
+    ipcMainOn,
     existsSyncOverride: null as null | ((p: string) => boolean),
     readFileSyncOverride: null as null | ((p: string) => string),
     writeFileSyncShouldThrow: false,
@@ -453,5 +459,42 @@ describe('main-window hardening and crash recovery', () => {
     expect(mocks.mockWin.restore).toHaveBeenCalledTimes(1);
     expect(mocks.mockWin.show).toHaveBeenCalledTimes(1);
     expect(mocks.mockWin.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards set-minimize-to-tray fail-closed before createMainWindow and on untrusted frames', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const handler = mocks.ipcMainListeners.get('set-minimize-to-tray');
+    expect(handler).toBeTypeOf('function');
+
+    // Before createMainWindow (senderGuardOptions === null): must fail closed
+    const allowedUrl = pathToFileURL(basePaths.indexHtmlPath).href;
+    handler!({ senderFrame: { url: allowedUrl } }, true);
+    expect(warnSpy).toHaveBeenCalled();
+
+    createMainWindow({
+      app: createMockApp() as any,
+      paths: basePaths as any,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+    });
+
+    const closeEvent = { preventDefault: vi.fn() };
+    mocks.winListeners.get('close')!(closeEvent);
+    expect(closeEvent.preventDefault).not.toHaveBeenCalled();
+
+    // Missing senderFrame or foreign origin: must fail closed and leave minimizeToTray false
+    warnSpy.mockClear();
+    handler!(undefined, true);
+    handler!({ senderFrame: { url: 'https://evil.example/index.html' } }, true);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    const closeAfterRejected = { preventDefault: vi.fn() };
+    mocks.winListeners.get('close')!(closeAfterRejected);
+    expect(closeAfterRejected.preventDefault).not.toHaveBeenCalled();
+
+    // Allowed senderFrame: must enable minimizeToTray
+    handler!({ senderFrame: { url: allowedUrl } }, true);
+    const closeAfterAllowed = { preventDefault: vi.fn() };
+    mocks.winListeners.get('close')!(closeAfterAllowed);
+    expect(closeAfterAllowed.preventDefault).toHaveBeenCalledTimes(1);
   });
 });

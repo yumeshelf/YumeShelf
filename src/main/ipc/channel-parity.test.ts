@@ -158,7 +158,13 @@ function registerAllMainChannels(): {
     ipcMain: mockState.mockIpcMain,
     sourceRootDir: '/tmp/yumeshelf-test/src',
   });
-  iconPipeline.registerIpcHandler();
+  iconPipeline.registerIpcHandler({
+    senderGuardOptions: {
+      paths: options.paths,
+      platform: process.platform,
+      isPackaged: false,
+    },
+  });
 
   return {
     handleChannels: new Set(mockState.handleChannels),
