@@ -24,6 +24,7 @@ export interface AppPathsInstance {
   localLanguagePackManifestFile: string | null;
   localLanguagePacksDir: string | null;
   mainWindowIconPath: string;
+  trayIconPath: string;
   preloadPath: string;
   indexHtmlPath: string;
   saveEditorHtmlPath: string;
@@ -98,6 +99,12 @@ export function createAppPaths(
       '..',
       'assets',
       'yumeshelf_icon_highres_4096.png'
+    ),
+    trayIconPath: pathApi.join(
+      sourceRootDir,
+      '..',
+      'assets',
+      targetPlatform === 'win32' ? 'yumeshelf_tray.ico' : 'yumeshelf_tray_64.png'
     ),
     preloadPath: pathApi.join(sourceRootDir, 'preload.js'),
     indexHtmlPath: isDev

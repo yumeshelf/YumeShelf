@@ -43,10 +43,11 @@ export function isMainWindowFocused(): boolean {
 
 function createTrayIcon(): void {
     if (tray) return;
-    if (!pathsConfig?.mainWindowIconPath) return;
+    const trayIconPath = pathsConfig?.trayIconPath || pathsConfig?.mainWindowIconPath;
+    if (!trayIconPath) return;
 
     try {
-        tray = new Tray(pathsConfig.mainWindowIconPath);
+        tray = new Tray(trayIconPath);
         const contextMenu = Menu.buildFromTemplate([
             {
                 label: 'Show YumeShelf',
