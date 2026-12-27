@@ -55,8 +55,9 @@ export class AppIpcController {
     private isAppPackaged(): boolean {
         const app = this.options.app;
         if (!app) return false;
-        if (typeof app.isPackaged === 'boolean') return app.isPackaged;
-        if (typeof app.isPackaged === 'function') return (app.isPackaged as any)();
+        const packaged: unknown = app.isPackaged;
+        if (typeof packaged === 'boolean') return packaged;
+        if (typeof packaged === 'function') return Boolean((packaged as () => unknown)());
         return false;
     }
 
@@ -98,7 +99,7 @@ export class AppIpcController {
     }
 
     public registerHandlers(): void {
-        const { ipcMain, app, shell, startupServices, appUpdateServices, languagePackServices, paths } = this.options;
+        const { ipcMain, app, shell, startupServices, appUpdateServices, languagePackServices } = this.options;
         if (!ipcMain) return;
 
         this.initStartupAutoLaunch();
@@ -164,8 +165,6 @@ export class AppIpcController {
         });
 
         ipcMain.handle('update:check', async () => appUpdateServices?.checkForAppUpdate());
-        ipcMain.handle('update:download', async () => appUpdateServices?.startBackgroundDownload());
-        ipcMain.handle('update:quit-and-install', () => appUpdateServices?.restartAndInstallDownloadedUpdate());
 
         ipcMain.handle('set-auto-launch', async (_event, enabled: unknown) => {
             const { openAtLogin, args, value } = this.parseAutoLaunchSetting(enabled);
@@ -181,9 +180,9 @@ export class AppIpcController {
                     app.setLoginItemSettings({ openAtLogin, args });
                 }
                 return { success: true };
-            } catch (error: any) {
+            } catch (error: unknown) {
                 console.error('[AUTO-LAUNCH] Failed to set login item settings:', error);
-                return { success: false, error: error.message };
+                return { success: false, error: error instanceof Error ? error.message : String(error) };
             }
         });
 
@@ -195,7 +194,7 @@ export class AppIpcController {
 
             try {
                 if (typeof app?.getLoginItemSettings === 'function') {
-                    const settings: any = app.getLoginItemSettings();
+                    const settings = app.getLoginItemSettings() as { openAtLogin?: boolean; args?: readonly string[] };
                     const openAtLogin = settings.openAtLogin;
                     const hasMinimizedArg = Array.isArray(settings.args) && settings.args.includes('--minimized');
                     if (openAtLogin && hasMinimizedArg) return 'minimized';
@@ -203,38 +202,9 @@ export class AppIpcController {
                     return 'off';
                 }
                 return 'off';
-            } catch (error: any) {
+            } catch (error: unknown) {
                 console.error('[AUTO-LAUNCH] Failed to get login item settings:', error);
                 return 'off';
-            }
-        });
-
-        ipcMain.handle('app:get-full-config', async () => startupServices?.resolveFullConfig());
-        ipcMain.handle('app:relaunch-yumeshelf', () => {
-            if (typeof app?.relaunch === 'function' && typeof app?.exit === 'function') {
-                app.relaunch();
-                app.exit(0);
-            }
-        });
-
-        ipcMain.on('exit-app', () => {
-            if (typeof app?.quit === 'function') {
-                app.quit();
-            }
-        });
-
-        ipcMain.handle('app:read-backup-history', async () => {
-            if (!paths?.backupsDir || !fsSync.existsSync(paths.backupsDir)) return [];
-            try {
-                const files = fsSync.readdirSync(paths.backupsDir).filter((file) => file.endsWith('.json'));
-                return files.map((file) => {
-                    const filePath = `${paths.backupsDir}/${file}`;
-                    const stats = fsSync.statSync(filePath);
-                    return { fileName: file, path: filePath, mtime: stats.mtimeMs, size: stats.size };
-                }).sort((a, b) => b.mtime - a.mtime);
-            } catch (error) {
-                console.error('[BACKUP-HISTORY] Failed to read backups dir:', error);
-                return [];
             }
         });
     }

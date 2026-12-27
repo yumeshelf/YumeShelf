@@ -1,7 +1,18 @@
+import type { App, WebContents } from 'electron';
 import type { LocaleStateInput } from '@yumeshelf/i18n';
+import type { CategoryNode, LibraryConfig, LogicalGame } from '@yumeshelf/library';
 import { isPlainObject } from '../shared/object-guards';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../shared/path-sanitizer';
+import type { BootStatusPayload, BootstrapAppOptions } from '../shared/types/ipc';
+import type { AppUpdateCheckResult } from './app-updates/updater-strategy';
+import type { DeferredInstallPrepareResult } from './app-updates/release-utils';
 import type { PostUpdateNotice } from './app-updates/post-update';
+import type {
+    HostApplyLanguagePackUpdatesResult,
+    HostLanguageManifestFetchResult,
+    LanguagePackUpdateCandidate,
+    LanguageState,
+} from './language-packs/service';
 
 export interface PostUpdateNotificationPayload {
     readonly notice: PostUpdateNotice;
@@ -10,34 +21,51 @@ export interface PostUpdateNotificationPayload {
 }
 
 export interface StartupServicesOptions {
-    app: any;
-    checkForAppUpdate: () => Promise<any>;
-    consumePostUpdateMarker: () => Promise<any>;
-    prepareDeferredInstallOnLaunch: () => Promise<any>;
-    preparePlaytimeSessions: () => Promise<any>;
-    overlayPlaytimeSessions: (games: any[]) => any[];
+    app: Pick<App, 'getVersion'>;
+    checkForAppUpdate: () => Promise<AppUpdateCheckResult>;
+    consumePostUpdateMarker: () => Promise<PostUpdateNotice | null>;
+    prepareDeferredInstallOnLaunch: () => Promise<DeferredInstallPrepareResult>;
+    preparePlaytimeSessions: () => Promise<void>;
+    overlayPlaytimeSessions: <T extends object>(games: T[]) => Array<T & {
+        basePlaytime: number;
+        isRunning: boolean;
+        playtime?: number;
+    }>;
     logAppUpdateDebug: (message: string) => Promise<void> | void;
     applyLanguagePackUpdates: (
-        candidates: any[],
+        candidates: readonly LanguagePackUpdateCandidate[],
         options?: { timeoutMs?: number; signal?: AbortSignal }
-    ) => Promise<any>;
-    buildLanguageState: () => Promise<any>;
-    fetchLanguageManifest: (options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<any>;
-    getLanguagePackUpdateCandidates: (state: any, manifest: any) => any[];
-    getCategoryTree: () => Promise<readonly any[]>;
-    loadGamesForConfig: (config: any) => Promise<any[]>;
-    resolveLibraryConfig: () => Promise<any>;
+    ) => Promise<HostApplyLanguagePackUpdatesResult>;
+    buildLanguageState: () => Promise<LanguageState>;
+    fetchLanguageManifest: (options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<HostLanguageManifestFetchResult>;
+    getLanguagePackUpdateCandidates: (
+        state: LanguageState | null | undefined,
+        manifest: HostLanguageManifestFetchResult['manifest']
+    ) => LanguagePackUpdateCandidate[];
+    getCategoryTree: () => Promise<readonly CategoryNode[]>;
+    loadGamesForConfig: (config: LibraryConfig | null) => Promise<LogicalGame[]>;
+    resolveLibraryConfig: () => Promise<LibraryConfig | null>;
     startupNetworkTimeoutMs: number;
     notifyPostUpdateComplete?: (payload: PostUpdateNotificationPayload) => void;
 }
 
-function emitBootStatus(webContents: any, payload: any) {
+export interface TriggerBackgroundChecksOptions {
+    readonly appUpdatesMode?: string;
+    readonly languagePackUpdatesMode?: string;
+    readonly deferredAppUpdateInstall?: { readonly pending?: boolean } | null;
+}
+
+function emitBootStatus(
+    webContents: Pick<WebContents, 'isDestroyed' | 'send'> | null | undefined,
+    payload: Omit<BootStatusPayload, 'scope' | 'timestamp'>
+): void {
     if (!webContents || webContents.isDestroyed()) return;
-    webContents.send('boot-status', {
+    const message: BootStatusPayload = {
         scope: 'startup',
         timestamp: Date.now(),
         ...payload
-    });
+    };
+    webContents.send('boot-status', message);
 }
 
 export function createStartupServices({
@@ -59,8 +87,11 @@ export function createStartupServices({
     notifyPostUpdateComplete
 }: StartupServicesOptions) {
 
-    async function bootstrapAppState(webContents: any, options: any = {}) {
-        const safeOptions = isPlainObject(options) ? options : {};
+    async function bootstrapAppState(
+        webContents: Pick<WebContents, 'isDestroyed' | 'send'> | null | undefined,
+        options: BootstrapAppOptions | null = {}
+    ) {
+        const safeOptions: BootstrapAppOptions = isPlainObject(options) ? options : {};
         const appUpdatesMode = String(safeOptions.appUpdatesMode || 'notify').toLowerCase();
         const languagePackUpdatesMode = String(safeOptions.languagePackUpdatesMode || 'automatic').toLowerCase();
         const preferredLanguage =
@@ -77,7 +108,7 @@ export function createStartupServices({
                 version: postUpdateNotice.version || ''
             } : null)} appUpdatesMode=${appUpdatesMode} languagePackUpdatesMode=${languagePackUpdatesMode}`);
         }
-        const appUpdateCheck: any = {
+        const appUpdateCheck: AppUpdateCheckResult = {
             attempted: false,
             source: 'skipped',
             offline: false,
@@ -87,7 +118,7 @@ export function createStartupServices({
             version: null,
             releaseName: '',
             releaseNotes: '',
-            releaseUrl: null,
+            releaseUrl: undefined,
             downloadable: false,
             canSelfUpdate: false,
             selfApplicable: false,
@@ -96,16 +127,16 @@ export function createStartupServices({
             checksumSha256: null,
             fallbackReason: null
         };
-        const languagePackCheck: any = {
+        const languagePackCheck = {
             attempted: false,
             source: 'skipped',
             offline: false,
             timedOut: false,
-            error: null,
+            error: null as string | null,
             updatesChecked: false,
-            availableUpdates: [],
-            installedUpdates: [],
-            failedUpdates: []
+            availableUpdates: [] as LanguagePackUpdateCandidate[],
+            installedUpdates: [] as HostApplyLanguagePackUpdatesResult['installed'],
+            failedUpdates: [] as HostApplyLanguagePackUpdatesResult['failed']
         };
 
         emitBootStatus(webContents, {
@@ -231,7 +262,7 @@ export function createStartupServices({
         };
     }
 
-    async function triggerBackgroundChecks(options: any = {}) {
+    async function triggerBackgroundChecks(options: TriggerBackgroundChecksOptions = {}) {
         const appUpdatesMode = String(options.appUpdatesMode || 'notify').toLowerCase();
         const languagePackUpdatesMode = String(options.languagePackUpdatesMode || 'automatic').toLowerCase();
         const isDeferredPending = !!options.deferredAppUpdateInstall?.pending;
@@ -243,9 +274,10 @@ export function createStartupServices({
                     await logAppUpdateDebug(`triggerBackgroundChecks starting app-update check mode=${appUpdatesMode}`);
                 }
                 await checkForAppUpdate();
-            } catch (error) {
+            } catch (error: unknown) {
                 if (typeof logAppUpdateDebug === 'function') {
-                    await logAppUpdateDebug(`triggerBackgroundChecks app-update error=${String((error as any)?.stack || error || '')}`);
+                    const detail = error instanceof Error ? (error.stack || error.message) : String(error ?? '');
+                    await logAppUpdateDebug(`triggerBackgroundChecks app-update error=${detail}`);
                 }
             }
         }
@@ -253,7 +285,7 @@ export function createStartupServices({
         // 2. Language Pack Background Check
         if (languagePackUpdatesMode !== 'off' && typeof fetchLanguageManifest === 'function') {
             try {
-                const manifestResult: any = await fetchLanguageManifest({
+                const manifestResult = await fetchLanguageManifest({
                     timeoutMs: startupNetworkTimeoutMs
                 });
                 if (manifestResult?.ok && manifestResult.manifest && typeof getLanguagePackUpdateCandidates === 'function') {
@@ -265,10 +297,11 @@ export function createStartupServices({
                         }
                     }
                 }
-            } catch (error) {
+            } catch (error: unknown) {
                 if (typeof logAppUpdateDebug === 'function') {
+                    const detail = error instanceof Error ? (error.stack || error.message) : String(error ?? '');
                     await logAppUpdateDebug(
-                        `triggerBackgroundChecks language-pack error=${sanitizeUserPaths(String((error as { stack?: unknown } | null)?.stack || error || ''))}`
+                        `triggerBackgroundChecks language-pack error=${sanitizeUserPaths(detail)}`
                     );
                 }
             }
@@ -277,8 +310,8 @@ export function createStartupServices({
 
     return {
         bootstrapAppState,
-        loadGamesForConfig,
-        resolveLibraryConfig,
         triggerBackgroundChecks
     };
 }
+
+export type StartupServices = ReturnType<typeof createStartupServices>;

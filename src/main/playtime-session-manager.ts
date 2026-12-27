@@ -1,7 +1,9 @@
+import type { App } from 'electron';
 import * as path from 'node:path';
 import type * as fs from 'node:fs/promises';
 import {
   createHeadlessPlaytimeSessionManager,
+  type HeadlessPlaytimeRuntimeSnapshot,
   type PlaytimeErrorLogMeta,
   type PlaytimeLogger,
   type SessionBeforeLaunchResult,
@@ -12,22 +14,34 @@ import {
 import { resolvePlaytimeHelperPath } from './playtime-helper-paths';
 import { sanitizeUserPaths, extractSanitizedCauseChain } from '../shared/path-sanitizer';
 import type { ResolvedLaunchParameters } from '@yumeshelf/library';
+import type { LibraryStateService } from './library-state';
 
 export type SessionLaunchHookContext = HeadlessSessionLaunchHookContext<ResolvedLaunchParameters>;
 export type { SessionBeforeLaunchResult };
 export type SessionLifecycleHook = HeadlessSessionLifecycleHook<ResolvedLaunchParameters>;
 
+export interface PlaytimeAppLike extends Pick<App, 'getPath'> {
+  readonly isPackaged?: boolean;
+}
+
+export interface PlaytimeWindowLike {
+  isDestroyed(): boolean;
+  webContents: {
+    send(channel: string, payload: unknown): void;
+  };
+}
+
 export interface SpawnHelperOptions {
-  app: any;
+  app: PlaytimeAppLike;
   dbFilePath: string;
   helperLogPath: string;
   log?: ((msg: string) => void) | null;
 }
 
 export interface PlaytimeSessionManagerOptions {
-  app: any;
-  BrowserWindow: any;
-  libraryState: any;
+  app: PlaytimeAppLike;
+  BrowserWindow: { getAllWindows(): readonly PlaytimeWindowLike[] };
+  libraryState: Pick<LibraryStateService, 'getDbFilePath' | 'finalizeTrackedSession'>;
   sessionsDir?: string;
   helperLogPath?: string;
   refreshIntervalMs?: number;
@@ -44,11 +58,15 @@ export interface PlaytimeSessionManager {
     exePath: string,
     launchParams?: ResolvedLaunchParameters
   ): Promise<string>;
-  overlayGames(games: any[]): any[];
+  overlayGames<T extends object>(games: T[]): Array<T & {
+    basePlaytime: number;
+    isRunning: boolean;
+    playtime?: number;
+  }>;
   refreshSessions(options?: { recover?: boolean; emit?: boolean }): Promise<SessionJournal[]>;
   registerSessionLifecycleHook(hook: SessionLifecycleHook): () => void;
   isGameActive(gameKey: string): boolean;
-  getRuntimeSnapshot(): { journals: SessionJournal[]; gameState: any[] };
+  getRuntimeSnapshot(): HeadlessPlaytimeRuntimeSnapshot;
   dispose(): void;
 }
 
@@ -112,17 +130,17 @@ export function createPlaytimeSessionManager({
     sessionsDir,
     dbFilePath,
     helperLogPath,
-    resolveHelperPath: () => resolvePlaytimeHelperPath({ app }),
+    resolveHelperPath: () => resolvePlaytimeHelperPath({ app: { isPackaged: Boolean(app.isPackaged) } }),
     finalizeSession: (gameKey, accruedMs, endedAt, exePath, sessionId) =>
       libraryState.finalizeTrackedSession(gameKey, accruedMs, endedAt, exePath, sessionId),
     onGameStopped: ({ gameKey }) => {
-      BrowserWindow.getAllWindows().forEach((windowRef: any) => {
+      BrowserWindow.getAllWindows().forEach((windowRef) => {
         if (!windowRef || windowRef.isDestroyed()) return;
         windowRef.webContents.send('game-stopped', { gameKey });
       });
     },
     onPlaytimeUpdated: ({ gameKey, accruedMs }) => {
-      BrowserWindow.getAllWindows().forEach((windowRef: any) => {
+      BrowserWindow.getAllWindows().forEach((windowRef) => {
         if (!windowRef || windowRef.isDestroyed()) return;
         windowRef.webContents.send('game-playtime-updated', { gameKey, accruedMs });
       });

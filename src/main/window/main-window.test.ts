@@ -206,8 +206,8 @@ describe('main-window hardening and crash recovery', () => {
     const mockApp = createMockApp();
 
     createMainWindow({
-      app: mockApp,
-      paths: basePaths,
+      app: mockApp as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
     });
 
@@ -248,8 +248,8 @@ describe('main-window hardening and crash recovery', () => {
     try {
       const devApp = { ...createMockApp(), isPackaged: false };
       createMainWindow({
-        app: devApp,
-        paths: basePaths,
+        app: devApp as any,
+        paths: basePaths as any,
         launchedAfterUpdate: false,
       });
       const devCb = mocks.getHeadersReceivedCb()!;
@@ -260,8 +260,8 @@ describe('main-window hardening and crash recovery', () => {
 
       const prodApp = { ...createMockApp(), isPackaged: true };
       createMainWindow({
-        app: prodApp,
-        paths: basePaths,
+        app: prodApp as any,
+        paths: basePaths as any,
         launchedAfterUpdate: false,
       });
       const prodCb = mocks.getHeadersReceivedCb()!;
@@ -283,8 +283,8 @@ describe('main-window hardening and crash recovery', () => {
     const mockApp = createMockApp();
 
     createMainWindow({
-      app: mockApp,
-      paths: basePaths,
+      app: mockApp as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
       platform: 'win32',
     });
@@ -310,8 +310,8 @@ describe('main-window hardening and crash recovery', () => {
     const mockApp = createMockApp();
 
     createMainWindow({
-      app: mockApp,
-      paths: basePaths,
+      app: mockApp as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
     });
 
@@ -353,8 +353,8 @@ describe('main-window hardening and crash recovery', () => {
     mocks.readFileSyncOverride = () => JSON.stringify({ config: { minimizeToTray: true } });
 
     createMainWindow({
-      app: createMockApp(),
-      paths: { ...basePaths, dbFile: dbPath },
+      app: createMockApp() as any,
+      paths: { ...basePaths, dbFile: dbPath } as any,
       launchedAfterUpdate: true,
       startMinimized: true,
     });
@@ -382,8 +382,8 @@ describe('main-window hardening and crash recovery', () => {
 
     // Normal startMinimized + minimizeToTray starts hidden in tray without calling minimize()
     createMainWindow({
-      app: createMockApp(),
-      paths: { ...basePaths, dbFile: dbPath },
+      app: createMockApp() as any,
+      paths: { ...basePaths, dbFile: dbPath } as any,
       launchedAfterUpdate: false,
       startMinimized: true,
     });
@@ -437,8 +437,8 @@ describe('main-window hardening and crash recovery', () => {
     expect(destroyedWin.show).not.toHaveBeenCalled();
 
     createMainWindow({
-      app: createMockApp(),
-      paths: basePaths,
+      app: createMockApp() as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
       startMinimized: false,
     });

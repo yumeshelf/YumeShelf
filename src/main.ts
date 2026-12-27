@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createSaveEditorTranslationOrchestrator, redactSecrets } from '@yumeshelf/translator';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
 
+import type { LibraryConfig } from '@yumeshelf/library';
 import { createAppPaths } from './main/core/app-paths';
 import { runStartupProfileMigrationGate } from './main/core/profile-migration';
 import { createCategoryState } from './main/category-state';
@@ -133,13 +134,13 @@ const startupServices = createStartupServices({
     consumePostUpdateMarker: () => appUpdateServices.consumePostUpdateMarker(),
     prepareDeferredInstallOnLaunch: () => appUpdateServices.prepareDeferredInstallOnLaunch(),
     preparePlaytimeSessions: () => playtimeSessionManager.initialize(),
-    overlayPlaytimeSessions: (games: any) => playtimeSessionManager.overlayGames(games),
+    overlayPlaytimeSessions: (games) => playtimeSessionManager.overlayGames(games),
     logAppUpdateDebug: (message: string) => appUpdateServices.logDebug(message),
     applyLanguagePackUpdates: languagePackServices.applyLanguagePackUpdates,
     buildLanguageState: languagePackServices.buildLanguageState,
     fetchLanguageManifest: languagePackServices.fetchLanguageManifest,
     getLanguagePackUpdateCandidates: languagePackServices.getLanguagePackUpdateCandidates,
-    loadGamesForConfig: (config: any) => libraryState.loadGamesForConfig(config),
+    loadGamesForConfig: (config: LibraryConfig | null) => libraryState.loadGamesForConfig(config),
     resolveLibraryConfig: () => libraryState.resolveLibraryConfig(),
     getCategoryTree: () => categoryState.getCategoryTree(),
     startupNetworkTimeoutMs: 3500,

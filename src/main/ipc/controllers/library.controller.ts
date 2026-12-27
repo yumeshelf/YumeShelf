@@ -3,13 +3,17 @@ import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { isPathWithinLibrary } from '../path-validator';
 import { RegisterIpcOptions } from '../types';
+import type { LibraryStateService } from '../../library-state';
 import { GameRunnerService, type LibraryConfig, type LibraryLogger } from '@yumeshelf/library';
 import { isSafeRecordKey } from '@yumeshelf/library/identity';
 import { createNodeLibraryFileSystem } from '@yumeshelf/library/node';
 import { createSanitizedLibraryHostLogger } from '../../core/library-host-logger';
 import { resilientRename } from '../../core/resilient-rename';
 
-async function resolveValidatedLibraryPath(libraryState: any, targetPath: unknown): Promise<string | null> {
+async function resolveValidatedLibraryPath(
+    libraryState: Pick<LibraryStateService, 'resolveLibraryConfig'> | undefined,
+    targetPath: unknown
+): Promise<string | null> {
     if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
     const config = await libraryState?.resolveLibraryConfig();
     if (!config?.libraryPaths) return null;
@@ -43,13 +47,12 @@ export class LibraryIpcController {
             categoryState,
             libraryState,
             playtimeSessionManager,
-            startupServices,
             defaultGamesDir
         } = this.options;
 
         if (!ipcMain) return;
 
-        ipcMain.handle('check-config', async () => startupServices?.resolveLibraryConfig());
+        ipcMain.handle('check-config', async () => libraryState?.resolveLibraryConfig());
         ipcMain.handle('get-default-path', () => defaultGamesDir);
         ipcMain.handle('setup-library', async (_event, type) => libraryState?.setupLibrary(type));
 
@@ -68,11 +71,12 @@ export class LibraryIpcController {
         });
 
         ipcMain.handle('get-games', async () => {
-            if (!playtimeSessionManager || !startupServices) return [];
+            if (!playtimeSessionManager || !libraryState) return [];
             await playtimeSessionManager.refreshSessions({ recover: true, emit: false });
-            const games = await startupServices.loadGamesForConfig(await startupServices.resolveLibraryConfig());
-            return playtimeSessionManager.overlayGames(games).map((game: any) => {
-                const { iconData, es3Password: _omitEs3Password, ...rest } = game;
+            const games = await libraryState.loadGamesForConfig(await libraryState.resolveLibraryConfig());
+            return playtimeSessionManager.overlayGames(games).map((game) => {
+                const { iconData: _omitIconData, es3Password: _omitEs3Password, ...rest } =
+                    game as unknown as Record<string, unknown>;
                 return rest;
             });
         });
@@ -178,24 +182,25 @@ export class LibraryIpcController {
         });
 
         ipcMain.handle('library:set-folder-alias', async (_event, payload: unknown) => {
-            if (
-                !payload ||
-                typeof payload !== 'object' ||
-                Array.isArray(payload) ||
-                typeof (payload as any).folderPath !== 'string' ||
-                typeof (payload as any).alias !== 'string'
-            ) {
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
                 return { ok: false, error: 'invalid-payload' };
             }
-            const { folderPath, alias } = payload as { folderPath: string; alias: string };
-            return libraryState?.setFolderAlias(folderPath, alias);
+            const record = payload as Record<string, unknown>;
+            if (typeof record.folderPath !== 'string' || typeof record.alias !== 'string') {
+                return { ok: false, error: 'invalid-payload' };
+            }
+            return libraryState?.setFolderAlias(record.folderPath, record.alias);
         });
 
         ipcMain.handle('library:add-manual-game', async (_event, payload: unknown) => {
+            const payloadRecord =
+                payload && typeof payload === 'object' && !Array.isArray(payload)
+                    ? (payload as Record<string, unknown>)
+                    : null;
             const rawPath = typeof payload === 'string'
                 ? payload.trim()
-                : (payload && typeof payload === 'object' && !Array.isArray(payload) && typeof (payload as any).folderPath === 'string'
-                    ? (payload as any).folderPath.trim()
+                : (typeof payloadRecord?.folderPath === 'string'
+                    ? payloadRecord.folderPath.trim()
                     : undefined);
             const folderPath = rawPath && !/\0|\r|\n/.test(rawPath) && !['__proto__', 'constructor', 'prototype'].includes(rawPath)
                 ? rawPath

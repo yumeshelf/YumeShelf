@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
-import { BrowserWindow, Tray, Menu, ipcMain, session, shell, dialog } from 'electron';
+import { BrowserWindow, Tray, Menu, ipcMain, session, shell, dialog, type App } from 'electron';
+import type { AppPathsInstance } from '../core/app-paths';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { attachWindowNavigationGuard } from './navigation-guard';
 
@@ -9,8 +10,8 @@ let minimizeToTray = false;
 let isHiddenToTray = false;
 let isQuitting = false;
 let mainWindow: BrowserWindow | null = null;
-let pathsConfig: any = null;
-let electronApp: any = null;
+let pathsConfig: AppPathsInstance | null = null;
+let electronApp: App | null = null;
 
 export function _resetMainWindowStateForTesting(): void {
     isQuitting = false;
@@ -103,7 +104,7 @@ ipcMain.on('set-minimize-to-tray', (_event, enabled) => {
     updateTrayState();
 });
 
-export function startupPathSummary(app: any) {
+export function startupPathSummary(app: Pick<App, 'isPackaged' | 'getAppPath'> & { getPath(name: string): string }) {
     return {
         pid: process.pid,
         cwd: process.cwd(),
@@ -128,12 +129,13 @@ export function probeWritableDir(dirPath: string) {
         fsSync.renameSync(src, dst);
         fsSync.unlinkSync(dst);
         return { ok: true };
-    } catch (err) {
-        return { ok: false, error: String((err as any)?.stack || err) };
+    } catch (err: unknown) {
+        const detail = err instanceof Error ? (err.stack || err.message) : String(err);
+        return { ok: false, error: detail };
     }
 }
 
-export function logStartupDiagnostics(app: any): void {
+export function logStartupDiagnostics(app: Pick<App, 'isPackaged' | 'getAppPath'> & { getPath(name: string): string }): void {
     const summary = startupPathSummary(app);
     const sanitizedSummary = Object.fromEntries(
         Object.entries(summary).map(([key, val]) => [key, sanitizeUserPaths(val)])
@@ -157,8 +159,8 @@ export function logStartupDiagnostics(app: any): void {
 }
 
 export interface CreateMainWindowOptions {
-    app: any;
-    paths: any;
+    app: App;
+    paths: AppPathsInstance;
     launchedAfterUpdate: boolean;
     platform?: NodeJS.Platform;
     startMinimized?: boolean;
