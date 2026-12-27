@@ -111,7 +111,14 @@ export async function startMainRuntime({
         defaultGamesDir: paths.defaultGamesDir,
         paths
     });
-    iconPipeline.registerIpcHandler();
+    iconPipeline.registerIpcHandler({
+        senderGuardOptions: {
+            paths,
+            platform: process.platform,
+            isPackaged: Boolean(app?.isPackaged),
+            devServerUrl: !app?.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined,
+        },
+    });
 
     const launchedAfterUpdate = isPostUpdateRelaunch(argv);
     createMainWindow({

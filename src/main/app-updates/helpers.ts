@@ -1,3 +1,4 @@
+import { redactSecrets } from '@yumeshelf/translator';
 import { appendRotatingLogLine } from '../core/shared-io';
 import { formatSanitizedErrorForLog, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import {
@@ -36,7 +37,7 @@ export interface AppUpdateEnrichContext {
 
 export async function appendUpdateLog(context: AppUpdateLogContext, message: string): Promise<void> {
     try {
-        const line = `[${new Date().toISOString()}] ${sanitizeUserPaths(message)}\n`;
+        const line = `[${new Date().toISOString()}] ${sanitizeUserPaths(redactSecrets(message))}\n`;
         await appendRotatingLogLine(context.updateLogFile, line, {
             dirPath: context.updateCacheDir,
             maxBytes: context.maxLogBytes

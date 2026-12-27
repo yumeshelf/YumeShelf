@@ -1,11 +1,37 @@
 import * as fsSync from 'node:fs';
 import { MAX_NORMALIZED_LOCALE_DISPLAY_LENGTH, normalizeLanguageCode } from '@yumeshelf/i18n';
-import { RegisterIpcOptions } from '../types';
 import { isPlainObject } from '../../../shared/object-guards';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
-import type { BootstrapAppOptions } from '../../../shared/types/ipc';
+import type { BootstrapAppOptions, IpcBootstrapResult } from '../../../shared/types/ipc';
+import {
+    extractRedactedSanitizedCauseChain,
+    sanitizeAndRedactText,
+    serializeIpcError,
+} from '../error-serializer';
+import type { ControllerIpcOptions } from '../types';
 
 export type DevAutoLaunchState = 'off' | 'on' | 'minimized';
+
+const MAX_UPDATE_DEBUG_LOG_CHARS = 4096;
+
+function safeSerializeDebugMessage(message: unknown): string {
+    if (typeof message === 'string') return message;
+    if (message === undefined || message === null) return '';
+    const seen = new WeakSet<object>();
+    try {
+        const serialized = JSON.stringify(message, (_key, value: unknown) => {
+            if (typeof value === 'object' && value !== null) {
+                if (seen.has(value)) return '[Circular]';
+                seen.add(value);
+            }
+            if (typeof value === 'bigint') return value.toString();
+            return value;
+        });
+        return typeof serialized === 'string' ? serialized : String(message);
+    } catch {
+        return sanitizeUserPaths(message);
+    }
+}
 
 const ALLOWED_APP_UPDATES_MODES = new Set(['notify', 'automatic', 'off']);
 const ALLOWED_LANGUAGE_PACK_UPDATES_MODES = new Set(['automatic', 'notify', 'off']);
@@ -50,7 +76,7 @@ function sanitizeBootstrapAppOptions(options: unknown): BootstrapAppOptions {
 export class AppIpcController {
     private devAutoLaunchState: DevAutoLaunchState = 'off';
 
-    constructor(private readonly options: RegisterIpcOptions) {}
+    constructor(private readonly options: ControllerIpcOptions) {}
 
     private isAppPackaged(): boolean {
         const app = this.options.app;
@@ -94,21 +120,23 @@ export class AppIpcController {
                 console.log(`[AUTO-LAUNCH][STARTUP] Synced OS startup settings: openAtLogin=${openAtLogin}, args=${JSON.stringify(args)}`);
             }
         } catch (error) {
-            console.error('[AUTO-LAUNCH][STARTUP] Failed to sync autoLaunch settings:', error);
+            console.error('[AUTO-LAUNCH][STARTUP] Failed to sync autoLaunch settings:', {
+                errorChain: extractRedactedSanitizedCauseChain(error),
+            });
         }
     }
 
     public registerHandlers(): void {
-        const { ipcMain, app, shell, startupServices, appUpdateServices, languagePackServices } = this.options;
-        if (!ipcMain) return;
+        const { ipcRegistrar, app, shell, startupServices, appUpdateServices, languagePackServices } = this.options;
+        if (!ipcRegistrar) return;
 
         this.initStartupAutoLaunch();
 
-        ipcMain.handle('get-app-version', () => (typeof app?.getVersion === 'function' ? app.getVersion() : '1.5.12'));
-        ipcMain.handle('is-dev', () => !this.isAppPackaged());
+        ipcRegistrar.handle('get-app-version', () => (typeof app?.getVersion === 'function' ? app.getVersion() : '1.5.12'));
+        ipcRegistrar.handle('is-dev', () => !this.isAppPackaged());
 
-        ipcMain.handle('get-language-state', async () => languagePackServices?.buildLanguageState());
-        ipcMain.handle('bootstrap-app', async (event, options = {}) => {
+        ipcRegistrar.handle('get-language-state', async () => languagePackServices?.buildLanguageState());
+        ipcRegistrar.handle('bootstrap-app', async (event, options = {}) => {
             const sanitizedOptions = sanitizeBootstrapAppOptions(options);
             const bootstrapData = await startupServices?.bootstrapAppState(event.sender, sanitizedOptions);
             if (typeof startupServices?.triggerBackgroundChecks === 'function') {
@@ -116,24 +144,25 @@ export class AppIpcController {
                     void startupServices.triggerBackgroundChecks(sanitizedOptions);
                 });
             }
-            return bootstrapData;
+            return bootstrapData as unknown as IpcBootstrapResult;
         });
 
-        ipcMain.handle('log-app-update-debug', async (_event, message: unknown) => {
+        ipcRegistrar.handle('log-app-update-debug', async (_event, message: unknown) => {
             if (typeof appUpdateServices?.logDebug === 'function') {
-                const text = typeof message === 'string' ? message : JSON.stringify(message ?? '');
-                await appUpdateServices.logDebug(text);
+                const rawText = safeSerializeDebugMessage(message);
+                const sanitized = sanitizeAndRedactText(rawText).slice(0, MAX_UPDATE_DEBUG_LOG_CHARS);
+                await appUpdateServices.logDebug(sanitized);
             }
             return { ok: true };
         });
 
-        ipcMain.handle('start-app-update-download', async () => appUpdateServices?.startBackgroundDownload());
-        ipcMain.handle('restart-and-install-app-update', async () => appUpdateServices?.restartAndInstallDownloadedUpdate());
-        ipcMain.handle('schedule-app-update-next-launch', async () => appUpdateServices?.scheduleInstallOnNextLaunch());
-        ipcMain.handle('begin-deferred-app-update-install', async () => appUpdateServices?.beginDeferredInstallOnLaunch());
-        ipcMain.handle('open-app-update-download-page', async () => appUpdateServices?.openAppUpdateDownloadPage());
+        ipcRegistrar.handle('start-app-update-download', async () => appUpdateServices?.startBackgroundDownload());
+        ipcRegistrar.handle('restart-and-install-app-update', async () => appUpdateServices?.restartAndInstallDownloadedUpdate());
+        ipcRegistrar.handle('schedule-app-update-next-launch', async () => appUpdateServices?.scheduleInstallOnNextLaunch());
+        ipcRegistrar.handle('begin-deferred-app-update-install', async () => appUpdateServices?.beginDeferredInstallOnLaunch());
+        ipcRegistrar.handle('open-app-update-download-page', async () => appUpdateServices?.openAppUpdateDownloadPage());
 
-        ipcMain.handle('open-external-url', async (_event, url: unknown) => {
+        ipcRegistrar.handle('open-external-url', async (_event, url: unknown) => {
             const normalizedUrl = typeof url === 'string' ? url.trim() : '';
             if (!normalizedUrl) {
                 return { ok: false, reason: 'invalid-url' };
@@ -143,12 +172,12 @@ export class AppIpcController {
             try {
                 parsed = new URL(normalizedUrl);
             } catch {
-                console.warn('[IPC][app:open-external-url] Blocked malformed URL:', sanitizeUserPaths(normalizedUrl));
+                console.warn('[IPC][app:open-external-url] Blocked malformed URL:', sanitizeAndRedactText(normalizedUrl));
                 return { ok: false, reason: 'invalid-url' };
             }
 
             if (!['https:', 'http:'].includes(parsed.protocol)) {
-                console.warn('[IPC][app:open-external-url] Blocked unauthorized protocol:', sanitizeUserPaths(normalizedUrl));
+                console.warn('[IPC][app:open-external-url] Blocked unauthorized protocol:', sanitizeAndRedactText(normalizedUrl));
                 return { ok: false, reason: 'unauthorized-protocol' };
             }
 
@@ -158,15 +187,15 @@ export class AppIpcController {
             } catch (openErr) {
                 console.warn(
                     '[IPC][app:open-external-url] Failed to open external URL:',
-                    sanitizeUserPaths(openErr instanceof Error ? openErr.message : String(openErr))
+                    sanitizeAndRedactText(openErr instanceof Error ? openErr.message : String(openErr))
                 );
                 return { ok: false, reason: 'open-failed' };
             }
         });
 
-        ipcMain.handle('update:check', async () => appUpdateServices?.checkForAppUpdate());
+        ipcRegistrar.handle('update:check', async () => appUpdateServices?.checkForAppUpdate());
 
-        ipcMain.handle('set-auto-launch', async (_event, enabled: unknown) => {
+        ipcRegistrar.handle('set-auto-launch', async (_event, enabled: unknown) => {
             const { openAtLogin, args, value } = this.parseAutoLaunchSetting(enabled);
 
             if (!this.isAppPackaged()) {
@@ -181,12 +210,16 @@ export class AppIpcController {
                 }
                 return { success: true };
             } catch (error: unknown) {
-                console.error('[AUTO-LAUNCH] Failed to set login item settings:', error);
-                return { success: false, error: error instanceof Error ? error.message : String(error) };
+                const serialized = serializeIpcError(error, 'set-auto-launch');
+                console.error('[AUTO-LAUNCH] Failed to set login item settings:', {
+                    error: serialized.message,
+                    errorChain: extractRedactedSanitizedCauseChain(error),
+                });
+                return { success: false, error: serialized.message };
             }
         });
 
-        ipcMain.handle('get-auto-launch', async () => {
+        ipcRegistrar.handle('get-auto-launch', async () => {
             if (!this.isAppPackaged()) {
                 console.log(`[AUTO-LAUNCH][DEV] Dev mode detected, returning mocked state: ${this.devAutoLaunchState}`);
                 return this.devAutoLaunchState;
@@ -203,7 +236,9 @@ export class AppIpcController {
                 }
                 return 'off';
             } catch (error: unknown) {
-                console.error('[AUTO-LAUNCH] Failed to get login item settings:', error);
+                console.error('[AUTO-LAUNCH] Failed to get login item settings:', {
+                    errorChain: extractRedactedSanitizedCauseChain(error),
+                });
                 return 'off';
             }
         });

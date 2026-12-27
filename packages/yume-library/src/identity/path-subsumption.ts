@@ -50,20 +50,46 @@ export function normalizePathForPlatform(p: string, targetPlatform?: PlatformInp
   const input = resolved === 'darwin' ? p.normalize('NFC') : p;
   let cleaned = input.trim().replace(/\\/g, '/');
 
-  if (/^[A-Za-z]:$/.test(cleaned)) {
-    cleaned += '/';
-  }
-
   let root = '';
   let remainder = cleaned;
 
-  const driveMatch = cleaned.match(/^[A-Za-z]:\//);
-  if (driveMatch) {
-    root = driveMatch[0];
-    remainder = cleaned.slice(root.length);
-  } else if (cleaned.startsWith('/')) {
-    root = '/';
-    remainder = cleaned.replace(/^\/+/, '');
+  if (resolved === 'win32') {
+    const extUncMatch = cleaned.match(/^\/\/\?\/unc\/([^/]+)\/([^/]+)(?:\/(.*)|$)/i);
+    if (extUncMatch) {
+      root = `//${extUncMatch[1]}/${extUncMatch[2]}/`;
+      remainder = extUncMatch[3] ?? '';
+    } else {
+      cleaned = cleaned.replace(/^\/\/\?\/([A-Za-z]:)(?:\/|$)/, '$1/');
+      if (/^[A-Za-z]:$/.test(cleaned)) {
+        cleaned += '/';
+      }
+      const driveMatch = cleaned.match(/^[A-Za-z]:\//);
+      if (driveMatch) {
+        root = driveMatch[0];
+        remainder = cleaned.slice(root.length);
+      } else {
+        const uncMatch = cleaned.match(/^\/\/([^/]+)\/([^/]+)(?:\/(.*)|$)/);
+        if (uncMatch) {
+          root = `//${uncMatch[1]}/${uncMatch[2]}/`;
+          remainder = uncMatch[3] ?? '';
+        } else if (cleaned.startsWith('/')) {
+          root = '/';
+          remainder = cleaned.replace(/^\/+/, '');
+        }
+      }
+    }
+  } else {
+    if (/^[A-Za-z]:$/.test(cleaned)) {
+      cleaned += '/';
+    }
+    const driveMatch = cleaned.match(/^[A-Za-z]:\//);
+    if (driveMatch) {
+      root = driveMatch[0];
+      remainder = cleaned.slice(root.length);
+    } else if (cleaned.startsWith('/')) {
+      root = '/';
+      remainder = cleaned.replace(/^\/+/, '');
+    }
   }
 
   const rawSegments = remainder.split('/');
@@ -321,6 +347,11 @@ export function getParentDirForPlatform(p: string, targetPlatform?: PlatformInpu
     return normalized;
   }
 
+  const resolved = resolvePlatform(targetPlatform);
+  if (resolved === 'win32' && /^\/\/[^/]+\/[^/]+\/?$/.test(normalized)) {
+    return normalized.endsWith('/') ? normalized : `${normalized}/`;
+  }
+
   const lastSlash = normalized.lastIndexOf('/');
   if (lastSlash < 0) {
     return '';
@@ -331,6 +362,9 @@ export function getParentDirForPlatform(p: string, targetPlatform?: PlatformInpu
 
   const candidateRoot = normalized.slice(0, lastSlash + 1);
   if (/^[a-zA-Z]:\/$/.test(candidateRoot)) {
+    return candidateRoot;
+  }
+  if (resolved === 'win32' && /^\/\/[^/]+\/[^/]+\/$/.test(candidateRoot)) {
     return candidateRoot;
   }
 

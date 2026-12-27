@@ -17,6 +17,7 @@ import type {
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
 import type { GameEntry, LibraryConfig } from './game.js';
+import type { IpcWireResponse } from '../ipc-error.js';
 
 export interface HiddenGameIpcItem {
     gameKey: string;
@@ -43,8 +44,8 @@ export interface LanguagePackMeta {
     packVersion: string;
     minAppVersion?: string | null;
     reviewedForAppVersion?: string | null;
-    aliases?: string[];
-    keywords?: string[];
+    aliases?: readonly string[];
+    keywords?: readonly string[];
     source: 'built-in' | 'downloaded' | 'remote';
 }
 
@@ -52,8 +53,8 @@ export interface LanguageState {
     repoUrl: string;
     manifestUrl: string;
     appVersion: string;
-    builtIn: LanguagePackMeta[];
-    installed: LanguagePackMeta[];
+    builtIn: readonly LanguagePackMeta[];
+    installed: readonly LanguagePackMeta[];
     locales: Record<string, unknown>;
 }
 
@@ -65,8 +66,8 @@ export interface ManifestPack {
     packVersion: string;
     minAppVersion?: string | null;
     reviewedForAppVersion?: string | null;
-    aliases?: string[];
-    keywords?: string[];
+    aliases?: readonly string[];
+    keywords?: readonly string[];
     downloadUrl?: string;
     sha256?: string;
 }
@@ -74,10 +75,10 @@ export interface ManifestPack {
 export interface LanguagePackManifestResponse {
     ok: boolean;
     offline?: boolean;
-    source?: string;
-    error?: string;
-    repoUrl?: string;
-    packs: ManifestPack[];
+    source?: string | null;
+    error?: string | null;
+    repoUrl?: string | null;
+    packs: readonly ManifestPack[];
 }
 
 export interface InstallLanguagePackResult {
@@ -459,7 +460,7 @@ export interface IpcInvokeChannelMap {
     'remove-game-category': { readonly args: readonly [payload: { gameId: string; categoryId: string }]; readonly result: IpcCategoryMutationResult };
 
     // Game Actions
-    'rename-game': { readonly args: readonly [data: { gameKey: string; newName: string }]; readonly result: IpcOkResult };
+    'rename-game': { readonly args: readonly [data: { gameKey: string; newName: string }]; readonly result: boolean };
     'delete-game': { readonly args: readonly [path: string]; readonly result: void | { ok: boolean; error?: string; reason?: string } };
     'library:add-manual-game': {
         readonly args: readonly [data?: { folderPath?: string } | string];
@@ -515,9 +516,12 @@ export interface IpcInvokeChannelMap {
     'save-editor:clear-es3-password': { readonly args: readonly [gameKey: string]; readonly result: { ok: boolean; error?: string } };
     'save-editor:rename-file': {
         readonly args: readonly [data: { gameKey: string; oldFileName: string; newFileName: string; overwrite?: boolean }];
-        readonly result: { ok: boolean; error?: string; message?: string; renamed?: boolean; fileName?: string };
+        readonly result: { ok: boolean; error?: string; code?: string; message?: string; renamed?: boolean; fileName?: string };
     };
-    'save-editor:delete-file': { readonly args: readonly [data: { gameKey: string; fileName: string }]; readonly result: { ok: boolean } };
+    'save-editor:delete-file': {
+        readonly args: readonly [data: { gameKey: string; fileName: string }];
+        readonly result: { ok: boolean; error?: string; code?: string };
+    };
     'save-editor:translate-batch': {
         readonly args: readonly [payload: { readonly texts: string[]; readonly targetLang: string; readonly options?: { timeoutMs?: number; maxBatchSize?: number; jobId?: string } }];
         readonly result: Record<string, string>;
@@ -834,7 +838,13 @@ export interface ElectronAPI {
     onGamePlaytimeUpdated: EventListenerMethod<'game-playtime-updated'>;
 }
 
-export type IpcBridgeAPI = ElectronAPI;
+export type IpcBridgeAPI = {
+    [K in keyof ElectronAPI]: K extends 'openSaveEditorWindow'
+        ? ElectronAPI[K]
+        : ElectronAPI[K] extends (...args: infer A) => Promise<infer R>
+            ? (...args: A) => Promise<IpcWireResponse<R>>
+            : ElectronAPI[K];
+};
 
 declare global {
     interface Window {

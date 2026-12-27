@@ -1,5 +1,3 @@
-import type { IpcMainInvokeEvent } from 'electron';
-import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type {
     BergamotDownloadProgressEvent,
     BergamotModelListItem,
@@ -11,8 +9,11 @@ import {
     type BergamotDownloadProgress,
     type BergamotWorkerHost,
 } from '@yumeshelf/translator/bergamot';
-import { isAllowedWindowNavigation } from '../../window/navigation-guard';
-import type { RegisterIpcOptions } from '../types';
+import {
+    extractRedactedSanitizedCauseChain,
+    sanitizeAndRedactText,
+} from '../error-serializer';
+import type { ControllerIpcOptions } from '../types';
 
 const PROGRESS_THROTTLE_MS = 100;
 
@@ -26,13 +27,13 @@ export class BergamotIpcController {
     private readonly now: () => number;
     private beforeQuitBound = false;
 
-    constructor(private readonly options: RegisterIpcOptions) {
+    constructor(private readonly options: ControllerIpcOptions) {
         this.now = options.now ?? (() => performance.now());
     }
 
     public registerHandlers(): void {
-        const { ipcMain, bergamotModelManager, bergamotWorkerHost } = this.options;
-        if (!ipcMain) {
+        const { ipcRegistrar, bergamotModelManager, bergamotWorkerHost } = this.options;
+        if (!ipcRegistrar) {
             return;
         }
 
@@ -46,9 +47,8 @@ export class BergamotIpcController {
             this.beforeQuitBound = true;
         }
 
-        ipcMain.handle('save-editor:bergamot-list-models', async (event): Promise<BergamotModelListItem[]> => {
+        ipcRegistrar.handle('save-editor:bergamot-list-models', async (): Promise<BergamotModelListItem[]> => {
             const channel = 'save-editor:bergamot-list-models';
-            this.assertAllowedSenderFrame(event, channel);
             if (!bergamotModelManager) {
                 throw new Error('bergamot-model-manager-unavailable');
             }
@@ -59,11 +59,10 @@ export class BergamotIpcController {
             }
         });
 
-        ipcMain.handle(
+        ipcRegistrar.handle(
             'save-editor:bergamot-download-model',
             async (event, pairId: unknown): Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }> => {
                 const channel = 'save-editor:bergamot-download-model';
-                this.assertAllowedSenderFrame(event, channel);
                 const validPairId = this.assertValidPairId(pairId, channel);
                 if (!bergamotModelManager) {
                     throw new Error('bergamot-model-manager-unavailable');
@@ -127,7 +126,7 @@ export class BergamotIpcController {
                         emitProgress({ pairId: validPairId, status: 'cancelled' });
                         return { ok: false, cancelled: true };
                     }
-                    const safeMsg = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+                    const safeMsg = sanitizeAndRedactText(err instanceof Error ? err.message : String(err));
                     emitProgress({ pairId: validPairId, status: 'error', message: safeMsg });
                     this.logAndRethrow(channel, validPairId, err);
                 } finally {
@@ -138,11 +137,10 @@ export class BergamotIpcController {
             }
         );
 
-        ipcMain.handle(
+        ipcRegistrar.handle(
             'save-editor:bergamot-cancel-download',
-            async (event, pairId: unknown): Promise<{ cancelled: boolean }> => {
+            async (_event, pairId: unknown): Promise<{ cancelled: boolean }> => {
                 const channel = 'save-editor:bergamot-cancel-download';
-                this.assertAllowedSenderFrame(event, channel);
                 const validPairId = this.assertValidPairId(pairId, channel);
                 try {
                     const controller = this.activeDownloads.get(validPairId);
@@ -157,14 +155,13 @@ export class BergamotIpcController {
             }
         );
 
-        ipcMain.handle(
+        ipcRegistrar.handle(
             'save-editor:bergamot-delete-model',
             async (
-                event,
+                _event,
                 pairId: unknown
             ): Promise<{ models: BergamotModelListItem[]; runtimeStatus: BergamotRuntimeStatus }> => {
                 const channel = 'save-editor:bergamot-delete-model';
-                this.assertAllowedSenderFrame(event, channel);
                 const validPairId = this.assertValidPairId(pairId, channel);
                 if (!bergamotModelManager) {
                     throw new Error('bergamot-model-manager-unavailable');
@@ -198,9 +195,8 @@ export class BergamotIpcController {
             }
         );
 
-        ipcMain.handle('save-editor:bergamot-runtime-status', async (event): Promise<BergamotRuntimeStatus> => {
+        ipcRegistrar.handle('save-editor:bergamot-runtime-status', async (): Promise<BergamotRuntimeStatus> => {
             const channel = 'save-editor:bergamot-runtime-status';
-            this.assertAllowedSenderFrame(event, channel);
             try {
                 return this.toRuntimeStatus(bergamotWorkerHost);
             } catch (err: unknown) {
@@ -208,9 +204,8 @@ export class BergamotIpcController {
             }
         });
 
-        ipcMain.handle('save-editor:bergamot-unload', async (event): Promise<BergamotRuntimeStatus> => {
+        ipcRegistrar.handle('save-editor:bergamot-unload', async (): Promise<BergamotRuntimeStatus> => {
             const channel = 'save-editor:bergamot-unload';
-            this.assertAllowedSenderFrame(event, channel);
             try {
                 if (bergamotWorkerHost) {
                     await bergamotWorkerHost.unload();
@@ -238,33 +233,11 @@ export class BergamotIpcController {
         };
     }
 
-    private assertAllowedSenderFrame(event: IpcMainInvokeEvent | undefined, channel: string): void {
-        const frameUrl = event?.senderFrame?.url;
-        if (!frameUrl) {
-            return;
-        }
-        const allowedHtmlPath = this.options.paths?.indexHtmlPath ?? this.options.paths?.saveEditorHtmlPath;
-        const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-        if (!allowedHtmlPath && !devServerUrl) {
-            return;
-        }
-        if (
-            !isAllowedWindowNavigation(frameUrl, {
-                devServerUrl,
-                allowedHtmlPath,
-                platform: this.options.platform,
-            })
-        ) {
-            console.warn(`[IPC][${channel}] Rejected request from disallowed frame:`, sanitizeUserPaths(frameUrl));
-            throw new Error('disallowed-sender-frame');
-        }
-    }
-
     private assertValidPairId(pairId: unknown, channel: string): string {
         if (typeof pairId !== 'string' || !isValidPairId(pairId)) {
             console.warn(
                 `[IPC][${channel}] Invalid pairId:`,
-                typeof pairId === 'string' ? sanitizeUserPaths(pairId) : typeof pairId
+                typeof pairId === 'string' ? sanitizeAndRedactText(pairId) : typeof pairId
             );
             throw new Error('invalid-pair-id');
         }
@@ -272,12 +245,14 @@ export class BergamotIpcController {
     }
 
     private logAndRethrow(channel: string, pairId: unknown, err: unknown): never {
-        const safeMsg = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+        const safeMsg = sanitizeAndRedactText(err instanceof Error ? err.message : String(err));
+        const errorChain = extractRedactedSanitizedCauseChain(err);
         console.error(`[IPC][${channel}] Handler failed:`, {
-            pairId: typeof pairId === 'string' ? sanitizeUserPaths(pairId) : pairId,
+            pairId: typeof pairId === 'string' ? sanitizeAndRedactText(pairId) : pairId,
             error: safeMsg,
-            stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+            stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+            ...(errorChain.length > 1 ? { causeChain: errorChain.slice(1) } : {}),
         });
-        throw new Error(safeMsg, { cause: err });
+        throw err;
     }
 }

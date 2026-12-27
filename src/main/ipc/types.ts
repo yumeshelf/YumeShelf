@@ -1,4 +1,5 @@
 import type { App, BrowserWindow, Dialog, IpcMain, Shell } from 'electron';
+import type { IpcInvokeChannelMap, IpcSendChannelMap } from '../../shared/types/ipc';
 import type { BergamotModelManager, BergamotWorkerHost } from '@yumeshelf/translator/bergamot';
 import type { SaveEditorTranslationOrchestrator } from '@yumeshelf/translator';
 import type { AddonHostService } from '../addons/addon-host-service';
@@ -11,9 +12,27 @@ import type { PlaytimeSessionManager } from '../playtime-session-manager';
 import type { SaveEditorFolderResolver, SaveEditorService } from '../save-editor';
 import type { StartupServices } from '../startup';
 
+export interface IpcRegistrar {
+    handle<K extends keyof IpcInvokeChannelMap>(
+        channel: K,
+        handler: (
+            event: Electron.IpcMainInvokeEvent,
+            ...args: IpcInvokeChannelMap[K]['args']
+        ) => Promise<IpcInvokeChannelMap[K]['result']> | IpcInvokeChannelMap[K]['result']
+    ): void;
+    on<K extends keyof IpcSendChannelMap>(
+        channel: K,
+        listener: (
+            event: Electron.IpcMainEvent,
+            ...args: IpcSendChannelMap[K]
+        ) => void | Promise<void>
+    ): void;
+}
+
 export interface RegisterIpcOptions {
     app: App;
     ipcMain: IpcMain;
+    ipcRegistrar?: IpcRegistrar;
     shell?: Shell;
     dialog?: Dialog;
     fsPromises?: { writeFile: (filePath: string, data: string, encoding: BufferEncoding) => Promise<void> };
@@ -37,3 +56,7 @@ export interface RegisterIpcOptions {
     fetchFn?: typeof fetch;
     now?: () => number;
 }
+
+export type ControllerIpcOptions = Omit<RegisterIpcOptions, 'ipcRegistrar'> & {
+    readonly ipcRegistrar: IpcRegistrar;
+};

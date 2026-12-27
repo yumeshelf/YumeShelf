@@ -3,6 +3,7 @@ import * as fsSync from 'node:fs';
 import { BrowserWindow, Tray, Menu, ipcMain, session, shell, dialog, type App } from 'electron';
 import type { AppPathsInstance } from '../core/app-paths';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { assertAllowedSenderFrame, type SenderGuardOptions } from '../ipc/sender-guard';
 import { attachWindowNavigationGuard } from './navigation-guard';
 
 let tray: Tray | null = null;
@@ -12,6 +13,7 @@ let isQuitting = false;
 let mainWindow: BrowserWindow | null = null;
 let pathsConfig: AppPathsInstance | null = null;
 let electronApp: App | null = null;
+let senderGuardOptions: SenderGuardOptions | null = null;
 
 export function _resetMainWindowStateForTesting(): void {
     isQuitting = false;
@@ -21,6 +23,7 @@ export function _resetMainWindowStateForTesting(): void {
     mainWindow = null;
     pathsConfig = null;
     electronApp = null;
+    senderGuardOptions = null;
 }
 
 export function revealAndFocusWindow(win: BrowserWindow | null | undefined): boolean {
@@ -99,7 +102,12 @@ function updateTrayState(): void {
     }
 }
 
-ipcMain.on('set-minimize-to-tray', (_event, enabled) => {
+ipcMain.on('set-minimize-to-tray', (event, enabled) => {
+    try {
+        assertAllowedSenderFrame(event, 'set-minimize-to-tray', senderGuardOptions ?? undefined);
+    } catch {
+        return;
+    }
     minimizeToTray = !!enabled;
     updateTrayState();
 });
@@ -306,6 +314,12 @@ export function createMainWindow({
     mainWindow = win;
     pathsConfig = paths;
     electronApp = app;
+    senderGuardOptions = {
+        paths,
+        platform,
+        isPackaged: Boolean(app?.isPackaged),
+        devServerUrl: !app?.isPackaged ? devServerUrl : undefined,
+    };
     isHiddenToTray = shouldStartHiddenToTray;
 
     // Listen to visibility and close events to update tray
