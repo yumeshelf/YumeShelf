@@ -1,4 +1,8 @@
-import type { GlobalRunnerSettings } from '@yumeshelf/library';
+import type {
+  GamePlatform,
+  GameRunnerConfig,
+  LibraryConfig,
+} from '@yumeshelf/library';
 import type { SaveEditorTranslationConfig } from '@yumeshelf/translator/types';
 import type {
   AddonCleanOnExitGlobalMode,
@@ -10,6 +14,9 @@ export type {
   AddonCleanOnExitGlobalMode,
   GameAddonCleanOnExitOverride,
   GameAddonConfig,
+  GamePlatform,
+  GameRunnerConfig,
+  LibraryConfig,
   SaveEditorTranslationConfig,
 };
 
@@ -31,8 +38,15 @@ export interface GameEntry {
   dateAdded?: number;
   categoryIds?: string[];
   iconUrl?: string;
+  iconFit?: 'contain' | 'cover';
+  iconSource?: string;
   isRunning?: boolean;
   engine?: string | null;
+  sizeBytes?: number;
+  sizeMtime?: number;
+  manual?: boolean;
+  platform?: GamePlatform;
+  runnerConfig?: GameRunnerConfig;
   addons?: GameAddonConfig[];
   saveFolderOverride?: string | null;
   duplicateCount?: number;
@@ -51,23 +65,3 @@ export interface LibraryPathConfig {
 }
 
 export type LibraryPathsInput = string | string[] | LibraryPathConfig;
-
-export interface LibraryConfig extends LibraryPathConfig {
-  libraryPaths: string[];
-  libraryPath: string;
-  maxDepth: number;
-  autoLaunch: boolean | 'minimized';
-  minimizeToTray: boolean;
-  telemetryEnabled?: boolean;
-  exposeBetaOptions?: boolean;
-  titleDisplayMode?: 'metadata' | 'legacy_folder';
-  displayProductCodes?: boolean;
-  autoAllowLargeSaves?: boolean;
-  preferredLocale?: string;
-  folderAliases?: Record<string, string>;
-  saveEditorTranslation?: SaveEditorTranslationConfig;
-  addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
-  addonMarketplaceAutoFilterByEngine?: boolean;
-  addonShowIncompatibleByDefault?: boolean;
-  runnerSettings?: GlobalRunnerSettings;
-}

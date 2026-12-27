@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
-import type { ElectronAPI } from '../../shared/types/ipc';
+import type { AppUpdateStatusPayload, ElectronAPI } from '../../shared/types/ipc';
 import { ToastPill } from '../components/ToastPill';
 import {
   UpdateInstallOverlay,
@@ -47,31 +47,6 @@ export type AppUpdateNotification =
       readonly error: string;
     };
 
-export interface RawAppUpdatePayload {
-  phase:
-    | 'update-available'
-    | 'download-started'
-    | 'download-progress'
-    | 'download-ready'
-    | 'download-failed'
-    | 'install-preparing'
-    | 'install-deferred'
-    | 'install-handoff';
-  update?: {
-    releaseName?: string;
-    releaseNotes?: string;
-    releaseUrl?: string;
-    downloadable?: boolean;
-    downloadReady?: boolean;
-  };
-  progress?: number;
-  downloaded?: number;
-  total?: number;
-  bytesPerSecond?: number;
-  error?: string;
-  reason?: string;
-}
-
 export function clampProgress(val: unknown): number | undefined {
   if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
   return Math.max(0, Math.min(1, val));
@@ -79,7 +54,7 @@ export function clampProgress(val: unknown): number | undefined {
 
 export function parseAppUpdatePayload(raw: unknown): AppUpdateNotification | null {
   if (!raw || typeof raw !== 'object' || !('phase' in raw)) return null;
-  const payload = raw as RawAppUpdatePayload;
+  const payload = raw as AppUpdateStatusPayload;
   const update = payload.update;
   switch (payload.phase) {
     case 'update-available':
@@ -91,6 +66,12 @@ export function parseAppUpdatePayload(raw: unknown): AppUpdateNotification | nul
         downloadable: update?.downloadable !== false,
       };
     case 'download-started':
+      return {
+        phase: 'downloading',
+        releaseName: update?.releaseName,
+        releaseNotes: update?.releaseNotes,
+        releaseUrl: update?.releaseUrl,
+      };
     case 'download-progress': {
       const directProgress = clampProgress(payload.progress);
       const downloaded =

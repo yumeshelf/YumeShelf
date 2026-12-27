@@ -55,7 +55,7 @@ export interface LaunchInstallerOptions {
 }
 
 export interface PrepareInstallPhaseOptions {
-    phase: string;
+    phase: 'install-preparing' | 'install-deferred' | 'install-handoff';
     update: Partial<AppUpdateSummary>;
     logMessage?: string;
 }
