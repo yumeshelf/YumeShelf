@@ -467,13 +467,17 @@ describe('main-window hardening and crash recovery', () => {
     expect(handler).toBeTypeOf('function');
 
     // Before createMainWindow (senderGuardOptions === null): must fail closed
-    const allowedUrl = pathToFileURL(basePaths.indexHtmlPath).href;
+    const guardPaths = {
+      ...basePaths,
+      indexHtmlPath: path.resolve('/Projects/YumeShelf/dist/renderer/index.html'),
+    };
+    const allowedUrl = pathToFileURL(guardPaths.indexHtmlPath).href;
     handler!({ senderFrame: { url: allowedUrl } }, true);
     expect(warnSpy).toHaveBeenCalled();
 
     createMainWindow({
       app: createMockApp() as any,
-      paths: basePaths as any,
+      paths: guardPaths as any,
       launchedAfterUpdate: false,
       startMinimized: false,
     });

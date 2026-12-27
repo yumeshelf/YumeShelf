@@ -47,7 +47,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         const rawHandlers = new Map<string, (...args: any[]) => any>();
         const listeners = new Map<string, (...args: any[]) => any>();
         const appListeners = new Map<string, (...args: any[]) => any>();
-        const defaultSaveEditorHtml = path.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'save-editor.html');
+        const defaultSaveEditorHtml = path.resolve('/Projects/YumeShelf/dist/renderer/save-editor.html');
         const resolvedPaths = customOverrides.paths ?? {
             preloadPath: 'preload.js',
             mainWindowIconPath: 'icon.png',
@@ -2561,7 +2561,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
     describe('save-editor:export-json', () => {
         it('opens save dialog in the active save folder and writes exported JSON content', async () => {
             const handlers = new Map<string, (...args: any[]) => any>();
-            const exportHtmlPath = path.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'save-editor.html');
+            const exportHtmlPath = path.resolve('/Projects/YumeShelf/dist/renderer/save-editor.html');
             const exportAllowedUrl = pathToFileURL(exportHtmlPath).href;
             const ipcMain = {
                 handle: vi.fn((ch: string, fn: any) =>

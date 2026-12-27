@@ -780,7 +780,7 @@ describe('LibraryIpcController - GameRunnerService & launch-yume hardening', () 
         expect(resolveSpy).toHaveBeenCalledTimes(1);
         expect(mockPlaytimeSessionManager.launchTrackedGame).toHaveBeenCalledWith(
             'valid-fallback',
-            path.resolve(inLibraryExe),
+            await fs.realpath(inLibraryExe),
             expect.objectContaining({ command: fakeRunnerBin })
         );
     });
