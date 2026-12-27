@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -49,6 +52,16 @@ const EXPECTED_ROOT_EXPORTS: ReadonlyArray<readonly [string, string]> = [
   ['addPlaytime', 'function'],
   ['finalizeTrackedSession', 'function'],
   ['addManualGameCore', 'function'],
+  ['GameRunnerService', 'function'],
+  ['detectInstalledRunners', 'function'],
+  ['resolveGameLaunch', 'function'],
+  ['determineRunnerMode', 'function'],
+  ['ensurePosixExecutablePermissions', 'function'],
+  ['isLinuxExecutable', 'function'],
+  ['normalizeGlobalRunnerSettings', 'function'],
+  ['normalizeGameRunnerConfig', 'function'],
+  ['DEFAULT_GLOBAL_RUNNER_SETTINGS', 'object'],
+  ['MAX_CUSTOM_RUNNERS', 'number'],
 ];
 
 const EXPECTED_DIST_ARTIFACTS: readonly string[] = [
@@ -133,6 +146,114 @@ describe('@yumeshelf/library exports smoke & browser purity', () => {
         false,
         `${relPath} must not import node:* or bare Node built-in modules`
       );
+    }
+  });
+
+  it('forwards access(filePath, mode) on both native and injected fs branches in dist/node.{js,cjs}', async () => {
+    const esmNode = (await import('../dist/node.js')) as {
+      createNodeLibraryFileSystem: (impl?: Record<string, unknown> | null) => {
+        access?: (filePath: string, mode?: number) => Promise<void>;
+      };
+    };
+    const cjsNode = require('../dist/node.cjs') as typeof esmNode;
+
+    for (const [label, mod] of [
+      ['ESM', esmNode],
+      ['CJS', cjsNode],
+    ] as const) {
+      const calls: Array<{ args: unknown[] }> = [];
+      const injectedFs = mod.createNodeLibraryFileSystem({
+        async access(...args: unknown[]) {
+          calls.push({ args });
+        },
+      });
+      await injectedFs.access?.('/tmp/probe', fs.constants.X_OK);
+      await injectedFs.access?.('/tmp/probe', undefined);
+      assert.deepEqual(calls, [
+        { args: ['/tmp/probe', fs.constants.X_OK] },
+        { args: ['/tmp/probe'] },
+      ], `${label} injected access must forward mode only when defined`);
+
+      if (process.platform !== 'win32') {
+        const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'yume-lib-access-'));
+        const tmpFile = path.join(tmpDir, 'exec.bin');
+        try {
+          await fsPromises.writeFile(tmpFile, 'data', { mode: 0o644 });
+          const nativeFs = mod.createNodeLibraryFileSystem(null);
+          await nativeFs.access?.(tmpFile, undefined);
+          await assert.rejects(
+            () => nativeFs.access!(tmpFile, fs.constants.X_OK),
+            `${label} native access with X_OK must reject on non-executable file`
+          );
+          await fsPromises.chmod(tmpFile, 0o755);
+          await nativeFs.access?.(tmpFile, fs.constants.X_OK);
+        } finally {
+          await fsPromises.rm(tmpDir, { recursive: true, force: true });
+        }
+      }
+    }
+  });
+
+  it('supports clamped 2-argument numeric handle.read(offset, length) in dist/node.{js,cjs}', async () => {
+    const esmNode = (await import('../dist/node.js')) as {
+      createNodeLibraryFileSystem: (impl?: null) => {
+        open: (filePath: string, flags: string) => Promise<{
+          read: (offset: number, length: number) => Promise<{ bytesRead: number; buffer: Buffer }>;
+          close: () => Promise<void>;
+        }>;
+      };
+    };
+    const cjsNode = require('../dist/node.cjs') as typeof esmNode;
+
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'yume-lib-handle-'));
+    const tmpFile = path.join(tmpDir, 'bytes.bin');
+    const content = Buffer.from([0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0]);
+    try {
+      await fsPromises.writeFile(tmpFile, content);
+      for (const [label, mod] of [
+        ['ESM', esmNode],
+        ['CJS', cjsNode],
+      ] as const) {
+        const nodeFs = mod.createNodeLibraryFileSystem(null);
+        const handle = await nodeFs.open(tmpFile, 'r');
+        try {
+          const r0 = await handle.read(0, 8);
+          assert.equal(r0.bytesRead, 8, `${label} read(0, 8) bytesRead`);
+          assert.deepEqual(
+            r0.buffer.subarray(0, r0.bytesRead),
+            content.subarray(0, 8),
+            `${label} read(0, 8) content`
+          );
+
+          const r4 = await handle.read(4, 4);
+          assert.equal(r4.bytesRead, 4, `${label} read(4, 4) bytesRead`);
+          assert.deepEqual(
+            r4.buffer.subarray(0, r4.bytesRead),
+            content.subarray(4, 8),
+            `${label} read(4, 4) content`
+          );
+
+          const rNeg = await handle.read(-1, 4);
+          assert.equal(rNeg.bytesRead, 4, `${label} read(-1, 4) bytesRead`);
+          assert.deepEqual(
+            rNeg.buffer.subarray(0, rNeg.bytesRead),
+            content.subarray(0, 4),
+            `${label} read(-1, 4) clamps position to 0`
+          );
+
+          const rNaN = await handle.read(Number.NaN, 4);
+          assert.equal(rNaN.bytesRead, 4, `${label} read(NaN, 4) bytesRead`);
+          assert.deepEqual(
+            rNaN.buffer.subarray(0, rNaN.bytesRead),
+            content.subarray(0, 4),
+            `${label} read(NaN, 4) clamps position to 0`
+          );
+        } finally {
+          await handle.close();
+        }
+      }
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });
