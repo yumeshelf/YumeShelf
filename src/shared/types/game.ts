@@ -1,6 +1,8 @@
 import type {
+  AppUpdatesMode,
   GamePlatform,
   GameRunnerConfig,
+  LanguagePackUpdatesMode,
   LibraryConfig,
 } from '@yumeshelf/library';
 import type { SaveEditorTranslationConfig } from '@yumeshelf/translator/types';
@@ -12,10 +14,12 @@ import type {
 
 export type {
   AddonCleanOnExitGlobalMode,
+  AppUpdatesMode,
   GameAddonCleanOnExitOverride,
   GameAddonConfig,
   GamePlatform,
   GameRunnerConfig,
+  LanguagePackUpdatesMode,
   LibraryConfig,
   SaveEditorTranslationConfig,
 };

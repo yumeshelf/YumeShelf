@@ -13,7 +13,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Add Validated `appUpdatesMode` & `languagePackUpdatesMode` to `@yumeshelf/library` `LibraryConfig`**:
+- [x] 1. **Add Validated `appUpdatesMode` & `languagePackUpdatesMode` to `@yumeshelf/library` `LibraryConfig`**:
   - **Files:**
     - **[MODIFY]** [`packages/yume-library/src/schema/types.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-library/src/schema/types.ts)
     - **[MODIFY]** [`packages/yume-library/src/catalog/config-manager.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-library/src/catalog/config-manager.ts)
@@ -84,7 +84,7 @@ planned
   - Verify `SettingsModal.test.tsx`: `#app-updates-select` and `#lang-pack-updates-select` initialize from `currentLibraryConfig`, persist via `updateLibraryConfig`, and update store (using `await waitFor(...)` after `fireEvent.change(...)` since the handlers are now async). Add deferred-promise tests (mirroring `SettingsModal.test.tsx:1104-1131`, no fake timers) verifying: (a) rapid sequential changes (`notify -> automatic` deferred `#1`, then `-> off` deferred `#2` resolves first, then `#1` settles — testing **both** `#1 resolves` and `#1 rejects` inside `await act(async () => { settle1(...); await Promise.resolve(); })`) keep `'off'` selected with zero stale rollback or error toast; (b) single rejection reverts the select to `store.getSnapshot().currentLibraryConfig`'s persisted value, leaves `store.getSnapshot().currentLibraryConfig` unchanged, and displays a sanitized error toast; and (c) unavailable/`undefined` `api.updateLibraryConfig` handles cleanly without throwing.
 
 ## Acceptance Criteria
-- [ ] `appUpdatesMode` (`'automatic' | 'notify' | 'off'`, default `'notify'`) and `languagePackUpdatesMode` (`'automatic' | 'notify' | 'off'`, default `'automatic'`) are validated and persisted in `@yumeshelf/library` `LibraryConfig`.
+- [x] `appUpdatesMode` (`'automatic' | 'notify' | 'off'`, default `'notify'`) and `languagePackUpdatesMode` (`'automatic' | 'notify' | 'off'`, default `'automatic'`) are validated and persisted in `@yumeshelf/library` `LibraryConfig`.
 - [ ] Main startup enforces persisted modes on every launch, forwards `deferredAppUpdateInstall` to suppress checks during pending installs (falling back to `'notify'`/`'automatic'` if `resolveLibraryConfig()` rejects on deferred install while rethrowing on non-deferred boot), and auto-triggers `startBackgroundDownload()` when `appUpdatesMode === 'automatic'` detects a downloadable update.
 - [ ] Legacy `yumeshelf_app_updates_pref` and `yumeshelf_language_pack_updates_pref` values migrate idempotently (with `.trim().toLowerCase()`, corrupt-only cleanup, and cancellation guard) before `bootstrapApp` on first boot, and Settings -> Updates controls persist directly to backend `LibraryConfig` with unchanged UXUI.
 - [ ] Execute automated verification command: `npm run build:main && npm run build:preload && npm run build:vite && npm run typecheck && npm run test:library && npm run test:unit`.
