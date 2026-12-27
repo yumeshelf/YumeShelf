@@ -132,7 +132,6 @@ export function createMainWindowController(
     const BrowserWindowCtor = deps?.BrowserWindow ?? ElectronBrowserWindow;
     const TrayCtor = deps?.Tray ?? ElectronTray;
     const MenuApi = deps?.Menu ?? ElectronMenu;
-    const targetSession = (deps?.session ?? electronSession).defaultSession;
     const shellApi = deps?.shell ?? electronShell;
     const dialogApi = deps?.dialog ?? electronDialog;
 
@@ -263,6 +262,7 @@ export function createMainWindowController(
             !app.isPackaged && devServerUrl ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'";
 
         // Dynamic Content Security Policy (SEC-06)
+        const targetSession = (deps?.session ?? electronSession).defaultSession;
         if (!cspInstalledSessions.has(targetSession)) {
             targetSession.webRequest.onHeadersReceived((details, callback) => {
                 callback({

@@ -36,7 +36,25 @@ import {
 } from './main-window';
 
 interface MockWindowHarness {
-  win: Record<string, ReturnType<typeof vi.fn>> & {
+  win: {
+    isDestroyed: ReturnType<typeof vi.fn>;
+    isMinimized: ReturnType<typeof vi.fn>;
+    isVisible: ReturnType<typeof vi.fn>;
+    isFocused: ReturnType<typeof vi.fn>;
+    restore: ReturnType<typeof vi.fn>;
+    show: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
+    hide: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+    minimize: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+    removeMenu: ReturnType<typeof vi.fn>;
+    setMenuBarVisibility: ReturnType<typeof vi.fn>;
+    setTitle: ReturnType<typeof vi.fn>;
+    loadURL: ReturnType<typeof vi.fn>;
+    loadFile: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    once: ReturnType<typeof vi.fn>;
     webContents: {
       on: ReturnType<typeof vi.fn>;
       setWindowOpenHandler: ReturnType<typeof vi.fn>;

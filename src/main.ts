@@ -27,14 +27,17 @@ import { createLibraryState } from './main/library-state';
 import { createPlaytimeSessionManager } from './main/playtime-session-manager';
 import { resolveGameSaveFolder, type EngineLogger } from '@yumeshelf/engine';
 import { createStartupServices } from './main/startup';
-import { startMainRuntime, attachProcessDiagnostics, createBeforeQuitFlushHandler } from './main/window/app-lifecycle';
+import {
+    startMainRuntime,
+    attachProcessDiagnostics,
+    attachMacActivateHandler,
+    createBeforeQuitFlushHandler,
+} from './main/window/app-lifecycle';
 import { AddonCredentialVault } from './main/addons/addon-credential-vault';
 import { AddonHostService } from './main/addons/addon-host-service';
 import { createStatusBroadcaster } from './main/window/broadcast-status';
 import {
-    createMainWindow,
-    focusMainWindow,
-    isMainWindowFocused,
+    createMainWindowController,
     logStartupDiagnostics,
 } from './main/window/main-window';
 import { createSaveEditorService, sanitizeLoggerContext } from './main/save-editor';
@@ -67,8 +70,10 @@ if (!isSingleInstance) {
     process.exit(0);
 }
 
+const mainWindowController = createMainWindowController();
+
 app.on('second-instance', () => {
-    focusMainWindow();
+    mainWindowController.focusMainWindow();
 });
 
 applyVersionOverride(app);
@@ -80,9 +85,9 @@ const paths = createAppPaths(app, __dirname);
 
 const systemNotificationService = createSystemNotificationService({
     Notification,
-    isWindowFocused: () => BrowserWindow.getFocusedWindow() !== null || isMainWindowFocused(),
+    isWindowFocused: () => BrowserWindow.getFocusedWindow() !== null || mainWindowController.isMainWindowFocused(),
     onActivateFallback: () => {
-        focusMainWindow();
+        mainWindowController.focusMainWindow();
     },
 });
 
@@ -158,7 +163,7 @@ const startupServices = createStartupServices({
             iconPath: paths.mainWindowIconPath,
             suppressIfFocused: true,
             onClick: () => {
-                focusMainWindow();
+                mainWindowController.focusMainWindow();
             },
         });
     },
@@ -343,7 +348,14 @@ app.whenReady()
             logStartupDiagnostics,
             paths,
             registerMainIpc,
-            createMainWindow
+            createMainWindow: (options) => mainWindowController.createMainWindow(options),
+            onSetMinimizeToTray: (enabled) => mainWindowController.setMinimizeToTray(enabled),
+        });
+        attachMacActivateHandler({
+            app,
+            browserWindow: BrowserWindow,
+            mainWindowController,
+            paths,
         });
     })
     .catch((err: unknown) => {

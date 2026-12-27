@@ -5,14 +5,16 @@ import type { AddonHostService } from '../addons/addon-host-service';
 import type { AppUpdateServices } from '../app-updates';
 import type { CategoryStateService } from '../category-state';
 import type { AppPathsInstance } from '../core/app-paths';
+import { readInitialStartupConfig } from '../core/startup-config';
 import type { IconPipeline } from '../icon-pipeline/service';
+import { createIpcRegistrar } from '../ipc/router';
 import type { RegisterIpcOptions } from '../ipc/types';
 import type { LanguagePackServices } from '../language-packs/service';
 import type { LibraryStateService } from '../library-state';
 import type { PlaytimeSessionManager } from '../playtime-session-manager';
 import type { SaveEditorFolderResolver, SaveEditorService } from '../save-editor';
 import type { StartupServices } from '../startup';
-import type { CreateMainWindowOptions } from './main-window';
+import type { CreateMainWindowOptions, MainWindowController } from './main-window';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 
 export function attachProcessDiagnostics(app: Pick<App, 'on'>): void {
@@ -33,6 +35,47 @@ export function isPostUpdateRelaunch(argv: readonly string[] = process.argv): bo
     return argv.includes('--updated');
 }
 
+export interface AttachMacActivateHandlerOptions {
+    app: App;
+    browserWindow: Pick<typeof BrowserWindow, 'getAllWindows'>;
+    mainWindowController: Pick<
+        MainWindowController,
+        'isQuitting' | 'isHiddenToTray' | 'focusMainWindow' | 'createMainWindow'
+    >;
+    paths: AppPathsInstance;
+    platform?: NodeJS.Platform;
+}
+
+export function attachMacActivateHandler({
+    app,
+    browserWindow,
+    mainWindowController,
+    paths,
+    platform = process.platform,
+}: AttachMacActivateHandlerOptions): void {
+    if (platform !== 'darwin') {
+        return;
+    }
+
+    app.on('activate', () => {
+        if (mainWindowController.isQuitting()) {
+            return;
+        }
+        if (mainWindowController.isHiddenToTray()) {
+            mainWindowController.focusMainWindow();
+            return;
+        }
+        if (browserWindow.getAllWindows().length === 0) {
+            mainWindowController.createMainWindow({
+                app,
+                paths,
+                launchedAfterUpdate: false,
+                startMinimized: false,
+            });
+        }
+    });
+}
+
 export interface MainRuntimeConfig {
     app: App;
     appUpdateServices: AppUpdateServices;
@@ -41,7 +84,7 @@ export interface MainRuntimeConfig {
     ipcMain: IpcMain;
     languagePackServices: LanguagePackServices;
     libraryState: LibraryStateService;
-    logStartupDiagnostics: (app: App) => void;
+    logStartupDiagnostics: (app: App) => Promise<void> | void;
     paths: AppPathsInstance;
     playtimeSessionManager: PlaytimeSessionManager;
     registerMainIpc: (options: RegisterIpcOptions) => void;
@@ -54,6 +97,7 @@ export interface MainRuntimeConfig {
     shell: Shell;
     startupServices: StartupServices;
     createMainWindow: (options: CreateMainWindowOptions) => BrowserWindow | void;
+    onSetMinimizeToTray?: (enabled: boolean) => void;
     readonly argv?: readonly string[];
 }
 
@@ -78,10 +122,12 @@ export async function startMainRuntime({
     shell,
     startupServices,
     createMainWindow,
+    onSetMinimizeToTray,
     argv = process.argv
 }: MainRuntimeConfig): Promise<void> {
     iconPipeline.registerProtocolHandler();
-    logStartupDiagnostics(app);
+    await logStartupDiagnostics(app);
+    const initialStartupConfig = await readInitialStartupConfig(paths.dbFile);
 
     if (addonHostService) {
         await addonHostService.recoverOnStartup().catch((err: unknown) => {
@@ -109,22 +155,26 @@ export async function startMainRuntime({
         addonHostService,
         startupServices,
         defaultGamesDir: paths.defaultGamesDir,
-        paths
+        paths,
+        initialAutoLaunch: initialStartupConfig.autoLaunch,
+        onSetMinimizeToTray,
+    });
+    const iconRegistrar = createIpcRegistrar(ipcMain, {
+        paths,
+        platform: process.platform,
+        isPackaged: Boolean(app?.isPackaged),
+        devServerUrl: !app?.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined,
     });
     iconPipeline.registerIpcHandler({
-        senderGuardOptions: {
-            paths,
-            platform: process.platform,
-            isPackaged: Boolean(app?.isPackaged),
-            devServerUrl: !app?.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined,
-        },
+        registerInvoke: iconRegistrar.handle,
     });
 
     const launchedAfterUpdate = isPostUpdateRelaunch(argv);
     createMainWindow({
         app,
         paths,
-        launchedAfterUpdate
+        launchedAfterUpdate,
+        initialMinimizeToTray: initialStartupConfig.minimizeToTray,
     });
 
     if (addonHostService && typeof addonHostService.processPendingMigratedAddons === 'function') {
