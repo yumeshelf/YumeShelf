@@ -99,6 +99,9 @@ describe('createAppPaths', () => {
       'C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\install-handoff.ini',
       'C:\\Users\\alice\\AppData\\Roaming\\yumeshelf\\install-handoff.ini',
     ]);
+    expect(paths.trayIconPath).toBe(
+      'C:\\Program Files\\YumeShelf\\resources\\app.asar\\assets\\yumeshelf_tray.ico'
+    );
     expect(paths.localLanguagePackRoot).toBeNull();
     expect(paths.localLanguagePackManifestFile).toBeNull();
     expect(paths.localLanguagePacksDir).toBeNull();
@@ -124,6 +127,7 @@ describe('createAppPaths', () => {
       paths.playtimeHelperLogFile,
       paths.builtInLocalesDir,
       paths.mainWindowIconPath,
+      paths.trayIconPath,
       paths.preloadPath,
       paths.indexHtmlPath,
       paths.saveEditorHtmlPath,
@@ -180,6 +184,9 @@ describe('createAppPaths', () => {
         `${appData}/YumeShelf/install-handoff.ini`,
         `${appData}/yumeshelf/install-handoff.ini`,
       ]);
+      expect(paths.trayIconPath).toBe(
+        path.posix.join(sourceRootDir, '..', 'assets', 'yumeshelf_tray_64.png')
+      );
       expect(paths.localLanguagePackRoot).toBeNull();
       expect(paths.localLanguagePackManifestFile).toBeNull();
       expect(paths.localLanguagePacksDir).toBeNull();
@@ -205,6 +212,7 @@ describe('createAppPaths', () => {
         paths.playtimeHelperLogFile,
         paths.builtInLocalesDir,
         paths.mainWindowIconPath,
+      paths.trayIconPath,
         paths.preloadPath,
         paths.indexHtmlPath,
         paths.saveEditorHtmlPath,

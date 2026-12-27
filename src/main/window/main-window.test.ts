@@ -151,6 +151,7 @@ describe('main-window hardening and crash recovery', () => {
 
   const basePaths = {
     mainWindowIconPath: path.join('D:', 'Projects', 'YumeShelf', 'assets', 'icon.png'),
+    trayIconPath: path.join('D:', 'Projects', 'YumeShelf', 'assets', 'yumeshelf_tray.ico'),
     preloadPath: path.join('D:', 'Projects', 'YumeShelf', 'dist', 'preload.js'),
     indexHtmlPath: path.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'index.html'),
   };
@@ -392,6 +393,7 @@ describe('main-window hardening and crash recovery', () => {
     );
     expect(mocks.mockWin.minimize).not.toHaveBeenCalled();
     expect(mocks.TrayMock).toHaveBeenCalledTimes(1);
+    expect(mocks.TrayMock).toHaveBeenCalledWith(basePaths.trayIconPath);
 
     // Double-click tray restores window and destroys tray
     mocks.mockWin.isMinimized.mockReturnValue(true);
