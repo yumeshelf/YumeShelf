@@ -18,9 +18,11 @@ import { isSensitiveLogKey, safeLog, type LibraryLogger } from '../logger.js';
 import { isStrictPlainObject, normalizeGlobalRunnerSettings } from '../runner/types.js';
 import { canonicalizeStoredGames } from '../schema/migrations.js';
 import type {
+  AppUpdatesMode,
   ArchivedGameRecord,
   CategoryStatePort,
   HiddenGameRecord,
+  LanguagePackUpdatesMode,
   LibraryConfig,
   LibraryDatabase,
   StoredGameRecord,
@@ -54,8 +56,21 @@ const PERMISSIBLE_CONFIG_KEYS = new Set<string>([
   'addonCleanOnExitMode',
   'addonMarketplaceAutoFilterByEngine',
   'addonShowIncompatibleByDefault',
+  'appUpdatesMode',
+  'languagePackUpdatesMode',
   'runnerSettings',
 ]);
+
+const ALLOWED_UPDATE_MODES = new Set<string>(['automatic', 'notify', 'off']);
+
+function normalizeUpdateMode<T extends AppUpdatesMode | LanguagePackUpdatesMode>(
+  value: unknown,
+  fallback: T
+): T {
+  if (typeof value !== 'string') return fallback;
+  const normalized = value.trim().toLowerCase();
+  return (ALLOWED_UPDATE_MODES.has(normalized) ? normalized : fallback) as T;
+}
 
 export interface FolderPickerOptions {
   readonly properties?: readonly string[];
@@ -237,6 +252,11 @@ export function normalizeLibraryConfigShape(
       typeof base.addonShowIncompatibleByDefault === 'boolean'
         ? base.addonShowIncompatibleByDefault
         : false,
+    appUpdatesMode: normalizeUpdateMode<AppUpdatesMode>(base.appUpdatesMode, 'notify'),
+    languagePackUpdatesMode: normalizeUpdateMode<LanguagePackUpdatesMode>(
+      base.languagePackUpdatesMode,
+      'automatic'
+    ),
     ...(runnerSettings !== undefined ? { runnerSettings } : {}),
   };
 }

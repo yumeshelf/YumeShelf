@@ -2,10 +2,11 @@ import {
   BrowserWindow as electronBrowserWindow,
   dialog as electronDialog,
   shell as electronShell,
-  type IpcMainInvokeEvent,
 } from 'electron';
 import {
+  AddonError,
   isAddonError,
+  ShimFileCollisionError,
   validateHttpOrHttpsUrl,
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
@@ -31,8 +32,11 @@ import type {
 import { MAX_CREDENTIAL_VALUE_CHARS } from '../../addons/addon-credential-vault';
 import type { AddonHostService } from '../../addons/addon-host-service';
 import { isSafeRecordKey } from '../../../shared/object-guards';
-import { isAllowedWindowNavigation } from '../../window/navigation-guard';
-import type { RegisterIpcOptions } from '../types';
+import {
+  extractRedactedSanitizedCauseChain,
+  sanitizeAndRedactText,
+} from '../error-serializer';
+import type { ControllerIpcOptions } from '../types';
 
 function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -57,9 +61,9 @@ const MAX_TASK_INPUT_STRING_CHARS = 4096;
 function sanitizeTaskEventForBroadcast(event: AddonTaskEvent): AddonTaskEvent {
   const { task } = event;
   if (task.status === 'running') {
-    const safeStep = typeof task.step === 'string' ? sanitizeUserPaths(task.step) : task.step;
+    const safeStep = typeof task.step === 'string' ? sanitizeAndRedactText(task.step) : task.step;
     const safeGameName =
-      typeof task.gameName === 'string' ? sanitizeUserPaths(task.gameName) : task.gameName;
+      typeof task.gameName === 'string' ? sanitizeAndRedactText(task.gameName) : task.gameName;
     if (safeStep === task.step && safeGameName === task.gameName) {
       return event;
     }
@@ -73,9 +77,9 @@ function sanitizeTaskEventForBroadcast(event: AddonTaskEvent): AddonTaskEvent {
     };
   }
   if (task.status === 'failed') {
-    const safeErrorMessage = sanitizeUserPaths(task.errorMessage);
+    const safeErrorMessage = sanitizeAndRedactText(task.errorMessage);
     const safeGameName =
-      typeof task.gameName === 'string' ? sanitizeUserPaths(task.gameName) : task.gameName;
+      typeof task.gameName === 'string' ? sanitizeAndRedactText(task.gameName) : task.gameName;
     if (safeErrorMessage === task.errorMessage && safeGameName === task.gameName) {
       return event;
     }
@@ -89,7 +93,7 @@ function sanitizeTaskEventForBroadcast(event: AddonTaskEvent): AddonTaskEvent {
     };
   }
   if (typeof task.gameName === 'string') {
-    const safeGameName = sanitizeUserPaths(task.gameName);
+    const safeGameName = sanitizeAndRedactText(task.gameName);
     if (safeGameName !== task.gameName) {
       return {
         ...event,
@@ -106,19 +110,18 @@ function sanitizeTaskEventForBroadcast(event: AddonTaskEvent): AddonTaskEvent {
 export class AddonsIpcController {
   private unsubscribeTaskEvents: (() => void) | null = null;
 
-  constructor(private readonly options: RegisterIpcOptions) {}
+  constructor(private readonly options: ControllerIpcOptions) {}
 
   public registerHandlers(): void {
-    const { ipcMain } = this.options;
-    if (!ipcMain) {
+    const { ipcRegistrar } = this.options;
+    if (!ipcRegistrar) {
       return;
     }
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:list-catalog',
       async (event, rawArg?: unknown): Promise<AddonCatalogIpcResult> => {
         const channel = 'addons:list-catalog';
-        this.assertAllowedSenderFrame(event, channel);
         let parsedGameKey: string | undefined;
         try {
           const service = this.requireAddonHostService();
@@ -138,11 +141,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:list-installed',
       async (event): Promise<InstalledAddonRecord[]> => {
         const channel = 'addons:list-installed';
-        this.assertAllowedSenderFrame(event, channel);
         try {
           const service = this.requireAddonHostService();
           return await service.listInstalled();
@@ -152,11 +154,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:list-for-game',
       async (event, rawArg: unknown): Promise<GameAddonCompatibilityIpcEntry[]> => {
         const channel = 'addons:list-for-game';
-        this.assertAllowedSenderFrame(event, channel);
         const candidateKey = isStrictPlainObject(rawArg) ? rawArg.gameKey : rawArg;
         try {
           const validGameKey = this.assertValidGameKey(candidateKey);
@@ -168,11 +169,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:install',
       async (event, rawArg: unknown): Promise<InstalledAddonRecord> => {
         const channel = 'addons:install';
-        this.assertAllowedSenderFrame(event, channel);
         const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
           const validAddonId = this.assertValidAddonId(candidateAddonId);
@@ -196,11 +196,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:import-archive',
       async (event, ...extraArgs: unknown[]): Promise<AddonImportArchiveIpcResult> => {
         const channel = 'addons:import-archive';
-        this.assertAllowedSenderFrame(event, channel);
         try {
           if (extraArgs.some((arg) => arg !== undefined)) {
             throw new Error('addons:import-archive does not accept renderer arguments');
@@ -229,7 +228,7 @@ export class AddonsIpcController {
               : await dialogImpl.showOpenDialog(dialogOptions);
           } catch (dialogErr: unknown) {
             console.warn('[IPC][addons:import-archive] Dialog open failed:', {
-              errorChain: extractSanitizedCauseChain(dialogErr),
+              errorChain: extractRedactedSanitizedCauseChain(dialogErr),
             });
             return { canceled: true };
           }
@@ -252,11 +251,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:has-data',
       async (event, rawArg: unknown): Promise<boolean> => {
         const channel = 'addons:has-data';
-        this.assertAllowedSenderFrame(event, channel);
         const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
           const validAddonId = this.assertValidAddonId(candidateAddonId);
@@ -268,11 +266,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:uninstall',
       async (event, rawArg: unknown, rawOptions?: unknown): Promise<{ ok: true }> => {
         const channel = 'addons:uninstall';
-        this.assertAllowedSenderFrame(event, channel);
         const isPayloadObj = rawOptions === undefined && isStrictPlainObject(rawArg);
         const candidateAddonId = isPayloadObj ? rawArg.addonId : rawArg;
         try {
@@ -315,11 +312,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:set-pin',
       async (event, arg1: unknown, arg2?: unknown): Promise<InstalledAddonRecord[]> => {
         const channel = 'addons:set-pin';
-        this.assertAllowedSenderFrame(event, channel);
         let rawAddonId: unknown;
         let rawPinned: unknown;
         if (arg2 !== undefined) {
@@ -342,11 +338,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:set-auto-update',
       async (event, arg1: unknown, arg2?: unknown): Promise<InstalledAddonRecord[]> => {
         const channel = 'addons:set-auto-update';
-        this.assertAllowedSenderFrame(event, channel);
         let rawAddonId: unknown;
         let rawAutoUpdate: unknown;
         if (arg2 !== undefined) {
@@ -369,11 +364,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:pick-external-executable',
       async (event, rawArg: unknown): Promise<AddonPickExternalExecutableIpcResult> => {
         const channel = 'addons:pick-external-executable';
-        this.assertAllowedSenderFrame(event, channel);
         const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
           const validAddonId = this.assertValidAddonId(candidateAddonId);
@@ -415,7 +409,7 @@ export class AddonsIpcController {
           } catch (dialogErr: unknown) {
             console.warn('[IPC][addons:pick-external-executable] Dialog open failed:', {
               addonId: sanitizeUserPaths(validAddonId),
-              errorChain: extractSanitizedCauseChain(dialogErr),
+              errorChain: extractRedactedSanitizedCauseChain(dialogErr),
             });
             return { cancelled: true };
           }
@@ -442,11 +436,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:clear-external-executable',
       async (event, rawArg: unknown): Promise<InstalledAddonRecord[]> => {
         const channel = 'addons:clear-external-executable';
-        this.assertAllowedSenderFrame(event, channel);
         const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
           const validAddonId = this.assertValidAddonId(candidateAddonId);
@@ -458,11 +451,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:set-game-config',
       async (event, arg1: unknown, arg2?: unknown): Promise<GameAddonConfig[]> => {
         const channel = 'addons:set-game-config';
-        this.assertAllowedSenderFrame(event, channel);
         let rawGameKey: unknown;
         let rawConfig: unknown;
         if (arg2 !== undefined) {
@@ -484,11 +476,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:remove-game-config',
       async (event, arg1: unknown, arg2?: unknown): Promise<GameAddonConfig[]> => {
         const channel = 'addons:remove-game-config';
-        this.assertAllowedSenderFrame(event, channel);
         let rawGameKey: unknown;
         let rawAddonId: unknown;
         if (arg2 !== undefined) {
@@ -509,11 +500,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:get-doc',
       async (event, arg1: unknown, arg2?: unknown): Promise<string | null> => {
         const channel = 'addons:get-doc';
-        this.assertAllowedSenderFrame(event, channel);
         let rawAddonId: unknown;
         let rawDocType: unknown;
         if (arg2 !== undefined) {
@@ -543,11 +533,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'sent-requests:list',
       async (event): Promise<SentRequestRecord[]> => {
         const channel = 'sent-requests:list';
-        this.assertAllowedSenderFrame(event, channel);
         try {
           const service = this.requireAddonHostService();
           return await service.listSentRequests();
@@ -557,11 +546,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'sent-requests:create',
       async (event, rawPayload: unknown): Promise<CreateSentRequestIpcResult> => {
         const channel = 'sent-requests:create';
-        this.assertAllowedSenderFrame(event, channel);
         try {
           const validatedInput = this.validateCreateSentRequestInput(rawPayload);
           const service = this.requireAddonHostService();
@@ -578,7 +566,7 @@ export class AddonsIpcController {
           } catch (openErr: unknown) {
             console.warn(
               '[IPC][sent-requests:create] Failed to open external GitHub draft URL:',
-              sanitizeUserPaths(openErr instanceof Error ? openErr.message : String(openErr))
+              sanitizeAndRedactText(openErr instanceof Error ? openErr.message : String(openErr))
             );
           }
 
@@ -593,11 +581,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'sent-requests:update-issue-url',
       async (event, arg1: unknown, arg2?: unknown): Promise<SentRequestRecord> => {
         const channel = 'sent-requests:update-issue-url';
-        this.assertAllowedSenderFrame(event, channel);
         let rawId: unknown;
         let rawIssueUrl: unknown;
         if (arg2 !== undefined) {
@@ -621,11 +608,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'sent-requests:delete',
       async (event, rawArg: unknown): Promise<{ deleted: boolean }> => {
         const channel = 'sent-requests:delete';
-        this.assertAllowedSenderFrame(event, channel);
         const rawId = isStrictPlainObject(rawArg) ? rawArg.id : rawArg;
         try {
           if (!isValidSafeNonEmptyKey(rawId)) {
@@ -640,11 +626,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:credentials-status',
       async (event, rawArg: unknown): Promise<AddonCredentialsStatusIpcResult> => {
         const channel = 'addons:credentials-status';
-        this.assertAllowedSenderFrame(event, channel);
         const rawAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
           const validAddonId = this.assertValidAddonId(rawAddonId);
@@ -656,11 +641,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:credentials-set',
       async (event, arg1: unknown, arg2?: unknown, arg3?: unknown): Promise<void> => {
         const channel = 'addons:credentials-set';
-        this.assertAllowedSenderFrame(event, channel);
         let rawAddonId: unknown;
         let rawKey: unknown;
         let rawValue: unknown;
@@ -689,16 +673,18 @@ export class AddonsIpcController {
           await service.setAddonCredential(validAddonId, rawKey, rawValue);
         } catch (err: unknown) {
           // Never log rawValue in error metadata
-          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+          this.logAndRethrow(channel, {
+            addonId: rawAddonId,
+            secrets: typeof rawValue === 'string' ? [rawValue] : undefined,
+          }, err);
         }
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:credentials-delete',
       async (event, arg1: unknown, arg2?: unknown): Promise<void> => {
         const channel = 'addons:credentials-delete';
-        this.assertAllowedSenderFrame(event, channel);
         let rawAddonId: unknown;
         let rawKey: unknown;
         if (arg2 !== undefined) {
@@ -721,11 +707,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:task-run',
       async (event, rawPayload: unknown): Promise<AddonTaskRecord> => {
         const channel = 'addons:task-run';
-        this.assertAllowedSenderFrame(event, channel);
         const rawGameKey = isStrictPlainObject(rawPayload) ? rawPayload.gameKey : undefined;
         const rawAddonId = isStrictPlainObject(rawPayload) ? rawPayload.addonId : undefined;
         try {
@@ -738,11 +723,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:task-cancel',
       async (event, rawArg: unknown): Promise<boolean> => {
         const channel = 'addons:task-cancel';
-        this.assertAllowedSenderFrame(event, channel);
         let rawTaskId: unknown;
         if (isStrictPlainObject(rawArg)) {
           rawTaskId = rawArg.taskId;
@@ -771,11 +755,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:task-list',
       async (event): Promise<AddonTaskListSnapshot> => {
         const channel = 'addons:task-list';
-        this.assertAllowedSenderFrame(event, channel);
         try {
           const service = this.requireAddonHostService();
           return service.listAddonTasks();
@@ -785,11 +768,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:list-items',
       async (event, rawArg: unknown): Promise<GameAddonItemsSnapshot> => {
         const channel = 'addons:list-items';
-        this.assertAllowedSenderFrame(event, channel, { failClosed: true });
         let rawGameKey: unknown;
         let rawAddonId: unknown;
         try {
@@ -813,11 +795,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:delete-item',
       async (event, rawArg: unknown): Promise<GameAddonItemsDeleteResult> => {
         const channel = 'addons:delete-item';
-        this.assertAllowedSenderFrame(event, channel, { failClosed: true });
         let rawGameKey: unknown;
         let rawAddonId: unknown;
         let rawCategoryId: unknown;
@@ -856,11 +837,10 @@ export class AddonsIpcController {
       }
     );
 
-    ipcMain.handle(
+    ipcRegistrar.handle(
       'addons:clean-deployed',
       async (event, rawArg: unknown): Promise<GameAddonItemsSnapshot> => {
         const channel = 'addons:clean-deployed';
-        this.assertAllowedSenderFrame(event, channel, { failClosed: true });
         let rawGameKey: unknown;
         let rawAddonId: unknown;
         try {
@@ -899,45 +879,6 @@ export class AddonsIpcController {
       throw new Error('addon-host-service-unavailable');
     }
     return this.options.addonHostService;
-  }
-
-  private assertAllowedSenderFrame(
-    event: IpcMainInvokeEvent | undefined,
-    channel: string,
-    options?: { readonly failClosed?: boolean }
-  ): void {
-    const failClosed = options?.failClosed === true;
-    const frameUrl = event?.senderFrame?.url;
-    if (!frameUrl) {
-      if (failClosed) {
-        console.warn(`[IPC][${channel}] Rejected request with missing sender frame URL`);
-        throw new Error('disallowed-sender-frame');
-      }
-      return;
-    }
-    const allowedHtmlPath =
-      this.options.paths?.indexHtmlPath ?? this.options.paths?.saveEditorHtmlPath;
-    const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-    if (!allowedHtmlPath && !devServerUrl) {
-      if (failClosed) {
-        console.warn(`[IPC][${channel}] Rejected request because no allowed origin is configured`);
-        throw new Error('disallowed-sender-frame');
-      }
-      return;
-    }
-    if (
-      !isAllowedWindowNavigation(frameUrl, {
-        devServerUrl,
-        allowedHtmlPath,
-        platform: this.options.platform,
-      })
-    ) {
-      console.warn(
-        `[IPC][${channel}] Rejected request from disallowed frame:`,
-        sanitizeUserPaths(frameUrl)
-      );
-      throw new Error('disallowed-sender-frame');
-    }
   }
 
   private assertValidCategoryId(raw: unknown): string {
@@ -1210,30 +1151,73 @@ export class AddonsIpcController {
           readonly addonId?: unknown;
           readonly categoryId?: unknown;
           readonly taskId?: unknown;
+          readonly secrets?: readonly string[];
         }
       | undefined,
     err: unknown
   ): never {
-    const safeMsg = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+    const secrets = meta?.secrets;
+    const safeMsg = sanitizeAndRedactText(err instanceof Error ? err.message : String(err), secrets);
+    const errorChain = extractRedactedSanitizedCauseChain(err, secrets);
     console.error(`[IPC][${channel}] Handler failed:`, {
       gameKey:
-        typeof meta?.gameKey === 'string' ? sanitizeUserPaths(meta.gameKey) : meta?.gameKey,
+        typeof meta?.gameKey === 'string'
+          ? sanitizeAndRedactText(meta.gameKey, secrets)
+          : meta?.gameKey,
       addonId:
-        typeof meta?.addonId === 'string' ? sanitizeUserPaths(meta.addonId) : meta?.addonId,
+        typeof meta?.addonId === 'string'
+          ? sanitizeAndRedactText(meta.addonId, secrets)
+          : meta?.addonId,
       ...(meta?.categoryId !== undefined
         ? {
             categoryId:
               typeof meta.categoryId === 'string'
-                ? sanitizeUserPaths(meta.categoryId)
+                ? sanitizeAndRedactText(meta.categoryId, secrets)
                 : meta.categoryId,
           }
         : {}),
       taskId:
-        typeof meta?.taskId === 'string' ? sanitizeUserPaths(meta.taskId) : meta?.taskId,
+        typeof meta?.taskId === 'string'
+          ? sanitizeAndRedactText(meta.taskId, secrets)
+          : meta?.taskId,
       errorCode: isAddonError(err) ? err.code : undefined,
       error: safeMsg,
-      stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+      stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack, secrets) : undefined,
+      ...(errorChain.length > 1 ? { causeChain: errorChain.slice(1) } : {}),
     });
-    throw new Error(safeMsg, { cause: err });
+    if (secrets && secrets.length > 0) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const containsSecret =
+        rawMsg !== safeMsg ||
+        (err instanceof Error &&
+          err.cause !== undefined &&
+          (() => {
+            try {
+              const rawChain = JSON.stringify(extractSanitizedCauseChain(err.cause));
+              const safeChain = JSON.stringify(extractRedactedSanitizedCauseChain(err.cause, secrets));
+              return rawChain !== safeChain;
+            } catch {
+              return true;
+            }
+          })());
+      if (containsSecret) {
+        if (isAddonError(err)) {
+          if (err instanceof ShimFileCollisionError) {
+            throw new ShimFileCollisionError(
+              err.addonIds,
+              sanitizeAndRedactText(err.collidingPath, secrets),
+              safeMsg,
+              err.details
+            );
+          }
+          throw new AddonError(err.code, safeMsg, err.details);
+        }
+        if (err instanceof Error && err.name === 'AbortError') {
+          throw new DOMException(safeMsg, 'AbortError');
+        }
+        throw new Error(safeMsg);
+      }
+    }
+    throw err;
   }
 }

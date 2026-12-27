@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import * as crypto from 'node:crypto';
 import * as path from 'path';
+import { pathToFileURL } from 'node:url';
 
 vi.mock('electron', () => ({
     app: undefined,
@@ -11,9 +12,30 @@ vi.mock('electron', () => ({
 
 import { SaveCodecError, YumeEngine } from '@yumeshelf/engine';
 import { TranslationError } from '@yumeshelf/translator';
-import { parseTranslationIpcError } from '../../../shared/translation-error-wire';
+import { IpcDomainError, type IpcWireResponse } from '../../../shared/ipc-error';
+import { createIpcRegistrar } from '../router';
 import { SaveEditorIpcController } from './save-editor.controller';
 import { createSaveEditorService } from '../../save-editor/index';
+
+function unwrapForSaveEditorLegacy(
+    fn: (...args: any[]) => Promise<IpcWireResponse<unknown>>,
+    allowedUrl: string
+) {
+    return async (event: any, ...args: any[]) => {
+        const effectiveEvent =
+            event && typeof event === 'object' && !('senderFrame' in event)
+                ? { ...event, senderFrame: { url: allowedUrl } }
+                : event;
+        const res = await fn(effectiveEvent, ...args);
+        if (res && typeof res === 'object' && '__yumeshelfIpc' in res) {
+            if (res.__yumeshelfIpc === 'err') {
+                throw new IpcDomainError(res.error);
+            }
+            return res.data;
+        }
+        return res;
+    };
+}
 
 describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Selection)', () => {
     afterEach(() => {
@@ -22,15 +44,38 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
 
     function createIpcHarness(customOverrides: Record<string, any> = {}) {
         const handlers = new Map<string, (...args: any[]) => any>();
+        const rawHandlers = new Map<string, (...args: any[]) => any>();
         const listeners = new Map<string, (...args: any[]) => any>();
         const appListeners = new Map<string, (...args: any[]) => any>();
+        const defaultSaveEditorHtml =
+            customOverrides.platform === 'win32'
+                ? path.win32.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'save-editor.html')
+                : path.resolve('/Projects/YumeShelf/dist/renderer/save-editor.html');
+        const resolvedPaths = customOverrides.paths ?? {
+            preloadPath: 'preload.js',
+            mainWindowIconPath: 'icon.png',
+            saveEditorHtmlPath: defaultSaveEditorHtml,
+        };
+        const rawAllowedPath =
+            resolvedPaths.saveEditorHtmlPath ?? resolvedPaths.indexHtmlPath ?? defaultSaveEditorHtml;
+        const allowedUrl =
+            customOverrides.platform === 'win32' && /^[A-Za-z]:[\\/]/.test(rawAllowedPath)
+                ? 'file:///' + rawAllowedPath.replace(/\\/g, '/')
+                : pathToFileURL(rawAllowedPath).href;
 
         const mockIpcMain: any = {
             handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
-                handlers.set(channel, handler);
+                rawHandlers.set(channel, handler);
+                handlers.set(channel, unwrapForSaveEditorLegacy(handler, allowedUrl));
             }),
             on: vi.fn((channel: string, listener: (...args: any[]) => any) => {
-                listeners.set(channel, listener);
+                listeners.set(channel, (event: any, ...args: any[]) => {
+                    const effectiveEvent =
+                        event && typeof event === 'object' && !('senderFrame' in event)
+                            ? { ...event, senderFrame: { url: allowedUrl } }
+                            : event;
+                    return listener(effectiveEvent, ...args);
+                });
             }),
         };
 
@@ -125,16 +170,17 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             libraryState: mockLibraryState,
             saveFolderResolver: mockSaveFolderResolver,
             saveEditorService: {},
-            paths: {
-                preloadPath: 'preload.js',
-                mainWindowIconPath: 'icon.png',
-                saveEditorHtmlPath: path.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'save-editor.html'),
-            },
+            paths: resolvedPaths,
             shell: mockShell,
             dialog: mockDialog,
             browserWindow: mockBrowserWindow,
             ...customOverrides,
         };
+        options.ipcRegistrar = createIpcRegistrar(mockIpcMain, {
+            paths: options.paths,
+            platform: options.platform ?? process.platform,
+            isPackaged: true,
+        });
 
         const controller = new SaveEditorIpcController(options);
         controller.registerHandlers();
@@ -142,6 +188,8 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         return {
             controller,
             handlers,
+            rawHandlers,
+            allowedUrl,
             listeners,
             mockApp,
             mockIpcMain,
@@ -430,10 +478,10 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         });
     });
 
-    describe('set-save-folder-override & save-editor:set-save-folder-override', () => {
-        it('is registered under both channels', () => {
+    describe('save-editor:set-save-folder-override (legacy alias removed)', () => {
+        it('registers save-editor:set-save-folder-override and omits legacy set-save-folder-override alias', () => {
             const { handlers } = createIpcHarness();
-            expect(handlers.has('set-save-folder-override')).toBe(true);
+            expect(handlers.has('set-save-folder-override')).toBe(false);
             expect(handlers.has('save-editor:set-save-folder-override')).toBe(true);
         });
 
@@ -1091,58 +1139,63 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                         throw new Error('EPERM: C:\\Users\\John Doe\\Saves\\del.json denied');
                     }),
                 };
-                const { handlers } = createIpcHarness({ saveEditorService: mockSaveEditorService });
-                const renameHandler = handlers.get('save-editor:rename-file')!;
-                const deleteHandler = handlers.get('save-editor:delete-file')!;
+                const { rawHandlers, allowedUrl } = createIpcHarness({ saveEditorService: mockSaveEditorService });
+                const renameHandler = rawHandlers.get('save-editor:rename-file')!;
+                const deleteHandler = rawHandlers.get('save-editor:delete-file')!;
+                const evt = { senderFrame: { url: allowedUrl } };
 
                 for (const badFile of BAD_FILENAMES) {
-                    expect(await renameHandler({}, { gameKey: 'valid-game', oldFileName: badFile, newFileName: 'ok.json' })).toEqual({
-                        ok: false,
-                        error: 'invalid-payload',
+                    expect(await renameHandler(evt, { gameKey: 'valid-game', oldFileName: badFile, newFileName: 'ok.json' })).toEqual({
+                        __yumeshelfIpc: 'ok',
+                        data: { ok: false, error: 'invalid-payload' },
                     });
-                    expect(await renameHandler({}, { gameKey: 'valid-game', oldFileName: 'ok.json', newFileName: badFile })).toEqual({
-                        ok: false,
-                        error: 'invalid-payload',
+                    expect(await renameHandler(evt, { gameKey: 'valid-game', oldFileName: 'ok.json', newFileName: badFile })).toEqual({
+                        __yumeshelfIpc: 'ok',
+                        data: { ok: false, error: 'invalid-payload' },
                     });
-                    expect(await deleteHandler({}, { gameKey: 'valid-game', fileName: badFile })).toEqual({
-                        ok: false,
-                        error: 'invalid-payload',
+                    expect(await deleteHandler(evt, { gameKey: 'valid-game', fileName: badFile })).toEqual({
+                        __yumeshelfIpc: 'ok',
+                        data: { ok: false, error: 'invalid-payload' },
                     });
                 }
                 for (const badKey of ['../evil', 'a/../b', 'a/__proto__', 'a\\b', '/abs', 'a/', 'a//b']) {
-                    expect(await renameHandler({}, { gameKey: badKey, oldFileName: 'ok.json', newFileName: 'ok2.json' })).toEqual({
-                        ok: false,
-                        error: 'invalid-payload',
+                    expect(await renameHandler(evt, { gameKey: badKey, oldFileName: 'ok.json', newFileName: 'ok2.json' })).toEqual({
+                        __yumeshelfIpc: 'ok',
+                        data: { ok: false, error: 'invalid-payload' },
                     });
-                    expect(await deleteHandler({}, { gameKey: badKey, fileName: 'ok.json' })).toEqual({
-                        ok: false,
-                        error: 'invalid-payload',
+                    expect(await deleteHandler(evt, { gameKey: badKey, fileName: 'ok.json' })).toEqual({
+                        __yumeshelfIpc: 'ok',
+                        data: { ok: false, error: 'invalid-payload' },
                     });
                 }
                 expect(mockSaveEditorService.renameSaveFile).not.toHaveBeenCalled();
                 expect(mockSaveEditorService.deleteSaveFile).not.toHaveBeenCalled();
 
-                await expect(
-                    renameHandler({}, { gameKey: 'Parent/Game', oldFileName: 'old.json', newFileName: 'new.json' })
-                ).rejects.toSatisfy((e: Error) => {
-                    expect(e.message).not.toContain('John Doe');
-                    expect(e.message).toContain('<USER_DIR>');
-                    return true;
+                const renameParentRes = await renameHandler(evt, {
+                    gameKey: 'Parent/Game',
+                    oldFileName: 'old.json',
+                    newFileName: 'new.json',
                 });
+                expect(renameParentRes.__yumeshelfIpc).toBe('ok');
+                expect(renameParentRes.data.ok).toBe(false);
+                expect(renameParentRes.data.error).not.toContain('John Doe');
+                expect(renameParentRes.data.error).toContain('<USER_DIR>');
 
-                await expect(
-                    renameHandler({}, { gameKey: 'valid-game', oldFileName: 'old.json', newFileName: 'new.json' })
-                ).rejects.toSatisfy((e: Error) => {
-                    expect(e.message).not.toContain('John Doe');
-                    expect(e.message).toContain('<USER_DIR>');
-                    return true;
+                const renameRes = await renameHandler(evt, {
+                    gameKey: 'valid-game',
+                    oldFileName: 'old.json',
+                    newFileName: 'new.json',
                 });
+                expect(renameRes.__yumeshelfIpc).toBe('ok');
+                expect(renameRes.data.ok).toBe(false);
+                expect(renameRes.data.error).not.toContain('John Doe');
+                expect(renameRes.data.error).toContain('<USER_DIR>');
 
-                await expect(deleteHandler({}, { gameKey: 'valid-game', fileName: 'del.json' })).rejects.toSatisfy((e: Error) => {
-                    expect(e.message).not.toContain('John Doe');
-                    expect(e.message).toContain('<USER_DIR>');
-                    return true;
-                });
+                const deleteRes = await deleteHandler(evt, { gameKey: 'valid-game', fileName: 'del.json' });
+                expect(deleteRes.__yumeshelfIpc).toBe('ok');
+                expect(deleteRes.data.ok).toBe(false);
+                expect(deleteRes.data.error).not.toContain('John Doe');
+                expect(deleteRes.data.error).toContain('<USER_DIR>');
             } finally {
                 warnSpy.mockRestore();
                 errSpy.mockRestore();
@@ -2035,32 +2088,28 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                     fsPromises: mem.fsPromises,
                 });
 
-                // (a) Initial load with no manual key -> [ES3_KEY_REQUIRED]
+                // (a) Initial load with no manual key -> SaveCodecError('ES3_KEY_REQUIRED')
                 let errRequired: unknown;
                 try {
                     await service.loadSaveData('unity-prec', 'slot1.es3');
                 } catch (e) {
                     errRequired = e;
                 }
-                expect(errRequired).toBeInstanceOf(Error);
-                expect((errRequired as Error).message).toContain('[ES3_KEY_REQUIRED]');
-                expect((errRequired as Error).cause).toBeInstanceOf(SaveCodecError);
-                expect(((errRequired as Error).cause as SaveCodecError).code).toBe('ES3_KEY_REQUIRED');
+                expect(errRequired).toBeInstanceOf(SaveCodecError);
+                expect((errRequired as SaveCodecError).code).toBe('ES3_KEY_REQUIRED');
 
-                // (b) Explicit empty string '' or wrong password -> [ES3_KEY_INVALID] without persisting
+                // (b) Explicit empty string '' or wrong password -> SaveCodecError('ES3_KEY_INVALID') without persisting
                 let errEmpty: unknown;
                 try {
                     await service.loadSaveData('unity-prec', 'slot1.es3', { password: '' });
                 } catch (e) {
                     errEmpty = e;
                 }
-                expect(errEmpty).toBeInstanceOf(Error);
-                expect((errEmpty as Error).message).toContain('[ES3_KEY_INVALID]');
-                expect((errEmpty as Error).cause).toBeInstanceOf(SaveCodecError);
-                expect(((errEmpty as Error).cause as SaveCodecError).code).toBe('ES3_KEY_INVALID');
+                expect(errEmpty).toBeInstanceOf(SaveCodecError);
+                expect((errEmpty as SaveCodecError).code).toBe('ES3_KEY_INVALID');
                 expect(libraryState.setGameEs3Password).not.toHaveBeenCalled();
 
-                // Stale persisted manual key -> [ES3_KEY_INVALID], and bad explicit key must not overwrite it
+                // Stale persisted manual key -> SaveCodecError('ES3_KEY_INVALID'), and bad explicit key must not overwrite it
                 storedManualKey = 'stale-manual-key';
                 let errStale: unknown;
                 try {
@@ -2068,13 +2117,12 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 } catch (e) {
                     errStale = e;
                 }
-                expect((errStale as Error).message).toContain('[ES3_KEY_INVALID]');
-                expect((errStale as Error).cause).toBeInstanceOf(SaveCodecError);
-                expect(((errStale as Error).cause as SaveCodecError).code).toBe('ES3_KEY_INVALID');
+                expect(errStale).toBeInstanceOf(SaveCodecError);
+                expect((errStale as SaveCodecError).code).toBe('ES3_KEY_INVALID');
 
                 await expect(
                     service.loadSaveData('unity-prec', 'slot1.es3', { password: 'wrong-explicit-key' })
-                ).rejects.toThrow('[ES3_KEY_INVALID]');
+                ).rejects.toMatchObject({ name: 'SaveCodecError', code: 'ES3_KEY_INVALID' });
                 expect(libraryState.setGameEs3Password).not.toHaveBeenCalled();
                 expect(storedManualKey).toBe('stale-manual-key');
 
@@ -2315,7 +2363,10 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
 
                 // Remove resources.assets so re-extraction cannot find autoKey
                 mem.files.delete(path.normalize(assetsPath));
-                await expect(service.loadSaveData('clear-cache', 'slot1.es3')).rejects.toThrow('[ES3_KEY_REQUIRED]');
+                await expect(service.loadSaveData('clear-cache', 'slot1.es3')).rejects.toMatchObject({
+                    name: 'SaveCodecError',
+                    code: 'ES3_KEY_REQUIRED',
+                });
             } finally {
                 errSpy.mockRestore();
             }
@@ -2367,7 +2418,10 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                     fsPromises: mem.fsPromises,
                 });
 
-                await expect(service.loadSaveData('edge', 'slot1.es3')).rejects.toThrow('[ES3_KEY_INVALID]');
+                await expect(service.loadSaveData('edge', 'slot1.es3')).rejects.toMatchObject({
+                    name: 'SaveCodecError',
+                    code: 'ES3_KEY_INVALID',
+                });
                 const warnCallsJson = JSON.stringify(warnSpy.mock.calls);
                 expect(warnCallsJson).toContain('[es3-key-extractor]');
                 expect(warnCallsJson).toContain('EPERM');
@@ -2468,10 +2522,10 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 }
 
                 // 6) Zero plaintext password substrings in console.error, console.warn, and controller.getLogEntries() on IPC failures
-                const { handlers, controller } = createIpcHarness({
+                const { rawHandlers, allowedUrl, controller } = createIpcHarness({
                     saveEditorService: {
                         loadSaveData: vi.fn(async () => {
-                            throw new Error('[ES3_KEY_INVALID] Invalid ES3 password');
+                            throw new SaveCodecError('Invalid ES3 password', 'ES3_KEY_INVALID');
                         }),
                         writeSaveData: vi.fn(async () => {
                             throw new Error('Write failed');
@@ -2479,13 +2533,16 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                     },
                 });
                 await expect(
-                    handlers.get('save-editor:load-data')!({}, {
+                    rawHandlers.get('save-editor:load-data')!({ senderFrame: { url: allowedUrl } }, {
                         gameKey: 'g1',
                         fileName: 'slot1.es3',
                         options: { password: 'ultra-secret-password' },
                     })
-                ).rejects.toThrow('[ES3_KEY_INVALID]');
-                await handlers.get('save-editor:write-data')!({}, {
+                ).resolves.toMatchObject({
+                    __yumeshelfIpc: 'err',
+                    error: { code: 'ES3_KEY_INVALID', domain: 'engine' },
+                });
+                await rawHandlers.get('save-editor:write-data')!({ senderFrame: { url: allowedUrl } }, {
                     gameKey: 'g1',
                     fileName: 'slot1.es3',
                     updates: { 'variables:gold': 1 },
@@ -2510,15 +2567,28 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
     describe('save-editor:export-json', () => {
         it('opens save dialog in the active save folder and writes exported JSON content', async () => {
             const handlers = new Map<string, (...args: any[]) => any>();
-            const ipcMain = { handle: vi.fn((ch: string, fn: any) => handlers.set(ch, fn)), on: vi.fn() } as any;
+            const exportHtmlPath = path.resolve('/Projects/YumeShelf/dist/renderer/save-editor.html');
+            const exportAllowedUrl = pathToFileURL(exportHtmlPath).href;
+            const ipcMain = {
+                handle: vi.fn((ch: string, fn: any) =>
+                    handlers.set(ch, unwrapForSaveEditorLegacy(fn, exportAllowedUrl))
+                ),
+                on: vi.fn(),
+            } as any;
             const saveDir = path.join('C:', 'Games', 'Sample', 'Save');
             const targetOut = path.join(saveDir, 'slot1.sav.fields.json');
             const showSaveDialog = vi.fn(async () => ({ canceled: false, filePath: targetOut }));
             const writeFile = vi.fn(async () => undefined);
+            const ipcRegistrar = createIpcRegistrar(ipcMain, {
+                paths: { saveEditorHtmlPath: exportHtmlPath } as any,
+                platform: process.platform,
+                isPackaged: true,
+            });
 
             const controller = new SaveEditorIpcController({
                 app: { getPath: vi.fn(() => '/mock-userData') } as any,
                 ipcMain,
+                ipcRegistrar,
                 dialog: { showSaveDialog } as any,
                 libraryState: {
                     getGameRecord: vi.fn(async () => ({
@@ -2628,35 +2698,37 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 )
                 .mockRejectedValueOnce(new TranslationError('WORKER_CRASHED', 'Bergamot worker crashed'));
 
-            const { handlers } = createIpcHarness({
+            const { rawHandlers, allowedUrl } = createIpcHarness({
                 saveEditorTranslationOrchestrator: { translateBatch },
             });
-            const handler = handlers.get('save-editor:translate-batch')!;
+            const handler = rawHandlers.get('save-editor:translate-batch')!;
 
-            let caughtMissing: unknown;
-            try {
-                await handler({}, { texts: ['勇者'], targetLang: 'vi' });
-            } catch (err) {
-                caughtMissing = err;
-            }
-            expect(caughtMissing).toBeInstanceOf(Error);
-            const parsedMissing = parseTranslationIpcError(caughtMissing);
-            expect(parsedMissing).toEqual({
-                code: 'MODEL_MISSING',
-                message: expect.stringContaining('<USER_DIR>'),
-                missingPairs: ['ja-en', 'en-vi'],
+            const missingEnv = await handler(
+                { senderFrame: { url: allowedUrl } },
+                { texts: ['勇者'], targetLang: 'vi' }
+            );
+            expect(missingEnv).toMatchObject({
+                __yumeshelfIpc: 'err',
+                error: {
+                    code: 'MODEL_MISSING',
+                    domain: 'translator',
+                    message: expect.stringContaining('<USER_DIR>'),
+                    meta: { missingPairs: ['ja-en', 'en-vi'] },
+                },
             });
-            expect(parsedMissing?.message).not.toContain('alice');
+            expect(missingEnv.error.message).not.toContain('alice');
 
-            let caughtCrashed: unknown;
-            try {
-                await handler({}, { texts: ['勇者'], targetLang: 'en' });
-            } catch (err) {
-                caughtCrashed = err;
-            }
-            expect(parseTranslationIpcError(caughtCrashed)).toEqual({
-                code: 'WORKER_CRASHED',
-                message: 'Bergamot worker crashed',
+            const crashedEnv = await handler(
+                { senderFrame: { url: allowedUrl } },
+                { texts: ['勇者'], targetLang: 'en' }
+            );
+            expect(crashedEnv).toMatchObject({
+                __yumeshelfIpc: 'err',
+                error: {
+                    code: 'WORKER_CRASHED',
+                    domain: 'translator',
+                    message: 'Bergamot worker crashed',
+                },
             });
         });
 
@@ -2769,6 +2841,152 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 'C:\\Games\\Wrapped\\sub\\RPG_RT.EXE',
                 'C:\\Games\\Plain\\Game.exe',
             ]);
+        });
+    });
+
+    describe('outcome-DTO and handler secret redaction', () => {
+        it('redacts header-style secrets and user paths across all 9 outcome-DTO handlers, list-files, load-data, and dynamic non-sk secret on update-translation-config', async () => {
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            try {
+                const secret = 'Authorization: Bearer outcome-secret-77';
+                const rawErr = new Error(`boom at C:\\Users\\alice\\save.json ${secret}`, {
+                    cause: new Error(`inner /home/alice/x api_key=inner-secret-88`),
+                });
+                const opaqueSecret = 'opaque-custom-provider-key-9999';
+
+                const { rawHandlers, allowedUrl } = createIpcHarness({
+                    dialog: {
+                        showOpenDialog: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        showSaveDialog: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                    },
+                    shell: {
+                        openPath: vi.fn(async () => `shell failed ${secret} C:\\Users\\alice\\dir`),
+                    },
+                    libraryState: {
+                        getGameRecord: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        setSaveFolderOverride: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        resolveLibraryConfig: vi.fn(async () => ({})),
+                    },
+                    saveEditorService: {
+                        listSaveFiles: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        loadSaveData: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        writeSaveData: vi.fn(async () => {
+                            const busy = Object.assign(new Error(rawErr.message, { cause: rawErr.cause }), { code: 'EBUSY' });
+                            throw busy;
+                        }),
+                        clearEs3Password: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        loadTranslations: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        saveTranslations: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                    },
+                    saveEditorTranslationOrchestrator: {
+                        getCacheStats: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        clearCache: vi.fn(async () => {
+                            throw rawErr;
+                        }),
+                        updateConfig: vi.fn(async () => {
+                            throw new TranslationError('AUTH_FAILED', `bad key ${opaqueSecret} /Users/alice/cfg`);
+                        }),
+                    },
+                });
+                const evt = { senderFrame: { url: allowedUrl } };
+
+                const resSelect = await rawHandlers.get('save-editor:select-directory')!(evt);
+                expect(resSelect).toEqual({ __yumeshelfIpc: 'ok', data: { canceled: true, folderPath: null } });
+
+                const resOpen = await rawHandlers.get('save-folder:open')!(evt, 'g1');
+                expect(resOpen.__yumeshelfIpc).toBe('ok');
+                expect(resOpen.data.ok).toBe(false);
+                expect(resOpen.data.error).toContain('[REDACTED]');
+                expect(resOpen.data.error).toContain('<USER_DIR>');
+
+                const resOverride = await rawHandlers.get('save-editor:set-save-folder-override')!(evt, {
+                    gameKey: 'g1',
+                    folderPath: 'C:\\Saves',
+                });
+                expect(resOverride.__yumeshelfIpc).toBe('ok');
+                expect(resOverride.data.ok).toBe(false);
+                expect(resOverride.data.error).toContain('[REDACTED]');
+                expect(JSON.stringify(warnSpy.mock.calls)).toContain('[IPC][save-editor:set-save-folder-override]');
+
+                const resExport = await rawHandlers.get('save-editor:export-json')!(evt, {
+                    gameKey: 'g1',
+                    defaultFileName: 'out.json',
+                    content: '{}',
+                });
+                expect(resExport.__yumeshelfIpc).toBe('ok');
+                expect(resExport.data.ok).toBe(false);
+                expect(resExport.data.error).toContain('[REDACTED]');
+
+                const resWrite = await rawHandlers.get('save-editor:write-data')!(evt, {
+                    gameKey: 'g1',
+                    fileName: 'slot1.json',
+                    updates: { 'variables:gold': 1 },
+                });
+                expect(resWrite.__yumeshelfIpc).toBe('ok');
+                expect(resWrite.data).toMatchObject({ ok: false, code: 'EBUSY' });
+                expect(resWrite.data.error).toContain('[REDACTED]');
+
+                const resClearEs3 = await rawHandlers.get('save-editor:clear-es3-password')!(evt, 'g1');
+                expect(resClearEs3.data.error).toContain('[REDACTED]');
+
+                const resClearCache = await rawHandlers.get('save-editor:clear-translation-cache')!(evt, 'en');
+                expect(resClearCache.data.error).toContain('[REDACTED]');
+
+                const resLoadTr = await rawHandlers.get('save-editor:load-translations')!(evt, 'en');
+                expect(resLoadTr).toEqual({ __yumeshelfIpc: 'ok', data: {} });
+
+                const resSaveTr = await rawHandlers.get('save-editor:save-translations')!(evt, {
+                    lang: 'en',
+                    translations: { a: 'b' },
+                });
+                expect(resSaveTr.data.error).toContain('[REDACTED]');
+
+                await rawHandlers.get('save-editor:list-files')!(evt, 'g1');
+                await rawHandlers.get('save-editor:load-data')!(evt, { gameKey: 'g1', fileName: 'slot1.json' });
+
+                const resCfg = await rawHandlers.get('save-editor:update-translation-config')!(evt, {
+                    provider: 'openai',
+                    apiKey: opaqueSecret,
+                });
+                expect(resCfg).toMatchObject({
+                    __yumeshelfIpc: 'err',
+                    error: { code: 'AUTH_FAILED', domain: 'translator' },
+                });
+                expect(resCfg.error.message).toContain('[REDACTED]');
+                expect(resCfg.error.message).not.toContain(opaqueSecret);
+
+                const allLogs = JSON.stringify([...warnSpy.mock.calls, ...errSpy.mock.calls]);
+                expect(allLogs).toContain('[REDACTED]');
+                expect(allLogs).toContain('<USER_DIR>');
+                expect(allLogs).not.toContain('outcome-secret-77');
+                expect(allLogs).not.toContain('inner-secret-88');
+                expect(allLogs).not.toContain(opaqueSecret);
+                expect(allLogs).not.toContain('alice');
+            } finally {
+                warnSpy.mockRestore();
+                errSpy.mockRestore();
+            }
         });
     });
 });

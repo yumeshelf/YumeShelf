@@ -8,6 +8,7 @@ import {
   isSubsumedBy,
   subsumeLibraryPaths,
   getFolderBaseName,
+  getParentDirForPlatform,
   buildGameKey,
   reorderLibraryPathsWithSubsumption,
 } from './path-subsumption';
@@ -402,6 +403,22 @@ describe('path-subsumption', () => {
       // Verify alias dictionary is completely unmodified and retains all entries
       expect(folderAliases['d:/games/sub']).toBe('My Custom Sub Name');
       expect(folderAliases['f:/disconnected']).toBe('Offline Tombstone');
+    });
+  });
+
+  describe('Windows extended-length and UNC share-root isolation', () => {
+    it('normalizes Windows extended-length drive and UNC prefixes and isolates UNC roots', () => {
+      expect(isSubsumedBy('\\\\?\\C:\\Games\\GameA', 'C:\\Games', 'win32')).toBe(true);
+      expect(isSubsumedBy('\\\\?\\UNC\\server\\share\\Games\\GameA', '\\\\server\\share\\Games', 'win32')).toBe(true);
+      expect(isSubsumedBy('\\\\?\\unc\\server\\share\\Games\\GameA', '\\\\server\\share\\Games', 'win32')).toBe(true);
+      expect(isSubsumedBy('\\\\server\\share\\Games\\GameA', '/server/share/Games', 'win32')).toBe(false);
+      expect(isSubsumedBy('\\\\server\\share\\Games\\..\\other\\GameA', '\\\\server\\share\\Games', 'win32')).toBe(false);
+      expect(getParentDirForPlatform('//server/share', 'win32')).toBe('//server/share/');
+      expect(getParentDirForPlatform('//server/share/Games', 'win32')).toBe('//server/share/');
+    });
+
+    it('preserves POSIX leading-slash collapsing on linux', () => {
+      expect(normalizePathForPlatform('//var/log', 'linux')).toBe('/var/log');
     });
   });
 });

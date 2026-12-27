@@ -11,9 +11,8 @@ import {
   useVirtualizer,
 } from '@tanstack/react-virtual';
 import type { SaveFieldScalar } from '@yumeshelf/engine/types';
-import { parseEs3KeyError } from '../../../shared/es3-key-error';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
-import { formatBytesMiB, parseSaveTooLargeError } from '../../../shared/save-size-limit';
+import { formatBytesMiB } from '../../../shared/save-size-limit';
 import { useLocaleStrings } from '../../i18n/locale-strings';
 import {
   buildVirtualRows,
@@ -271,7 +270,7 @@ export function SaveEditorContent({
     }
     if (fileStatus.state === 'error') {
       es3UnlockPendingRef.current = null;
-      if (parseEs3KeyError(fileStatus.errorMessage) === 'invalid') {
+      if (fileStatus.errorCode === 'ES3_KEY_INVALID') {
         passwordInputRef.current?.focus();
       } else {
         contentRef.current?.focus();
@@ -508,8 +507,7 @@ export function SaveEditorContent({
       </div>
     );
   } else if (fileStatus.state === 'error') {
-    const largeSaveInfo = parseSaveTooLargeError(fileStatus.errorMessage);
-    if (largeSaveInfo) {
+    if (fileStatus.errorCode === 'SAVE_TOO_LARGE') {
       const handleProceedLargeSave = async () => {
         if (isProceedingLargeSave) return;
         setIsProceedingLargeSave(true);
@@ -526,14 +524,18 @@ export function SaveEditorContent({
         }
       };
 
-      const sizeDesc =
-        largeSaveInfo.actualBytes !== null
-          ? (
-              strings.save_editor_large_file_desc ||
-              'This save file is {size}, which is larger than the 64 MB limit.'
-            ).replace('{size}', formatBytesMiB(largeSaveInfo.actualBytes))
-          : strings.save_editor_large_file_desc_unknown ||
-            'This save file expands beyond the 64 MB limit.';
+      const rawActualBytes = fileStatus.errorMeta?.actualBytes;
+      const hasValidActualBytes =
+        typeof rawActualBytes === 'number' &&
+        Number.isFinite(rawActualBytes) &&
+        rawActualBytes >= 0;
+      const sizeDesc = hasValidActualBytes
+        ? (
+            strings.save_editor_large_file_desc ||
+            'This save file is {size}, which is larger than the 64 MB limit.'
+          ).replace('{size}', formatBytesMiB(rawActualBytes))
+        : strings.save_editor_large_file_desc_unknown ||
+          'This save file expands beyond the 64 MB limit.';
 
       const warningInfoText =
         strings.setting_auto_allow_large_saves_info ||
@@ -582,7 +584,12 @@ export function SaveEditorContent({
         </div>
       );
     } else {
-      const es3KeyError = parseEs3KeyError(fileStatus.errorMessage);
+      const es3KeyError: 'invalid' | 'required' | null =
+        fileStatus.errorCode === 'ES3_KEY_INVALID'
+          ? 'invalid'
+          : fileStatus.errorCode === 'ES3_KEY_REQUIRED'
+            ? 'required'
+            : null;
       if (es3KeyError) {
         const handleUnlockSubmit = () => {
           if (isSubmittingEs3Key || isClearingEs3Key) return;

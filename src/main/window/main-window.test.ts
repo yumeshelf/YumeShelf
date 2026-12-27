@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 
 const mocks = vi.hoisted(() => {
@@ -55,11 +56,16 @@ const mocks = vi.hoisted(() => {
     };
   });
 
+  const ipcMainListeners = new Map<string, (...args: any[]) => any>();
+  const ipcMainOn = vi.fn((channel: string, cb: (...args: any[]) => void) => {
+    ipcMainListeners.set(channel, cb);
+  });
   return {
     webContentsListeners,
     winListeners,
     trayListeners,
     trayDestroyMock,
+    ipcMainListeners,
     getWindowOpenHandler: () => windowOpenHandler,
     setWindowOpenHandler: (h: any) => {
       windowOpenHandler = h;
@@ -73,7 +79,7 @@ const mocks = vi.hoisted(() => {
     TrayMock,
     dialogShowMessageBoxSync: vi.fn(() => 1),
     shellOpenExternal: vi.fn(async () => {}),
-    ipcMainOn: vi.fn(),
+    ipcMainOn,
     existsSyncOverride: null as null | ((p: string) => boolean),
     readFileSyncOverride: null as null | ((p: string) => string),
     writeFileSyncShouldThrow: false,
@@ -207,8 +213,8 @@ describe('main-window hardening and crash recovery', () => {
     const mockApp = createMockApp();
 
     createMainWindow({
-      app: mockApp,
-      paths: basePaths,
+      app: mockApp as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
     });
 
@@ -249,8 +255,8 @@ describe('main-window hardening and crash recovery', () => {
     try {
       const devApp = { ...createMockApp(), isPackaged: false };
       createMainWindow({
-        app: devApp,
-        paths: basePaths,
+        app: devApp as any,
+        paths: basePaths as any,
         launchedAfterUpdate: false,
       });
       const devCb = mocks.getHeadersReceivedCb()!;
@@ -261,8 +267,8 @@ describe('main-window hardening and crash recovery', () => {
 
       const prodApp = { ...createMockApp(), isPackaged: true };
       createMainWindow({
-        app: prodApp,
-        paths: basePaths,
+        app: prodApp as any,
+        paths: basePaths as any,
         launchedAfterUpdate: false,
       });
       const prodCb = mocks.getHeadersReceivedCb()!;
@@ -284,8 +290,8 @@ describe('main-window hardening and crash recovery', () => {
     const mockApp = createMockApp();
 
     createMainWindow({
-      app: mockApp,
-      paths: basePaths,
+      app: mockApp as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
       platform: 'win32',
     });
@@ -311,8 +317,8 @@ describe('main-window hardening and crash recovery', () => {
     const mockApp = createMockApp();
 
     createMainWindow({
-      app: mockApp,
-      paths: basePaths,
+      app: mockApp as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
     });
 
@@ -354,8 +360,8 @@ describe('main-window hardening and crash recovery', () => {
     mocks.readFileSyncOverride = () => JSON.stringify({ config: { minimizeToTray: true } });
 
     createMainWindow({
-      app: createMockApp(),
-      paths: { ...basePaths, dbFile: dbPath },
+      app: createMockApp() as any,
+      paths: { ...basePaths, dbFile: dbPath } as any,
       launchedAfterUpdate: true,
       startMinimized: true,
     });
@@ -383,8 +389,8 @@ describe('main-window hardening and crash recovery', () => {
 
     // Normal startMinimized + minimizeToTray starts hidden in tray without calling minimize()
     createMainWindow({
-      app: createMockApp(),
-      paths: { ...basePaths, dbFile: dbPath },
+      app: createMockApp() as any,
+      paths: { ...basePaths, dbFile: dbPath } as any,
       launchedAfterUpdate: false,
       startMinimized: true,
     });
@@ -439,8 +445,8 @@ describe('main-window hardening and crash recovery', () => {
     expect(destroyedWin.show).not.toHaveBeenCalled();
 
     createMainWindow({
-      app: createMockApp(),
-      paths: basePaths,
+      app: createMockApp() as any,
+      paths: basePaths as any,
       launchedAfterUpdate: false,
       startMinimized: false,
     });
@@ -455,5 +461,46 @@ describe('main-window hardening and crash recovery', () => {
     expect(mocks.mockWin.restore).toHaveBeenCalledTimes(1);
     expect(mocks.mockWin.show).toHaveBeenCalledTimes(1);
     expect(mocks.mockWin.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards set-minimize-to-tray fail-closed before createMainWindow and on untrusted frames', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const handler = mocks.ipcMainListeners.get('set-minimize-to-tray');
+    expect(handler).toBeTypeOf('function');
+
+    // Before createMainWindow (senderGuardOptions === null): must fail closed
+    const guardPaths = {
+      ...basePaths,
+      indexHtmlPath: path.resolve('/Projects/YumeShelf/dist/renderer/index.html'),
+    };
+    const allowedUrl = pathToFileURL(guardPaths.indexHtmlPath).href;
+    handler!({ senderFrame: { url: allowedUrl } }, true);
+    expect(warnSpy).toHaveBeenCalled();
+
+    createMainWindow({
+      app: createMockApp() as any,
+      paths: guardPaths as any,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+    });
+
+    const closeEvent = { preventDefault: vi.fn() };
+    mocks.winListeners.get('close')!(closeEvent);
+    expect(closeEvent.preventDefault).not.toHaveBeenCalled();
+
+    // Missing senderFrame or foreign origin: must fail closed and leave minimizeToTray false
+    warnSpy.mockClear();
+    handler!(undefined, true);
+    handler!({ senderFrame: { url: 'https://evil.example/index.html' } }, true);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    const closeAfterRejected = { preventDefault: vi.fn() };
+    mocks.winListeners.get('close')!(closeAfterRejected);
+    expect(closeAfterRejected.preventDefault).not.toHaveBeenCalled();
+
+    // Allowed senderFrame: must enable minimizeToTray
+    handler!({ senderFrame: { url: allowedUrl } }, true);
+    const closeAfterAllowed = { preventDefault: vi.fn() };
+    mocks.winListeners.get('close')!(closeAfterAllowed);
+    expect(closeAfterAllowed.preventDefault).toHaveBeenCalledTimes(1);
   });
 });

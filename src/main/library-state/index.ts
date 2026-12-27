@@ -527,3 +527,5 @@ export function createLibraryState(options: LibraryContext) {
     getDbFilePath: () => store.getDbFilePath(),
   };
 }
+
+export type LibraryStateService = ReturnType<typeof createLibraryState>;

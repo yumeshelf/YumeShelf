@@ -19,6 +19,7 @@ import type {
 } from '../../../shared/types/ipc';
 import { bootstrapStandaloneSaveEditor, mountStandaloneSaveEditor } from '../../../save-editor';
 import { resetLocaleCacheForTests } from '../../i18n/locale-strings';
+import { IpcDomainError } from '../../../shared/ipc-error';
 import { SaveEditorApp } from '../SaveEditorApp';
 import { createSaveEditorStore, type ObservableSaveEditorStore } from '../store/save-editor-store';
 
@@ -677,7 +678,7 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
       setFileLoading: (fileName) => baseStore.setFileLoading(fileName),
       setFileProgress: (fileName, percent) => baseStore.setFileProgress(fileName, percent),
       setFileLoaded: (dto) => baseStore.setFileLoaded(dto),
-      setFileError: (fileName, errorMessage) => baseStore.setFileError(fileName, errorMessage),
+      setFileError: (fileName, errorMessage, meta) => baseStore.setFileError(fileName, errorMessage, meta),
       setFileIdle: () => baseStore.setFileIdle(),
       renameActiveFile: (newFileName, expected) => baseStore.renameActiveFile(newFileName, expected),
       setMutatingFile: (isMutating) => baseStore.setMutatingFile(isMutating),
@@ -955,10 +956,20 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
       async (req: { options?: { password?: string } }) => {
         const pw = req?.options?.password;
         if (pw === undefined) {
-          throw new Error('[ES3_KEY_REQUIRED] ES3 save is encrypted');
+          throw new IpcDomainError({
+            code: 'ES3_KEY_REQUIRED',
+            domain: 'engine',
+            name: 'SaveCodecError',
+            message: 'ES3 save is encrypted',
+          });
         }
         if (pw !== 'correct-es3-key') {
-          throw new Error('[ES3_KEY_INVALID] Invalid ES3 password');
+          throw new IpcDomainError({
+            code: 'ES3_KEY_INVALID',
+            domain: 'engine',
+            name: 'SaveCodecError',
+            message: 'Invalid ES3 password',
+          });
         }
         return es3Dto;
       }
@@ -983,7 +994,7 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
     const passwordInput = (await screen.findByLabelText('Enter ES3 save password')) as HTMLInputElement;
     expect(passwordInput.type).toBe('password');
 
-    // Submit wrong password -> settles to [ES3_KEY_INVALID] and refocuses password input
+    // Submit wrong password -> settles to ES3_KEY_INVALID and refocuses password input
     fireEvent.change(passwordInput, { target: { value: 'wrong-key' } });
     fireEvent.keyDown(passwordInput, { key: 'Enter' });
 

@@ -277,8 +277,8 @@ export const GameCard = React.memo(
       : timeSince(game.lastPlayed, strings);
     const playtimeLabel = formatPlaytime(game.playtime);
     const favLabel = isFavorited ? 'Remove from favorites' : 'Add to favorites';
-    const engineName = (game as { engine?: string }).engine || '';
-    const sizeLabel = formatBytes((game as { sizeBytes?: number }).sizeBytes);
+    const engineName = game.engine || '';
+    const sizeLabel = formatBytes(game.sizeBytes);
     const tooltipMeta = [engineName, sizeLabel].filter(Boolean).join(' • ') || undefined;
     const tooltipSubtitle =
       game.relativePathFullDisplay ||

@@ -1,30 +1,34 @@
-import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
-import { isPathWithinLibrary } from '../path-validator';
-import { RegisterIpcOptions } from '../types';
+import { isPlainObject } from '../../../shared/object-guards';
+import type { GameEntry } from '../../../shared/types/game';
+import type { IpcCategoryNode } from '../../../shared/types/ipc';
+import { resolveValidatedLibraryPath } from '../path-validator';
+import { IpcIngressError } from '../sender-guard';
+import type { ControllerIpcOptions } from '../types';
+import type { LibraryStateService } from '../../library-state';
 import { GameRunnerService, type LibraryConfig, type LibraryLogger } from '@yumeshelf/library';
 import { isSafeRecordKey } from '@yumeshelf/library/identity';
 import { createNodeLibraryFileSystem } from '@yumeshelf/library/node';
 import { createSanitizedLibraryHostLogger } from '../../core/library-host-logger';
 import { resilientRename } from '../../core/resilient-rename';
 
-async function resolveValidatedLibraryPath(libraryState: any, targetPath: unknown): Promise<string | null> {
+async function resolveValidatedLibraryPathForController(
+    libraryState: Pick<LibraryStateService, 'resolveLibraryConfig'> | undefined,
+    targetPath: unknown,
+    targetPlatform?: NodeJS.Platform
+): Promise<string | null> {
     if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
     const config = await libraryState?.resolveLibraryConfig();
-    if (!config?.libraryPaths) return null;
-    const safePath = path.resolve(targetPath);
-    if (isPathWithinLibrary(safePath, config.libraryPaths) && fs.existsSync(safePath)) {
-        return safePath;
-    }
-    return null;
+    if (!config?.libraryPaths?.length) return null;
+    return resolveValidatedLibraryPath(targetPath, config.libraryPaths, { platform: targetPlatform });
 }
 
 export class LibraryIpcController {
     private readonly logger: LibraryLogger = createSanitizedLibraryHostLogger();
     private readonly gameRunnerService: GameRunnerService;
 
-    constructor(private readonly options: RegisterIpcOptions) {
+    constructor(private readonly options: ControllerIpcOptions) {
         this.gameRunnerService = new GameRunnerService({
             fs: createNodeLibraryFileSystem(undefined, resilientRename),
             logger: this.logger,
@@ -38,24 +42,23 @@ export class LibraryIpcController {
 
     public registerHandlers(): void {
         const {
-            ipcMain,
+            ipcRegistrar,
             shell,
             categoryState,
             libraryState,
             playtimeSessionManager,
-            startupServices,
             defaultGamesDir
         } = this.options;
 
-        if (!ipcMain) return;
+        if (!ipcRegistrar) return;
 
-        ipcMain.handle('check-config', async () => startupServices?.resolveLibraryConfig());
-        ipcMain.handle('get-default-path', () => defaultGamesDir);
-        ipcMain.handle('setup-library', async (_event, type) => libraryState?.setupLibrary(type));
+        ipcRegistrar.handle('check-config', async () => libraryState?.resolveLibraryConfig());
+        ipcRegistrar.handle('get-default-path', () => defaultGamesDir);
+        ipcRegistrar.handle('setup-library', async (_event, type) => libraryState?.setupLibrary(type));
 
-        ipcMain.handle('update-library-config', async (_event, updates: unknown) => {
+        ipcRegistrar.handle('update-library-config', async (_event, updates: unknown) => {
             if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
-                throw new Error('Invalid config updates payload: expected object');
+                throw new IpcIngressError('IPC_INVALID_PAYLOAD', 'Invalid config updates payload: expected object');
             }
             const result = await libraryState?.updateLibraryConfig(updates as Partial<LibraryConfig>);
             if (
@@ -67,24 +70,51 @@ export class LibraryIpcController {
             return result;
         });
 
-        ipcMain.handle('get-games', async () => {
-            if (!playtimeSessionManager || !startupServices) return [];
+        ipcRegistrar.handle('get-games', async () => {
+            if (!playtimeSessionManager || !libraryState) return [];
             await playtimeSessionManager.refreshSessions({ recover: true, emit: false });
-            const games = await startupServices.loadGamesForConfig(await startupServices.resolveLibraryConfig());
-            return playtimeSessionManager.overlayGames(games).map((game: any) => {
-                const { iconData, es3Password: _omitEs3Password, ...rest } = game;
+            const games = await libraryState.loadGamesForConfig(await libraryState.resolveLibraryConfig());
+            return playtimeSessionManager.overlayGames(games).map((game) => {
+                const { iconData: _omitIconData, es3Password: _omitEs3Password, ...rest } =
+                    game as unknown as Record<string, unknown>;
                 return rest;
-            });
+            }) as unknown as GameEntry[];
         });
 
-        ipcMain.handle('get-category-tree', async () => categoryState?.getCategoryTree());
-        ipcMain.handle('create-category', async (_event, payload = {}) => categoryState?.createCategory(payload));
-        ipcMain.handle('rename-category', async (_event, { categoryId, name }) => categoryState?.renameCategory(categoryId, name));
-        ipcMain.handle('delete-category', async (_event, categoryId) => categoryState?.deleteCategory(categoryId));
-        ipcMain.handle('assign-game-categories', async (_event, { gameId, categoryIds }) => categoryState?.assignGameCategories(gameId, categoryIds));
-        ipcMain.handle('remove-game-category', async (_event, { gameId, categoryId }) => categoryState?.removeGameFromCategory(gameId, categoryId));
+        ipcRegistrar.handle('get-category-tree', async () =>
+            (await categoryState?.getCategoryTree()) as unknown as IpcCategoryNode[]
+        );
+        ipcRegistrar.handle('create-category', async (_event, payload) => categoryState?.createCategory(payload ?? { name: '' }));
+        ipcRegistrar.handle('rename-category', async (_event, payload: unknown) => {
+            if (!isPlainObject(payload)) {
+                throw new IpcIngressError('IPC_INVALID_PAYLOAD', 'invalid-payload');
+            }
+            return categoryState?.renameCategory(
+                payload.categoryId as string,
+                payload.name as string
+            );
+        });
+        ipcRegistrar.handle('delete-category', async (_event, categoryId) => categoryState?.deleteCategory(categoryId));
+        ipcRegistrar.handle('assign-game-categories', async (_event, payload: unknown) => {
+            if (!isPlainObject(payload)) {
+                throw new IpcIngressError('IPC_INVALID_PAYLOAD', 'invalid-payload');
+            }
+            return categoryState?.assignGameCategories(
+                payload.gameId as string,
+                payload.categoryIds as string[]
+            );
+        });
+        ipcRegistrar.handle('remove-game-category', async (_event, payload: unknown) => {
+            if (!isPlainObject(payload)) {
+                throw new IpcIngressError('IPC_INVALID_PAYLOAD', 'invalid-payload');
+            }
+            return categoryState?.removeGameFromCategory(
+                payload.gameId as string,
+                payload.categoryId as string
+            );
+        });
 
-        ipcMain.on('launch-yume', async (_event, payload: unknown) => {
+        ipcRegistrar.on('launch-yume', async (_event, payload: unknown) => {
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
                 return;
             }
@@ -108,13 +138,19 @@ export class LibraryIpcController {
                     }
                     return;
                 }
-                const safeExe = path.resolve(trustedExe);
+                let safeExe = path.resolve(trustedExe);
                 if (!record?.exePath) {
                     const config = await libraryState?.resolveLibraryConfig?.();
-                    if (!config?.libraryPaths?.length || !isPathWithinLibrary(safeExe, config.libraryPaths)) {
+                    const validated = config?.libraryPaths?.length
+                        ? await resolveValidatedLibraryPath(trustedExe, config.libraryPaths, {
+                              platform: this.options.platform,
+                          })
+                        : null;
+                    if (!validated) {
                         this.logger.warn?.('[SECURITY] Blocked unauthorized launch-yume fallback path', { gameKey });
                         return;
                     }
+                    safeExe = validated;
                 }
                 try {
                     await fsPromises.access(safeExe);
@@ -135,77 +171,106 @@ export class LibraryIpcController {
             }
         });
 
-        ipcMain.on('open-folder', async () => {
+        ipcRegistrar.on('open-folder', async () => {
             const libraryPath = await libraryState?.resolveLibraryFolderToOpen();
             if (typeof libraryPath === 'string' && libraryPath.trim().length > 0 && shell) {
                 const safePath = path.resolve(libraryPath);
-                if (fs.existsSync(safePath)) {
-                    shell.openPath(safePath);
+                try {
+                    await fsPromises.access(safePath);
+                } catch {
+                    return;
                 }
+                shell.openPath(safePath);
             }
         });
 
-        ipcMain.handle('rename-game', async (_event, { gameKey, newName }) => libraryState?.renameGame(gameKey, newName));
-        ipcMain.handle('toggle-favorite', async (_event, gameKey, targetFavorite) => libraryState?.toggleFavorite(gameKey, targetFavorite));
-        ipcMain.handle('hide-game', async (_event, gameKey) => libraryState?.hideGame(gameKey));
-        ipcMain.handle('unhide-game', async (_event, gameKey) => libraryState?.unhideGame(gameKey));
-        ipcMain.handle('list-hidden-games', async () => libraryState?.listHiddenGames());
+        ipcRegistrar.handle('rename-game', async (_event, payload: unknown) => {
+            if (!isPlainObject(payload)) {
+                throw new IpcIngressError('IPC_INVALID_PAYLOAD', 'invalid-payload');
+            }
+            return libraryState?.renameGame(
+                payload.gameKey as string,
+                payload.newName as string
+            );
+        });
+        ipcRegistrar.handle('toggle-favorite', async (_event, gameKey, targetFavorite) => libraryState?.toggleFavorite(gameKey, targetFavorite));
+        ipcRegistrar.handle('hide-game', async (_event, gameKey) => libraryState?.hideGame(gameKey));
+        ipcRegistrar.handle('unhide-game', async (_event, gameKey) => libraryState?.unhideGame(gameKey));
+        ipcRegistrar.handle('list-hidden-games', async () => libraryState?.listHiddenGames());
 
-        ipcMain.on('reveal-game', async (_event, targetPath) => {
-            const safePath = await resolveValidatedLibraryPath(libraryState, targetPath);
+        ipcRegistrar.on('reveal-game', async (_event, targetPath) => {
+            const safePath = await resolveValidatedLibraryPathForController(
+                libraryState,
+                targetPath,
+                this.options.platform
+            );
             if (safePath) {
                 shell?.showItemInFolder(safePath);
             } else {
-                console.warn(`[SECURITY] Blocked unauthorized reveal-game path: ${targetPath}`);
+                this.logger.warn?.('[SECURITY] Blocked unauthorized reveal-game path', { targetPath });
             }
         });
 
-        ipcMain.on('open-path', async (_event, targetPath) => {
-            const safePath = await resolveValidatedLibraryPath(libraryState, targetPath);
+        ipcRegistrar.on('open-path', async (_event, targetPath) => {
+            const safePath = await resolveValidatedLibraryPathForController(
+                libraryState,
+                targetPath,
+                this.options.platform
+            );
             if (safePath) {
                 shell?.openPath(safePath);
             } else {
-                console.warn(`[SECURITY] Blocked unauthorized open-path: ${targetPath}`);
+                this.logger.warn?.('[SECURITY] Blocked unauthorized open-path path', { targetPath });
             }
         });
 
-        ipcMain.handle('delete-game', async (_event, targetPath) => {
-            const safePath = await resolveValidatedLibraryPath(libraryState, targetPath);
+        ipcRegistrar.handle('delete-game', async (_event, targetPath) => {
+            const safePath = await resolveValidatedLibraryPathForController(
+                libraryState,
+                targetPath,
+                this.options.platform
+            );
             if (safePath) {
                 return shell?.trashItem(safePath);
             }
             return { ok: false, error: 'unauthorized-path' };
         });
 
-        ipcMain.handle('library:set-folder-alias', async (_event, payload: unknown) => {
-            if (
-                !payload ||
-                typeof payload !== 'object' ||
-                Array.isArray(payload) ||
-                typeof (payload as any).folderPath !== 'string' ||
-                typeof (payload as any).alias !== 'string'
-            ) {
+        ipcRegistrar.handle('library:set-folder-alias', async (_event, payload: unknown) => {
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
                 return { ok: false, error: 'invalid-payload' };
             }
-            const { folderPath, alias } = payload as { folderPath: string; alias: string };
-            return libraryState?.setFolderAlias(folderPath, alias);
+            const record = payload as Record<string, unknown>;
+            if (typeof record.folderPath !== 'string' || typeof record.alias !== 'string') {
+                return { ok: false, error: 'invalid-payload' };
+            }
+            return libraryState?.setFolderAlias(record.folderPath, record.alias);
         });
 
-        ipcMain.handle('library:add-manual-game', async (_event, payload: unknown) => {
+        ipcRegistrar.handle('library:add-manual-game', async (_event, payload: unknown) => {
+            const payloadRecord =
+                payload && typeof payload === 'object' && !Array.isArray(payload)
+                    ? (payload as Record<string, unknown>)
+                    : null;
             const rawPath = typeof payload === 'string'
                 ? payload.trim()
-                : (payload && typeof payload === 'object' && !Array.isArray(payload) && typeof (payload as any).folderPath === 'string'
-                    ? (payload as any).folderPath.trim()
+                : (typeof payloadRecord?.folderPath === 'string'
+                    ? payloadRecord.folderPath.trim()
                     : undefined);
             const folderPath = rawPath && !/\0|\r|\n/.test(rawPath) && !['__proto__', 'constructor', 'prototype'].includes(rawPath)
                 ? rawPath
                 : undefined;
             const options: { folderPath?: string } = folderPath ? { folderPath } : {};
-            return libraryState?.addManualGame(options);
+            return (await libraryState?.addManualGame(options)) as {
+                ok: boolean;
+                game?: GameEntry;
+                canceled?: boolean;
+                error?: string;
+            };
         });
 
-        ipcMain.handle('library:add-path', async () => libraryState?.addLibraryPath());
-        ipcMain.handle('library:remove-path', async (_event, targetPath) => libraryState?.removeLibraryPath(targetPath));
-        ipcMain.handle('library:change-path', async (_event, oldPath) => libraryState?.changeLibraryPath(oldPath));
+        ipcRegistrar.handle('library:add-path', async () => libraryState?.addLibraryPath());
+        ipcRegistrar.handle('library:remove-path', async (_event, targetPath) => libraryState?.removeLibraryPath(targetPath));
+        ipcRegistrar.handle('library:change-path', async (_event, oldPath) => libraryState?.changeLibraryPath(oldPath));
     }
 }

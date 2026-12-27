@@ -1,18 +1,30 @@
+import type { App, BrowserWindow, Details, Event, IpcMain, RenderProcessGoneDetails, Shell, WebContents } from 'electron';
 import type { BergamotModelManager, BergamotWorkerHost } from '@yumeshelf/translator/bergamot';
-import type { AddonHostService } from '../addons/addon-host-service';
 import type { SaveEditorTranslationOrchestrator } from '@yumeshelf/translator';
+import type { AddonHostService } from '../addons/addon-host-service';
+import type { AppUpdateServices } from '../app-updates';
+import type { CategoryStateService } from '../category-state';
+import type { AppPathsInstance } from '../core/app-paths';
+import type { IconPipeline } from '../icon-pipeline/service';
+import type { RegisterIpcOptions } from '../ipc/types';
+import type { LanguagePackServices } from '../language-packs/service';
+import type { LibraryStateService } from '../library-state';
+import type { PlaytimeSessionManager } from '../playtime-session-manager';
+import type { SaveEditorFolderResolver, SaveEditorService } from '../save-editor';
+import type { StartupServices } from '../startup';
+import type { CreateMainWindowOptions } from './main-window';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 
-export function attachProcessDiagnostics(app: any): void {
+export function attachProcessDiagnostics(app: Pick<App, 'on'>): void {
     app.on('ready', () => {
         console.log(`[MAIN][LIFECYCLE] ready fired pid=${process.pid}`);
     });
 
-    app.on('child-process-gone', (_event: any, details: any) => {
+    app.on('child-process-gone', (_event: Event, details: Details) => {
         console.error(`[MAIN][PROCESS] child-process-gone ${JSON.stringify(details)}`);
     });
 
-    app.on('render-process-gone', (_event: any, _webContents: any, details: any) => {
+    app.on('render-process-gone', (_event: Event, _webContents: WebContents, details: RenderProcessGoneDetails) => {
         console.error(`[MAIN][PROCESS] render-process-gone ${JSON.stringify(details)}`);
     });
 }
@@ -22,26 +34,26 @@ export function isPostUpdateRelaunch(argv: readonly string[] = process.argv): bo
 }
 
 export interface MainRuntimeConfig {
-    app: any;
-    appUpdateServices: any;
-    categoryState: any;
-    iconPipeline: any;
-    ipcMain: any;
-    languagePackServices: any;
-    libraryState: any;
-    logStartupDiagnostics: (app: any) => void;
-    paths: any;
-    playtimeSessionManager: any;
-    registerMainIpc: any;
-    saveFolderResolver: any;
-    saveEditorService: any;
+    app: App;
+    appUpdateServices: AppUpdateServices;
+    categoryState: CategoryStateService;
+    iconPipeline: IconPipeline;
+    ipcMain: IpcMain;
+    languagePackServices: LanguagePackServices;
+    libraryState: LibraryStateService;
+    logStartupDiagnostics: (app: App) => void;
+    paths: AppPathsInstance;
+    playtimeSessionManager: PlaytimeSessionManager;
+    registerMainIpc: (options: RegisterIpcOptions) => void;
+    saveFolderResolver: SaveEditorFolderResolver;
+    saveEditorService: SaveEditorService;
     saveEditorTranslationOrchestrator?: SaveEditorTranslationOrchestrator;
     bergamotModelManager?: BergamotModelManager;
     bergamotWorkerHost?: BergamotWorkerHost;
     addonHostService?: AddonHostService;
-    shell: any;
-    startupServices: any;
-    createMainWindow: any;
+    shell: Shell;
+    startupServices: StartupServices;
+    createMainWindow: (options: CreateMainWindowOptions) => BrowserWindow | void;
     readonly argv?: readonly string[];
 }
 
@@ -99,7 +111,14 @@ export async function startMainRuntime({
         defaultGamesDir: paths.defaultGamesDir,
         paths
     });
-    iconPipeline.registerIpcHandler();
+    iconPipeline.registerIpcHandler({
+        senderGuardOptions: {
+            paths,
+            platform: process.platform,
+            isPackaged: Boolean(app?.isPackaged),
+            devServerUrl: !app?.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined,
+        },
+    });
 
     const launchedAfterUpdate = isPostUpdateRelaunch(argv);
     createMainWindow({

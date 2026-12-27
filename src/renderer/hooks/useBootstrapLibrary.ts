@@ -11,8 +11,74 @@ import {
   writeCustomOrder,
 } from '../library-order';
 import type { ObservableUiRuntimeStore, UiStorageAdapter } from '../state/ui-runtime-state';
+import type { AppUpdatesMode, LanguagePackUpdatesMode } from '../../shared/types/game';
 import type { GameEntry, LibraryConfig } from '../types/game';
 import { applyTheme } from '../utils/theme';
+
+const LEGACY_APP_UPDATES_PREF_KEY = 'yumeshelf_app_updates_pref';
+const LEGACY_LANG_PACK_UPDATES_PREF_KEY = 'yumeshelf_language_pack_updates_pref';
+const ALLOWED_UPDATE_MODES = new Set<string>(['automatic', 'notify', 'off']);
+
+function normalizeLegacyUpdateMode(
+  raw: string | null | undefined
+): AppUpdatesMode | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return ALLOWED_UPDATE_MODES.has(normalized) ? (normalized as AppUpdatesMode) : undefined;
+}
+
+async function migrateLegacyUpdatePrefs(
+  api: ElectronAPI,
+  storage: UiStorageAdapter | undefined
+): Promise<void> {
+  const targetStorage =
+    storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  if (!targetStorage) return;
+
+  try {
+    const rawAppMode = targetStorage.getItem(LEGACY_APP_UPDATES_PREF_KEY);
+    const rawLangPackMode = targetStorage.getItem(LEGACY_LANG_PACK_UPDATES_PREF_KEY);
+    if (rawAppMode == null && rawLangPackMode == null) {
+      return;
+    }
+
+    const patch: {
+      appUpdatesMode?: AppUpdatesMode;
+      languagePackUpdatesMode?: LanguagePackUpdatesMode;
+    } = {};
+
+    const normalizedAppMode = normalizeLegacyUpdateMode(rawAppMode);
+    if (normalizedAppMode !== undefined) {
+      patch.appUpdatesMode = normalizedAppMode;
+    }
+
+    const normalizedLangPackMode = normalizeLegacyUpdateMode(rawLangPackMode);
+    if (normalizedLangPackMode !== undefined) {
+      patch.languagePackUpdatesMode = normalizedLangPackMode;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      targetStorage.removeItem?.(LEGACY_APP_UPDATES_PREF_KEY);
+      targetStorage.removeItem?.(LEGACY_LANG_PACK_UPDATES_PREF_KEY);
+      return;
+    }
+
+    if (typeof api.updateLibraryConfig !== 'function') {
+      console.warn(
+        '[useBootstrapLibrary] Skipping legacy update preference migration: updateLibraryConfig unavailable'
+      );
+      return;
+    }
+
+    await api.updateLibraryConfig(patch);
+    targetStorage.removeItem?.(LEGACY_APP_UPDATES_PREF_KEY);
+    targetStorage.removeItem?.(LEGACY_LANG_PACK_UPDATES_PREF_KEY);
+  } catch (err: unknown) {
+    console.warn('[useBootstrapLibrary] Legacy update preference migration failed:', {
+      error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+    });
+  }
+}
 
 export interface AppBootstrapResult {
   readonly config: LibraryConfig | null;
@@ -164,6 +230,9 @@ export function useBootstrapLibrary(
       }
 
       try {
+        await migrateLegacyUpdatePrefs(api, storage);
+        if (isCancelled) return;
+
         let result: AppBootstrapResult;
         if (typeof api.bootstrapApp === 'function') {
           result = (await api.bootstrapApp({

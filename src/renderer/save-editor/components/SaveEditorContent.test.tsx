@@ -634,10 +634,10 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
 
       const bytes78Mb = Math.round(78.4 * 1024 * 1024);
       act(() => {
-        store.setFileError(
-          'big.rvdata2',
-          `SAVE_TOO_LARGE:${bytes78Mb}:${64 * 1024 * 1024}: Save file exceeds maximum allowed size`
-        );
+        store.setFileError('big.rvdata2', 'Save file exceeds maximum allowed size', {
+          code: 'SAVE_TOO_LARGE',
+          meta: { actualBytes: bytes78Mb, limitBytes: 64 * 1024 * 1024 },
+        });
       });
 
       const alert = screen.getByRole('alert');
@@ -647,6 +647,34 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       expect(screen.queryByRole('button', { name: 'Choose Another File' })).toBeNull();
       const infoBtn = screen.getByRole('button', { name: /longer to open|use more memory/i });
       expect(infoBtn.getAttribute('data-tooltip')).toMatch(/longer to open|use more memory/i);
+
+      act(() => {
+        store.setFileError('big.rvdata2', 'Save file exceeds maximum allowed size', {
+          code: 'SAVE_TOO_LARGE',
+          meta: { actualBytes: null, limitBytes: 64 * 1024 * 1024 },
+        });
+      });
+      expect(screen.getByRole('alert').textContent).toContain('This save file exceeds the 64 MB limit.');
+      expect(screen.getByRole('alert').textContent).not.toContain('0.0 MB');
+
+      act(() => {
+        store.setFileError('big.rvdata2', 'Save file exceeds maximum allowed size', {
+          code: 'SAVE_TOO_LARGE',
+        });
+      });
+      expect(screen.getByRole('alert').textContent).toContain('This save file exceeds the 64 MB limit.');
+      expect(screen.getByRole('alert').textContent).not.toContain('0.0 MB');
+
+      for (const badActual of [Number.NaN, -1]) {
+        act(() => {
+          store.setFileError('big.rvdata2', 'Save file exceeds maximum allowed size', {
+            code: 'SAVE_TOO_LARGE',
+            meta: { actualBytes: badActual, limitBytes: 64 * 1024 * 1024 },
+          });
+        });
+        expect(screen.getByRole('alert').textContent).toContain('This save file exceeds the 64 MB limit.');
+        expect(screen.getByRole('alert').textContent).not.toContain('0.0 MB');
+      }
 
       // 1. Proceed without auto-allow checkbox: skips updateLibraryConfig, triggers one-time allowLargeSaves bypass
       await act(async () => {
@@ -1497,7 +1525,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
   });
 
   describe('ES3 Inline Password Recovery UI', () => {
-    it('renders inline ES3 password prompt on [ES3_KEY_REQUIRED], enforces IME Enter guard, sets aria-disabled on submit, and clears password on file switch without stealing focus', () => {
+    it('renders inline ES3 password prompt on ES3_KEY_REQUIRED, enforces IME Enter guard, sets aria-disabled on submit, and clears password on file switch without stealing focus', () => {
       const store = createSaveEditorStore('game-1');
       const onRetryLoad = vi.fn();
 
@@ -1508,7 +1536,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
       );
 
       act(() => {
-        store.setFileError('slot1.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+        store.setFileError('slot1.es3', 'ES3 save is encrypted', { code: 'ES3_KEY_REQUIRED' });
       });
 
       const recoveryState = container.querySelector('.save-editor-es3-key-state');
@@ -1535,7 +1563,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
       const contentEl = container.querySelector('.save-editor-content') as HTMLElement;
       const focusSpy = vi.spyOn(contentEl, 'focus');
       act(() => {
-        store.setFileError('slot2.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+        store.setFileError('slot2.es3', 'ES3 save is encrypted', { code: 'ES3_KEY_REQUIRED' });
       });
       expect((screen.getByLabelText('Enter ES3 save password') as HTMLInputElement).value).toBe('');
       expect(focusSpy).not.toHaveBeenCalled();
@@ -1550,12 +1578,12 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
       const unlockBtn = screen.getByRole('button', { name: 'Unlock' });
       expect(unlockBtn.getAttribute('aria-disabled')).toBe('true');
 
-      // Settling back to [ES3_KEY_INVALID] re-enables Unlock and refocuses password input
+      // Settling back to ES3_KEY_INVALID re-enables Unlock and refocuses password input
       act(() => {
         store.setFileLoading('slot2.es3');
       });
       act(() => {
-        store.setFileError('slot2.es3', '[ES3_KEY_INVALID] Invalid ES3 password');
+        store.setFileError('slot2.es3', 'Invalid ES3 password', { code: 'ES3_KEY_INVALID' });
       });
 
       expect(screen.getByRole('button', { name: 'Unlock' }).getAttribute('aria-disabled')).toBe('false');
@@ -1584,7 +1612,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
         );
 
         act(() => {
-          store.setFileError('Save1.es3', '[ES3_KEY_INVALID] Invalid ES3 password');
+          store.setFileError('Save1.es3', 'Invalid ES3 password', { code: 'ES3_KEY_INVALID' });
         });
 
         const clearBtn = screen.getByRole('button', { name: 'Clear saved key' });
@@ -1601,11 +1629,11 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
         expect(screen.getByRole('button', { name: 'Clear saved key' }).getAttribute('aria-disabled')).toBe('false');
         expect(document.activeElement).toBe(screen.getByLabelText('Enter ES3 save password'));
 
-        // 2. Cross-file race: switch Save1.es3 -> Save2.es3 [ES3_KEY_INVALID] before resolve
+        // 2. Cross-file race: switch Save1.es3 -> Save2.es3 ES3_KEY_INVALID before resolve
         (document.activeElement as HTMLElement)?.blur();
         fireEvent.click(screen.getByRole('button', { name: 'Clear saved key' }));
         act(() => {
-          store.setFileError('Save2.es3', '[ES3_KEY_INVALID] Invalid ES3 password');
+          store.setFileError('Save2.es3', 'Invalid ES3 password', { code: 'ES3_KEY_INVALID' });
         });
         const save2Input = screen.getByLabelText('Enter ES3 save password') as HTMLInputElement;
         expect(document.activeElement).not.toBe(save2Input);
@@ -1656,13 +1684,13 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
 
       const contentEl = container.querySelector('.save-editor-content') as HTMLElement;
 
-      // (a) SAVE_TOO_LARGE -> Proceed anyway -> [ES3_KEY_REQUIRED] -> Unlock retains allowLargeSaves: true
+      // (a) SAVE_TOO_LARGE -> Proceed anyway -> ES3_KEY_REQUIRED -> Unlock retains allowLargeSaves: true
       const bytes78Mb = Math.round(78.4 * 1024 * 1024);
       act(() => {
-        store.setFileError(
-          'huge-encrypted.es3',
-          `SAVE_TOO_LARGE:${bytes78Mb}:${64 * 1024 * 1024}: Save file exceeds maximum allowed size`
-        );
+        store.setFileError('huge-encrypted.es3', 'Save file exceeds maximum allowed size', {
+          code: 'SAVE_TOO_LARGE',
+          meta: { actualBytes: bytes78Mb, limitBytes: 64 * 1024 * 1024 },
+        });
       });
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }));
@@ -1673,7 +1701,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
         store.setFileLoading('huge-encrypted.es3');
       });
       act(() => {
-        store.setFileError('huge-encrypted.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+        store.setFileError('huge-encrypted.es3', 'ES3 save is encrypted', { code: 'ES3_KEY_REQUIRED' });
       });
       fireEvent.change(screen.getByLabelText('Enter ES3 save password'), {
         target: { value: 'large-es3-pass' },
@@ -1696,7 +1724,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
 
       // (c) Valid unlock settles to loaded -> moves focus to contentRef and displays virtualized rows
       act(() => {
-        store.setFileError('slot1.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+        store.setFileError('slot1.es3', 'ES3 save is encrypted', { code: 'ES3_KEY_REQUIRED' });
       });
       fireEvent.change(screen.getByLabelText('Enter ES3 save password'), {
         target: { value: 'valid-pass' },

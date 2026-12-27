@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './renderer/App';
 import { bindIpcEvents } from './renderer/events/ipc-events';
+import { ensureRendererElectronApi } from './renderer/ipc/electron-api';
 import {
   createUiRuntimeState,
   type UiStorageAdapter,
@@ -20,6 +21,7 @@ export interface InitRendererOptions {
 export function initRenderer(options: InitRendererOptions = {}): () => void {
   const targetWin =
     options.targetWindow ?? (typeof window !== 'undefined' ? window : undefined);
+  ensureRendererElectronApi(targetWin);
   const unregisterSanitizer = targetWin
     ? registerGlobalErrorSanitizer(targetWin, '[Renderer]')
     : undefined;

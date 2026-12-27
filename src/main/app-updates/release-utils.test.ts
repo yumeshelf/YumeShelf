@@ -285,3 +285,19 @@ describe('formatSanitizedErrorForLog', () => {
         expect(formatSanitizedErrorForLog(undefined)).toBe('Unknown error');
     });
 });
+
+describe('appendUpdateLog secret redaction', () => {
+    it('redacts header-style secrets and sanitizes user paths', async () => {
+        const dir = await makeTempDir('yumeshelf-update-redact-');
+        const logFile = path.join(dir, 'update.log');
+        await appendUpdateLog(
+            { updateCacheDir: dir, updateLogFile: logFile },
+            'fetch failed Authorization: Bearer secret-tok-123 at C:\\Users\\alice\\update.yml'
+        );
+        const content = await fs.readFile(logFile, 'utf8');
+        expect(content).toContain('[REDACTED]');
+        expect(content).toContain('<USER_DIR>');
+        expect(content).not.toContain('secret-tok-123');
+        expect(content).not.toContain('alice');
+    });
+});

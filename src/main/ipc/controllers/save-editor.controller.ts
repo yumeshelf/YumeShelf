@@ -10,11 +10,17 @@ import {
     type UpdateTranslationConfigPatch,
 } from '@yumeshelf/translator';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
-import { RegisterIpcOptions } from '../types';
+import type { SaveFolderInfo } from '../../../shared/types/ipc';
 import { CircularRingBuffer } from '../../../shared/ring-buffer';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
-import { VALID_TRANSLATION_ERROR_CODES, encodeTranslationIpcError } from '../../../shared/translation-error-wire';
+import { VALID_TRANSLATION_ERROR_CODES } from '../../../shared/ipc-error';
 import { attachWindowNavigationGuard } from '../../window/navigation-guard';
+import {
+    extractRedactedSanitizedCauseChain,
+    sanitizeAndRedactText,
+    serializeIpcError,
+} from '../error-serializer';
+import type { ControllerIpcOptions } from '../types';
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_FILENAME_REGEX = /^(?!(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$)[^\\/:*?"<>|\x00-\x1f]+(?<![. ])$/i;
@@ -57,11 +63,14 @@ function isValidFileName(fileName: unknown): fileName is string {
 }
 
 function sanitizeSaveOptions(
-    rawOptions: any,
+    rawOptions: unknown,
     opts?: { allowPassword?: boolean }
-): Record<string, any> {
-    const safeOptions = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
-    const sanitized: Record<string, any> = {};
+): Record<string, unknown> {
+    const safeOptions =
+        rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)
+            ? (rawOptions as Record<string, unknown>)
+            : {};
+    const sanitized: Record<string, unknown> = {};
     for (const key of Object.keys(safeOptions)) {
         if (DANGEROUS_KEYS.has(key)) {
             continue;
@@ -300,7 +309,7 @@ export class SaveEditorIpcController {
     private isQuitting = false;
     private beforeQuitBound = false;
 
-    constructor(private readonly options: RegisterIpcOptions) {
+    constructor(private readonly options: ControllerIpcOptions) {
         const rawCapacity = this.options.diagnosticBufferCapacity;
         const capacity =
             typeof rawCapacity === 'number' && Number.isInteger(rawCapacity) && rawCapacity > 0
@@ -320,8 +329,8 @@ export class SaveEditorIpcController {
     }
 
     public registerHandlers(): void {
-        const { ipcMain, libraryState, saveFolderResolver, saveEditorService, saveEditorTranslationOrchestrator } = this.options;
-        if (!ipcMain) return;
+        const { ipcRegistrar, libraryState, saveFolderResolver, saveEditorService, saveEditorTranslationOrchestrator } = this.options;
+        if (!ipcRegistrar) return;
 
         this.isQuitting = false;
         if (!this.beforeQuitBound && typeof this.options.app?.on === 'function') {
@@ -335,7 +344,7 @@ export class SaveEditorIpcController {
             this.beforeQuitBound = true;
         }
 
-        ipcMain.handle('get-save-folder', async (_event, gameKey) => {
+        ipcRegistrar.handle('get-save-folder', async (_event, gameKey) => {
             console.log(`[IPC][get-save-folder] Received request for: ${sanitizeUserPaths(gameKey)}`);
             const record = await libraryState?.getGameRecord(gameKey);
             if (!record) {
@@ -347,10 +356,15 @@ export class SaveEditorIpcController {
                 return { path: null, engine: null, confidence: 'none' };
             }
             console.log(`[IPC][get-save-folder] Resolved to record: ${sanitizeUserPaths(record.name)} (${sanitizeUserPaths(record.exePath)})`);
-            return saveFolderResolver?.resolveSaveFolder(resolveEffectiveEngineExePath(record), record.saveFolderOverride);
+            const resolved = await saveFolderResolver?.resolveSaveFolder(resolveEffectiveEngineExePath(record), record.saveFolderOverride);
+            if (!resolved) {
+                return { path: null, engine: null, confidence: 'none' };
+            }
+            const asFolderInfo = resolved as unknown as SaveFolderInfo;
+            return { ...asFolderInfo, confidence: asFolderInfo.confidence ?? 'none' };
         });
 
-        ipcMain.handle('save-editor:select-directory', async (_event) => {
+        ipcRegistrar.handle('save-editor:select-directory', async (_event) => {
             const dialog = this.options.dialog || electronDialog;
             if (!dialog?.showOpenDialog) {
                 return { canceled: true, folderPath: null };
@@ -374,12 +388,14 @@ export class SaveEditorIpcController {
                     folderPath: result?.filePaths?.[0] || null,
                 };
             } catch (err) {
-                console.warn('[IPC][save-editor:select-directory] Dialog open failed:', err);
+                console.warn('[IPC][save-editor:select-directory] Dialog open failed:', {
+                    errorChain: extractRedactedSanitizedCauseChain(err),
+                });
                 return { canceled: true, folderPath: null };
             }
         });
 
-        ipcMain.handle('save-editor:export-json', async (_event, payload) => {
+        ipcRegistrar.handle('save-editor:export-json', async (_event, payload) => {
             if (
                 !payload ||
                 typeof payload !== 'object' ||
@@ -410,7 +426,10 @@ export class SaveEditorIpcController {
                     }
                 }
             } catch (err) {
-                console.warn('[IPC][save-editor:export-json] Failed to resolve save folder:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+                console.warn(
+                    '[IPC][save-editor:export-json] Failed to resolve save folder:',
+                    sanitizeAndRedactText(err instanceof Error ? err.message : String(err))
+                );
             }
 
             try {
@@ -435,16 +454,20 @@ export class SaveEditorIpcController {
                 await fsImpl.writeFile(result.filePath, payload.content, 'utf8');
                 return { ok: true, canceled: false, filePath: sanitizeUserPaths(result.filePath) };
             } catch (err) {
-                console.warn('[IPC][save-editor:export-json] Export failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+                const serialized = serializeIpcError(err, 'save-editor:export-json');
+                console.warn('[IPC][save-editor:export-json] Export failed:', {
+                    error: serialized.message,
+                    errorChain: extractRedactedSanitizedCauseChain(err),
+                });
                 return {
                     ok: false,
                     canceled: false,
-                    error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+                    error: serialized.message,
                 };
             }
         });
 
-        ipcMain.handle('save-folder:open', async (_event, gameKey) => {
+        ipcRegistrar.handle('save-folder:open', async (_event, gameKey) => {
             try {
                 if (!isValidGameKey(gameKey)) {
                     return { ok: false, error: 'invalid-payload' };
@@ -458,27 +481,32 @@ export class SaveEditorIpcController {
                     const normalizedPath = path.normalize(resolved.path);
                     const openError = await shell.openPath(normalizedPath);
                     if (openError) {
-                        return { ok: false, error: openError };
+                        return { ok: false, error: sanitizeAndRedactText(openError) };
                     }
                     return { ok: true, path: normalizedPath };
                 }
                 return { ok: false, error: resolved?.overrideMissing ? 'override-missing' : 'not-found' };
-            } catch (err: any) {
-                console.warn('[IPC][save-folder:open] Error opening save folder:', err);
-                return { ok: false, error: err?.message || 'failed' };
+            } catch (err: unknown) {
+                const serialized = serializeIpcError(err, 'save-folder:open');
+                console.warn('[IPC][save-folder:open] Error opening save folder:', {
+                    error: serialized.message,
+                    errorChain: extractRedactedSanitizedCauseChain(err),
+                });
+                return { ok: false, error: serialized.message };
             }
         });
 
-        const handleSetSaveFolderOverride = async (_event: any, payload: any) => {
+        const handleSetSaveFolderOverride = async (_event: unknown, payload: unknown) => {
             try {
-                const gameKey = payload?.gameKey;
+                const record = isPlainRecord(payload) ? payload : null;
+                const gameKey = record?.gameKey;
                 if (!isValidGameKey(gameKey)) {
                     return { ok: false, error: 'invalid-payload' };
                 }
-                if (payload?.folderPath !== null && typeof payload?.folderPath !== 'string') {
+                if (record?.folderPath !== null && typeof record?.folderPath !== 'string') {
                     return { ok: false, error: 'invalid-payload' };
                 }
-                let folderPath = payload.folderPath === null ? '' : payload.folderPath.trim().replace(/\0|%00/g, '');
+                let folderPath = record.folderPath === null ? '' : record.folderPath.trim().replace(/\0|%00/g, '');
                 if (folderPath) {
                     const isUnc = /^(\\\\|\/\/|\\\/|\/\\)/.test(folderPath) || (path.win32.isAbsolute(folderPath) && folderPath.startsWith('\\\\'));
                     const isAbsolute = path.isAbsolute(folderPath) || path.win32.isAbsolute(folderPath) || path.posix.isAbsolute(folderPath) || /^[a-zA-Z]:[\\/]/.test(folderPath);
@@ -496,16 +524,19 @@ export class SaveEditorIpcController {
                     return { ok: false, error: 'game-not-found' };
                 }
                 return { ok: true, saveFolderOverride: folderPath || null };
-            } catch (err: any) {
-                console.warn('[IPC][set-save-folder-override] Error setting override:', err);
-                return { ok: false, error: err?.message || 'failed' };
+            } catch (err: unknown) {
+                const serialized = serializeIpcError(err, 'save-editor:set-save-folder-override');
+                console.warn('[IPC][save-editor:set-save-folder-override] Error setting override:', {
+                    error: serialized.message,
+                    errorChain: extractRedactedSanitizedCauseChain(err),
+                });
+                return { ok: false, error: serialized.message };
             }
         };
 
-        ipcMain.handle('set-save-folder-override', handleSetSaveFolderOverride);
-        ipcMain.handle('save-editor:set-save-folder-override', handleSetSaveFolderOverride);
+        ipcRegistrar.handle('save-editor:set-save-folder-override', handleSetSaveFolderOverride);
 
-        ipcMain.handle('save-editor:list-files', async (_event, gameKey) => {
+        ipcRegistrar.handle('save-editor:list-files', async (_event, gameKey) => {
             if (!isValidGameKey(gameKey)) {
                 console.warn('[IPC][save-editor:list-files] Invalid gameKey:', {
                     gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
@@ -516,20 +547,22 @@ export class SaveEditorIpcController {
                 return await saveEditorService?.listSaveFiles(gameKey);
             } catch (err: unknown) {
                 const rawMsg = err instanceof Error ? err.message : String(err);
+                const errorChain = extractRedactedSanitizedCauseChain(err);
                 console.error('[IPC][save-editor:list-files] Failed to list save files:', {
                     gameKey: sanitizeUserPaths(gameKey),
-                    error: sanitizeUserPaths(rawMsg),
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    error: sanitizeAndRedactText(rawMsg),
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    ...(errorChain.length > 1 ? { causeChain: errorChain.slice(1) } : {}),
                 });
-                throw new Error(sanitizeUserPaths(rawMsg));
+                throw err;
             }
         });
 
         const activeLoads = new Map<string, Set<() => void>>();
 
-        ipcMain.handle('save-editor:load-data', async (event, payload: any) => {
+        ipcRegistrar.handle('save-editor:load-data', async (event, payload: unknown) => {
             const { gameKey, fileName, earlyExit, stalenessTimeoutMs, options } =
-                payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+                isPlainRecord(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 console.warn('[IPC][save-editor:load-data] Invalid payload:', {
                     gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
@@ -611,11 +644,11 @@ export class SaveEditorIpcController {
                 console.error('[IPC][save-editor:load-data] Failed to load save file:', {
                     gameKey: sanitizeUserPaths(gameKey),
                     fileName: sanitizeUserPaths(fileName),
-                    error: sanitizeUserPaths(rawMsg),
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-                    causeChain: err instanceof Error && err.cause ? extractSanitizedCauseChain(err.cause) : undefined,
+                    error: sanitizeAndRedactText(rawMsg),
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
-                throw new Error(sanitizeUserPaths(rawMsg));
+                throw err;
             } finally {
                 const currentSet = activeLoads.get(key);
                 if (currentSet) {
@@ -627,9 +660,9 @@ export class SaveEditorIpcController {
             }
         });
 
-        ipcMain.handle('save-editor:cancel-load', async (_event, payload: any) => {
+        ipcRegistrar.handle('save-editor:cancel-load', async (_event, payload: unknown) => {
             const { gameKey, fileName } =
-                payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+                isPlainRecord(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 return { cancelled: false };
             }
@@ -645,9 +678,9 @@ export class SaveEditorIpcController {
             return { cancelled: false };
         });
 
-        ipcMain.handle('save-editor:write-data', async (_event, payload: any) => {
+        ipcRegistrar.handle('save-editor:write-data', async (_event, payload: unknown) => {
             const { gameKey, fileName, updates, options } =
-                payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+                isPlainRecord(payload) ? payload : {};
 
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 console.warn('[IPC][save-editor:write-data] Invalid gameKey or fileName:', {
@@ -684,7 +717,7 @@ export class SaveEditorIpcController {
                 return { ok: true };
             }
 
-            const sanitizedUpdates: Record<string, any> = Object.create(null);
+            const sanitizedUpdates: Record<string, string | number | boolean | null> = Object.create(null);
             for (const [rawKey, value] of rawEntries) {
                 if (!isValidSaveUpdateKey(rawKey)) {
                     console.warn('[IPC][save-editor:write-data] Rejecting batch with invalid update key:', {
@@ -722,49 +755,48 @@ export class SaveEditorIpcController {
                     : sanitizedOptions;
                 return await saveEditorService?.writeSaveData(gameKey, fileName, sanitizedUpdates, effectiveOptions);
             } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
                 const errorCode =
-                    err && typeof err === 'object' && 'code' in err && typeof (err as any).code === 'string'
-                        ? (err as any).code
+                    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+                        ? (err as { code: string }).code
                         : undefined;
-                const sanitizedErrorMsg = sanitizeUserPaths(rawMsg);
+                const serialized = serializeIpcError(err, 'save-editor:write-data');
                 console.error('[IPC][save-editor:write-data] Write save data failed:', {
                     gameKey: sanitizeUserPaths(gameKey),
                     fileName: sanitizeUserPaths(fileName),
-                    error: sanitizedErrorMsg,
+                    error: serialized.message,
                     code: errorCode,
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-                    causeChain: err instanceof Error && err.cause ? extractSanitizedCauseChain(err.cause) : undefined,
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
                 return {
                     ok: false,
-                    error: sanitizedErrorMsg,
+                    error: serialized.message,
                     ...(errorCode ? { code: errorCode } : {}),
                 };
             }
         });
 
-        ipcMain.handle('save-editor:clear-es3-password', async (_event, gameKey: unknown) => {
+        ipcRegistrar.handle('save-editor:clear-es3-password', async (_event, gameKey: unknown) => {
             if (!isValidGameKey(gameKey)) {
                 return { ok: false, error: 'invalid-payload' };
             }
             try {
                 return await saveEditorService?.clearEs3Password(gameKey);
             } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
-                const sanitizedErrorMsg = sanitizeUserPaths(rawMsg);
+                const serialized = serializeIpcError(err, 'save-editor:clear-es3-password');
                 console.error('[IPC][save-editor:clear-es3-password] Failed to clear ES3 password:', {
                     gameKey: sanitizeUserPaths(gameKey),
-                    error: sanitizedErrorMsg,
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    error: serialized.message,
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
-                return { ok: false, error: sanitizedErrorMsg };
+                return { ok: false, error: serialized.message };
             }
         });
 
-        ipcMain.handle('save-editor:rename-file', async (_event, payload: any) => {
+        ipcRegistrar.handle('save-editor:rename-file', async (_event, payload: unknown) => {
             const { gameKey, oldFileName, newFileName, overwrite } =
-                payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+                isPlainRecord(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(oldFileName) || !isValidFileName(newFileName)) {
                 console.warn('[IPC][save-editor:rename-file] Invalid payload:', {
                     gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
@@ -774,23 +806,24 @@ export class SaveEditorIpcController {
                 return { ok: false, error: 'invalid-payload' };
             }
             try {
-                return await saveEditorService?.renameSaveFile(gameKey, oldFileName, newFileName, overwrite);
+                return await saveEditorService?.renameSaveFile(gameKey, oldFileName, newFileName, Boolean(overwrite));
             } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
+                const serialized = serializeIpcError(err, 'save-editor:rename-file');
                 console.error('[IPC][save-editor:rename-file] Failed to rename save file:', {
                     gameKey: sanitizeUserPaths(gameKey),
                     oldFileName: sanitizeUserPaths(oldFileName),
                     newFileName: sanitizeUserPaths(newFileName),
-                    error: sanitizeUserPaths(rawMsg),
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    error: serialized.message,
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
-                throw new Error(sanitizeUserPaths(rawMsg));
+                return { ok: false, error: serialized.message, code: serialized.code };
             }
         });
 
-        ipcMain.handle('save-editor:delete-file', async (_event, payload: any) => {
+        ipcRegistrar.handle('save-editor:delete-file', async (_event, payload: unknown) => {
             const { gameKey, fileName } =
-                payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+                isPlainRecord(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 console.warn('[IPC][save-editor:delete-file] Invalid payload:', {
                     gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
@@ -801,18 +834,23 @@ export class SaveEditorIpcController {
             try {
                 return await saveEditorService?.deleteSaveFile(gameKey, fileName);
             } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
+                const serialized = serializeIpcError(err, 'save-editor:delete-file');
                 console.error('[IPC][save-editor:delete-file] Failed to delete save file:', {
                     gameKey: sanitizeUserPaths(gameKey),
                     fileName: sanitizeUserPaths(fileName),
-                    error: sanitizeUserPaths(rawMsg),
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    error: serialized.message,
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
-                throw new Error(sanitizeUserPaths(rawMsg));
+                return { ok: false, error: serialized.message, code: serialized.code };
             }
         });
 
-        ipcMain.handle('save-editor:translate-batch', async (event, texts, targetLang, opts) => {
+        ipcRegistrar.handle('save-editor:translate-batch', async (event, texts, ...extraArgs: unknown[]) => {
+            const [targetLang, opts] = extraArgs as [
+                unknown,
+                { timeoutMs?: number; maxBatchSize?: number; jobId?: string } | undefined
+            ];
             const [rawTexts, rawTargetLang, rawOpts] = (
                 texts !== null &&
                 typeof texts === 'object' &&
@@ -923,8 +961,16 @@ export class SaveEditorIpcController {
                     throw new DOMException('Translation batch cancelled by client', 'AbortError');
                 }
                 if (err instanceof TranslationError) {
-                    const safeMsg = sanitizeUserPaths(err.message);
-                    throw new Error(encodeTranslationIpcError(err.code, safeMsg, err.missingPairs), { cause: err });
+                    throw new TranslationError(
+                        err.code,
+                        sanitizeAndRedactText(err.message),
+                        {
+                            statusCode: err.statusCode,
+                            retryAfterMs: err.retryAfterMs,
+                            bisectCandidate: err.bisectCandidate,
+                            missingPairs: err.missingPairs,
+                        }
+                    );
                 }
                 throw err;
             } finally {
@@ -941,7 +987,7 @@ export class SaveEditorIpcController {
             }
         });
 
-        ipcMain.handle('save-editor:cancel-translate', async (_event, payload) => {
+        ipcRegistrar.handle('save-editor:cancel-translate', async (_event, payload) => {
             const rawJobId = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>).jobId : undefined;
             const jobId = typeof rawJobId === 'string' ? rawJobId.trim() : '';
             if (jobId && jobId.length <= 128 && this.activeTranslations.has(jobId)) {
@@ -952,7 +998,7 @@ export class SaveEditorIpcController {
             return { cancelled: false };
         });
 
-        ipcMain.handle('save-editor:get-translation-config', async () => {
+        ipcRegistrar.handle('save-editor:get-translation-config', async () => {
             if (!saveEditorTranslationOrchestrator) {
                 throw new Error('translation-orchestrator-unavailable');
             }
@@ -960,7 +1006,7 @@ export class SaveEditorIpcController {
             return toConfigStatusDto(status);
         });
 
-        ipcMain.handle('save-editor:update-translation-config', async (_event, payload: unknown) => {
+        ipcRegistrar.handle('save-editor:update-translation-config', async (_event, payload: unknown) => {
             if (!saveEditorTranslationOrchestrator) {
                 throw new Error('translation-orchestrator-unavailable');
             }
@@ -973,20 +1019,26 @@ export class SaveEditorIpcController {
                 return toConfigStatusDto(status);
             } catch (err: unknown) {
                 const rawMsg = err instanceof Error ? err.message : String(err);
-                const safeMsg = redactSecrets(sanitizeUserPaths(rawMsg), parsedSecrets);
+                const safeMsg = sanitizeAndRedactText(rawMsg, parsedSecrets);
                 const causeChain =
                     err instanceof Error && err.cause
-                        ? redactSecrets(JSON.stringify(extractSanitizedCauseChain(err.cause)), parsedSecrets)
+                        ? extractRedactedSanitizedCauseChain(err.cause, parsedSecrets)
                         : undefined;
                 console.error('[IPC][save-editor:update-translation-config] Failed to update translation config:', {
                     error: safeMsg,
                     ...(causeChain ? { causeChain } : {}),
                 });
+                if (err instanceof TranslationError) {
+                    throw new TranslationError(err.code, safeMsg, { secrets: parsedSecrets });
+                }
+                if (err instanceof Error && err.name === 'AbortError') {
+                    throw new DOMException(safeMsg, 'AbortError');
+                }
                 throw new Error(safeMsg);
             }
         });
 
-        ipcMain.handle('save-editor:test-translation-provider', async (_event, payload: unknown) => {
+        ipcRegistrar.handle('save-editor:test-translation-provider', async (_event, payload: unknown) => {
             if (!saveEditorTranslationOrchestrator) {
                 return {
                     ok: false,
@@ -1032,7 +1084,7 @@ export class SaveEditorIpcController {
             }
         });
 
-        ipcMain.handle('save-editor:get-translation-cache-stats', async (_event, lang?: unknown) => {
+        ipcRegistrar.handle('save-editor:get-translation-cache-stats', async (_event, lang?: unknown) => {
             if (lang !== undefined && (typeof lang !== 'string' || !BCP47_REGEX.test(lang))) {
                 throw new Error('invalid-target-lang');
             }
@@ -1042,7 +1094,7 @@ export class SaveEditorIpcController {
             return await saveEditorTranslationOrchestrator.getCacheStats(lang);
         });
 
-        ipcMain.handle('save-editor:clear-translation-cache', async (_event, lang?: unknown) => {
+        ipcRegistrar.handle('save-editor:clear-translation-cache', async (_event, lang?: unknown) => {
             if (lang !== undefined && (typeof lang !== 'string' || !BCP47_REGEX.test(lang))) {
                 return { ok: false, error: 'invalid-target-lang' };
             }
@@ -1054,17 +1106,17 @@ export class SaveEditorIpcController {
                 await saveEditorTranslationOrchestrator.clearCache(lang);
                 return { ok: true, clearedEntries: before.totalEntries };
             } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
-                const safeMsg = sanitizeUserPaths(rawMsg);
+                const serialized = serializeIpcError(err, 'save-editor:clear-translation-cache');
                 console.error('[IPC][save-editor:clear-translation-cache] Failed to clear translation cache:', {
                     lang: typeof lang === 'string' ? sanitizeUserPaths(lang) : 'all',
-                    error: safeMsg,
+                    error: serialized.message,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
-                return { ok: false, error: safeMsg };
+                return { ok: false, error: serialized.message };
             }
         });
 
-        ipcMain.handle('save-editor:load-translations', async (_event, lang: unknown) => {
+        ipcRegistrar.handle('save-editor:load-translations', async (_event, lang: unknown) => {
             if (typeof lang !== 'string' || !BCP47_REGEX.test(lang)) {
                 console.warn('[IPC][save-editor:load-translations] Invalid BCP-47 language tag:', {
                     lang: typeof lang === 'string' ? sanitizeUserPaths(lang) : typeof lang,
@@ -1080,16 +1132,17 @@ export class SaveEditorIpcController {
                 const rawMsg = err instanceof Error ? err.message : String(err);
                 console.error('[IPC][save-editor:load-translations] Load translations failed:', {
                     lang: sanitizeUserPaths(lang),
-                    error: sanitizeUserPaths(rawMsg),
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    error: sanitizeAndRedactText(rawMsg),
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
                 return {};
             }
         });
 
-        ipcMain.handle('save-editor:save-translations', async (_event, payload: any) => {
+        ipcRegistrar.handle('save-editor:save-translations', async (_event, payload: unknown) => {
             const { lang, translations } =
-                payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+                isPlainRecord(payload) ? payload : {};
             if (typeof lang !== 'string' || !BCP47_REGEX.test(lang)) {
                 console.warn('[IPC][save-editor:save-translations] Invalid BCP-47 language tag:', {
                     lang: typeof lang === 'string' ? sanitizeUserPaths(lang) : typeof lang,
@@ -1136,18 +1189,18 @@ export class SaveEditorIpcController {
             try {
                 return await saveEditorService.saveTranslations(lang, sanitizedTranslations);
             } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
-                const sanitizedErrorMsg = sanitizeUserPaths(rawMsg);
+                const serialized = serializeIpcError(err, 'save-editor:save-translations');
                 console.error('[IPC][save-editor:save-translations] Save translations failed:', {
                     lang: sanitizeUserPaths(lang),
-                    error: sanitizedErrorMsg,
-                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    error: serialized.message,
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
                 });
-                return { ok: false, error: sanitizedErrorMsg };
+                return { ok: false, error: serialized.message };
             }
         });
 
-        ipcMain.on('save-editor:open-window', (_event, gameKey) => {
+        ipcRegistrar.on('save-editor:open-window', (_event, gameKey) => {
             this.openSaveEditorWindow(gameKey);
         });
     }
@@ -1202,7 +1255,7 @@ export class SaveEditorIpcController {
             }
         });
 
-        saveEditorWin.webContents?.on?.('render-process-gone', async (_event: any, details: any) => {
+        saveEditorWin.webContents?.on?.('render-process-gone', async (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
             const reason = details?.reason ?? 'unknown';
             const exitCode = details?.exitCode ?? -1;
             const sanitizedKey = sanitizeUserPaths(normalizedGameKey);
@@ -1270,9 +1323,10 @@ export class SaveEditorIpcController {
         saveEditorWin.setMenuBarVisibility?.(false);
 
         saveEditorWin.webContents?.on?.('console-message', (event, legacyLevel, legacyMessage) => {
-            if (saveEditorWin.isDestroyed() || (event as any)?.sender?.isDestroyed?.()) return;
-            const level = (event as any)?.level ?? legacyLevel;
-            const message = typeof (event as any)?.message === 'string' ? (event as any).message : legacyMessage;
+            const eventRecord = event as unknown as { sender?: { isDestroyed?: () => boolean }; level?: unknown; message?: unknown };
+            if (saveEditorWin.isDestroyed() || eventRecord?.sender?.isDestroyed?.()) return;
+            const level = eventRecord?.level ?? legacyLevel;
+            const message = typeof eventRecord?.message === 'string' ? eventRecord.message : legacyMessage;
             const sanitized = sanitizeUserPaths(message);
             const sanitizedKey = sanitizeUserPaths(normalizedGameKey);
             const entry = `[${new Date().toISOString()}][level:${level}][${sanitizedKey}] ${sanitized}`;

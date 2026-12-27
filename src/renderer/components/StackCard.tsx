@@ -162,8 +162,8 @@ export const StackCard = React.memo(
       ? strings.status_playing || DEFAULT_TIME_STRINGS.status_playing
       : timeSince(primaryGame.lastPlayed, strings);
     const playtimeLabel = formatPlaytime(primaryGame.playtime);
-    const engineName = (primaryGame as { engine?: string }).engine || '';
-    const sizeLabel = formatBytes((primaryGame as { sizeBytes?: number }).sizeBytes);
+    const engineName = primaryGame.engine || '';
+    const sizeLabel = formatBytes(primaryGame.sizeBytes);
     const tooltipMeta = [engineName, sizeLabel].filter(Boolean).join(' • ') || undefined;
     const tooltipSubtitle = primaryGame.fullLocationLabel || locationSummary || undefined;
 

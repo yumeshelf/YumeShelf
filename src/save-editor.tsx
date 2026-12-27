@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { SaveEditorApp } from './renderer/save-editor/SaveEditorApp';
+import { ensureRendererElectronApi } from './renderer/ipc/electron-api';
 import type { ObservableSaveEditorStore } from './renderer/save-editor/store/save-editor-store';
 import type { ElectronAPI } from './shared/types/ipc';
 import { registerGlobalErrorSanitizer, sanitizeUserPaths } from './shared/path-sanitizer';
@@ -32,6 +33,7 @@ export async function mountStandaloneSaveEditor(
 ): Promise<() => void> {
   if (!root) throw new Error('Failed to find #save-editor-root container');
 
+  ensureRendererElectronApi(typeof window !== 'undefined' ? window : undefined);
   window.__IS_STANDALONE_SAVE_EDITOR__ = true;
   const bodyHadClass =
     typeof document !== 'undefined' && document.body

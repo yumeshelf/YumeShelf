@@ -1083,8 +1083,19 @@ test('Group 8: macOS App Bundle Icon Resolution & Strict Fallback Cascade (Ticke
             sourceRootDir: rootTmpDir,
             nativeImage: mockNativeImage
         });
+        const testGuardOptions = {
+            paths: {
+                indexHtmlPath: path.join(rootTmpDir, 'index.html'),
+                saveEditorHtmlPath: path.join(rootTmpDir, 'save-editor.html')
+            },
+            platform: process.platform,
+            isPackaged: true
+        };
+        const allowedEvent = {
+            senderFrame: { url: require('node:url').pathToFileURL(testGuardOptions.paths.indexHtmlPath).href }
+        };
         pipeline.registerProtocolHandler();
-        pipeline.registerIpcHandler();
+        pipeline.registerIpcHandler({ senderGuardOptions: testGuardOptions });
 
         // 1. Verify via protocol handler
         const resp = await registeredProtocolHandler(new Request(`game-icon://app?path=${encodeURIComponent(bundle1Dir)}`));
@@ -1094,11 +1105,17 @@ test('Group 8: macOS App Bundle Icon Resolution & Strict Fallback Cascade (Ticke
         assert.equal(bytes.toString(), 'transcoded-mac-icns-to-png');
 
         // 2. Verify via IPC handler (resolveIconDataUrl)
-        const payload = await registeredIpcHandler(null, bundle1Dir);
+        const ipcResponse = await registeredIpcHandler(allowedEvent, bundle1Dir);
+        assert.equal(ipcResponse.__yumeshelfIpc, 'ok');
+        const payload = ipcResponse.data;
         assert.ok(payload);
         assert.equal(payload.source, 'app-bundle-extracted');
         assert.ok(payload.dataUrl.startsWith('data:image/png;base64,'));
         assert.equal(shellFallbackCount, 0, 'Shell fallback must not be called when transcoding succeeds');
+
+        const rejectedResponse = await registeredIpcHandler(null, bundle1Dir);
+        assert.equal(rejectedResponse.__yumeshelfIpc, 'err');
+        assert.equal(rejectedResponse.error.code, 'IPC_DISALLOWED_SENDER_FRAME');
 
         // 3. Verify disk cache write
         await pipeline.flushCache();
@@ -1141,7 +1158,16 @@ test('Group 8: macOS App Bundle Icon Resolution & Strict Fallback Cascade (Ticke
             targetPlatform: 'win32'
         });
         pipeline.registerProtocolHandler();
-        pipeline.registerIpcHandler();
+        pipeline.registerIpcHandler({
+            senderGuardOptions: {
+                paths: {
+                    indexHtmlPath: path.join(rootTmpDir, 'index.html'),
+                    saveEditorHtmlPath: path.join(rootTmpDir, 'save-editor.html')
+                },
+                platform: process.platform,
+                isPackaged: true
+            }
+        });
 
         // 1. Verify via protocol handler
         const resp = await registeredProtocolHandler(new Request(`game-icon://app?path=${encodeURIComponent(bundle2Dir)}`));
@@ -1230,8 +1256,19 @@ test('Group 9: Protocol Ingress Hardening, Security Headers & Cancellation (Tick
             targetPlatform: 'linux'
         }
     });
+    const testGuardOptions = {
+        paths: {
+            indexHtmlPath: path.join(tmpDir, 'index.html'),
+            saveEditorHtmlPath: path.join(tmpDir, 'save-editor.html')
+        },
+        platform: process.platform,
+        isPackaged: true
+    };
+    const allowedEvent = {
+        senderFrame: { url: require('node:url').pathToFileURL(testGuardOptions.paths.indexHtmlPath).href }
+    };
     pipeline.registerProtocolHandler();
-    pipeline.registerIpcHandler();
+    pipeline.registerIpcHandler({ senderGuardOptions: testGuardOptions });
 
     t.after(async () => {
         _resetIconCacheStateForTesting();
@@ -1345,9 +1382,12 @@ test('Group 9: Protocol Ingress Hardening, Security Headers & Cancellation (Tick
         ];
 
         for (const badPath of invalidPaths) {
-            const result = await registeredIpcHandler(null, badPath);
-            assert.equal(result, null, `Expected null IPC payload for bad path: ${badPath}`);
+            const result = await registeredIpcHandler(allowedEvent, badPath);
+            assert.deepEqual(result, { __yumeshelfIpc: 'ok', data: null }, `Expected null IPC payload for bad path: ${badPath}`);
         }
+        const rejected = await registeredIpcHandler(null, validGameExe);
+        assert.equal(rejected.__yumeshelfIpc, 'err');
+        assert.equal(rejected.error.code, 'IPC_DISALLOWED_SENDER_FRAME');
     });
 
     await t.test('Client abort returns HTTP 499 with defensive headers at ingress', async () => {

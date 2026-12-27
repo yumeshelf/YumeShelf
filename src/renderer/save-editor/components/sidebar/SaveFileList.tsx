@@ -1,5 +1,6 @@
 import React, { useContext, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import type { ElectronAPI } from '../../../../shared/types/ipc';
+import { isIpcDomainError } from '../../../../shared/ipc-error';
 import { sanitizeUserPaths } from '../../../../shared/path-sanitizer';
 import { Modal } from '../../../components/modals/Modal';
 import { useLocaleStrings } from '../../../i18n/locale-strings';
@@ -671,7 +672,11 @@ export function SaveFileList(props: SaveFileListProps) {
           error: sanitizedMsg,
           stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
         });
-        dispatch.setFileError(fileName, sanitizedMsg);
+        dispatch.setFileError(
+          fileName,
+          sanitizedMsg,
+          isIpcDomainError(err) ? { code: err.code, meta: err.meta } : undefined
+        );
       }
     } finally {
       if (loadToken === currentLoadTokenRef.current) {
@@ -769,7 +774,7 @@ export function SaveFileList(props: SaveFileListProps) {
           fileName,
         });
         if (res && res.ok === false) {
-          throw new Error((res as { error?: string }).error || 'Failed to delete save file');
+          throw new Error(res.error || 'Failed to delete save file');
         }
       }
       if (

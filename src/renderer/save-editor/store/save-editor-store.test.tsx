@@ -785,4 +785,47 @@ describe('SaveEditorStoreProvider & Granular Selectors', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('stores and clears structured errorCode and errorMeta via direct store.setFileError and SaveEditorStoreProvider dispatch', () => {
+    const store = createSaveEditorStore('game-1');
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <SaveEditorStoreProvider store={store}>{children}</SaveEditorStoreProvider>
+    );
+    const { result } = renderHook(() => useSaveEditorDispatch(), { wrapper });
+
+    act(() => {
+      store.setFileError('slot1.es3', 'Too large', {
+        code: 'SAVE_TOO_LARGE',
+        meta: { actualBytes: 78_000_000, limitBytes: 67_108_864 },
+      });
+    });
+    expect(store.getSnapshot().fileStatus).toEqual({
+      state: 'error',
+      fileName: 'slot1.es3',
+      errorMessage: 'Too large',
+      errorCode: 'SAVE_TOO_LARGE',
+      errorMeta: { actualBytes: 78_000_000, limitBytes: 67_108_864 },
+    });
+
+    act(() => {
+      result.current.setFileError('slot2.es3', 'Password required', {
+        code: 'ES3_KEY_REQUIRED',
+      });
+    });
+    expect(store.getSnapshot().fileStatus).toEqual({
+      state: 'error',
+      fileName: 'slot2.es3',
+      errorMessage: 'Password required',
+      errorCode: 'ES3_KEY_REQUIRED',
+    });
+
+    act(() => {
+      result.current.setFileError('slot3.es3', 'Generic failure');
+    });
+    expect(store.getSnapshot().fileStatus).toEqual({
+      state: 'error',
+      fileName: 'slot3.es3',
+      errorMessage: 'Generic failure',
+    });
+  });
 });

@@ -15,6 +15,9 @@ import {
     type WorkerPoolOptions
 } from './worker-pool';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { extractRedactedSanitizedCauseChain, sanitizeAndRedactText, serializeIpcError } from '../ipc/error-serializer';
+import { assertAllowedSenderFrame, type SenderGuardOptions } from '../ipc/sender-guard';
+import type { IpcRegistrar } from '../ipc/types';
 import {
     YumeEngine,
     type ExtractIconOptions,
@@ -131,8 +134,12 @@ export function isValidIconTargetPath(targetPath: string): boolean {
     return true;
 }
 
+export type IconPipelineRegisterIpcOptions =
+    | { readonly registerInvoke: IpcRegistrar['handle']; readonly senderGuardOptions?: never }
+    | { readonly senderGuardOptions: SenderGuardOptions; readonly registerInvoke?: never };
+
 export interface IconPipeline {
-    registerIpcHandler(): void;
+    registerIpcHandler(options: IconPipelineRegisterIpcOptions): void;
     registerProtocolHandler(): void;
     flushCache(): Promise<void>;
     dispose(): Promise<void>;
@@ -631,8 +638,8 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
         protocol.handle('game-icon', handleProtocolRequest);
     }
 
-    function registerIpcHandler(): void {
-        ipcMain.handle('get-icon', async (_event, targetPath) => {
+    function registerIpcHandler(options: IconPipelineRegisterIpcOptions): void {
+        const invokeHandler = async (_event: Electron.IpcMainInvokeEvent, targetPath: unknown) => {
             try {
                 if (typeof targetPath !== 'string') {
                     return null;
@@ -640,10 +647,32 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                 return await resolveIconDataUrl(targetPath);
             } catch (error: unknown) {
                 console.error('[MAIN][IPC] get-icon top-level error:', {
-                    targetPath: sanitizeUserPaths(targetPath),
-                    errorChain: extractSanitizedCauseChain(error)
+                    targetPath: sanitizeAndRedactText(targetPath),
+                    errorChain: extractRedactedSanitizedCauseChain(error)
                 });
                 return null;
+            }
+        };
+
+        if (options.registerInvoke) {
+            options.registerInvoke('get-icon', invokeHandler);
+            return;
+        }
+
+        ipcMain.handle('get-icon', async (event, targetPath) => {
+            try {
+                assertAllowedSenderFrame(
+                    event as Electron.IpcMainInvokeEvent | undefined,
+                    'get-icon',
+                    options.senderGuardOptions
+                );
+                const data = await invokeHandler(event as Electron.IpcMainInvokeEvent, targetPath);
+                return { __yumeshelfIpc: 'ok' as const, data };
+            } catch (error: unknown) {
+                return {
+                    __yumeshelfIpc: 'err' as const,
+                    error: serializeIpcError(error, 'get-icon')
+                };
             }
         });
     }

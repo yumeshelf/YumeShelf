@@ -1098,3 +1098,73 @@ describe('LibraryConfig.runnerSettings validation and COW-safe cloning', () => {
     ).toBe(false);
   });
 });
+
+describe('appUpdatesMode and languagePackUpdatesMode validation & persistence', () => {
+  it('defaults appUpdatesMode to notify and languagePackUpdatesMode to automatic', () => {
+    const normalized = normalizeLibraryConfigShape({});
+    expect(normalized.appUpdatesMode).toBe('notify');
+    expect(normalized.languagePackUpdatesMode).toBe('automatic');
+  });
+
+  it('normalizes trimmed case-insensitive valid modes and resets invalid values to defaults', () => {
+    const valid = normalizeLibraryConfigShape({
+      appUpdatesMode: '  AUTOMATIC ',
+      languagePackUpdatesMode: '\tOff\n',
+    });
+    expect(valid.appUpdatesMode).toBe('automatic');
+    expect(valid.languagePackUpdatesMode).toBe('off');
+
+    for (const invalid of ['bogus', '', '   ', null, undefined, 42, true, {}]) {
+      const normalized = normalizeLibraryConfigShape({
+        appUpdatesMode: invalid,
+        languagePackUpdatesMode: invalid,
+      });
+      expect(normalized.appUpdatesMode).toBe('notify');
+      expect(normalized.languagePackUpdatesMode).toBe('automatic');
+    }
+  });
+
+  it('persists valid modes via updateLibraryConfig and preserves existing values on partial updates', async () => {
+    const ctx = createTestContext({ libraryPaths: ['/games/a'] }, { freezeDb: true });
+
+    const updated1 = await updateLibraryConfig(
+      ctx,
+      {
+        appUpdatesMode: '  OFF  ' as LibraryConfig['appUpdatesMode'],
+        languagePackUpdatesMode: '  Notify ' as LibraryConfig['languagePackUpdatesMode'],
+      },
+      'linux'
+    );
+    expect(updated1.appUpdatesMode).toBe('off');
+    expect(updated1.languagePackUpdatesMode).toBe('notify');
+    expect(ctx.getDb().config.appUpdatesMode).toBe('off');
+    expect(ctx.getDb().config.languagePackUpdatesMode).toBe('notify');
+
+    const updated2 = await updateLibraryConfig(ctx, { maxDepth: 7 }, 'linux');
+    expect(updated2.maxDepth).toBe(7);
+    expect(updated2.appUpdatesMode).toBe('off');
+    expect(updated2.languagePackUpdatesMode).toBe('notify');
+  });
+
+  it('falls back to defaults when updateLibraryConfig receives invalid mode values', async () => {
+    const ctx = createTestContext(
+      {
+        libraryPaths: ['/games/a'],
+        appUpdatesMode: 'off',
+        languagePackUpdatesMode: 'notify',
+      },
+      { freezeDb: true }
+    );
+
+    const updated = await updateLibraryConfig(
+      ctx,
+      {
+        appUpdatesMode: 'never' as LibraryConfig['appUpdatesMode'],
+        languagePackUpdatesMode: 'manual' as LibraryConfig['languagePackUpdatesMode'],
+      },
+      'linux'
+    );
+    expect(updated.appUpdatesMode).toBe('notify');
+    expect(updated.languagePackUpdatesMode).toBe('automatic');
+  });
+});

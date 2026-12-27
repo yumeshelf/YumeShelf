@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { GameEntry } from '../types/game';
+import type { IpcIconPayload } from '../../shared/types/ipc';
 
 interface CachedIconEntry {
   readonly dataUrl: string;
@@ -10,10 +11,9 @@ interface CachedIconEntry {
 const iconUrlCache = new Map<string, CachedIconEntry>();
 
 export interface GameIconProps {
-  readonly game: Pick<GameEntry, 'name' | 'exePath' | 'iconUrl'> & {
+  readonly game: Pick<GameEntry, 'name' | 'exePath' | 'iconUrl' | 'iconSource'> & {
     readonly iconData?: string;
     readonly iconFit?: 'contain' | 'cover' | string;
-    readonly iconSource?: string;
   };
   readonly className?: string;
 }
@@ -23,33 +23,18 @@ function normalizeFit(fit: unknown): 'contain' | 'cover' {
 }
 
 function extractIconPayload(
-  result: unknown,
+  result: IpcIconPayload | null,
   fallbackFit: 'contain' | 'cover',
   fallbackSource: string
 ): CachedIconEntry | null {
-  if (typeof result === 'string' && result) {
-    return { dataUrl: result, fit: fallbackFit, source: fallbackSource };
+  if (!result || !result.dataUrl) {
+    return null;
   }
-  if (result && typeof result === 'object') {
-    const record = result as {
-      dataUrl?: unknown;
-      iconUrl?: unknown;
-      fit?: unknown;
-      source?: unknown;
-    };
-    const url =
-      (typeof record.dataUrl === 'string' && record.dataUrl) ||
-      (typeof record.iconUrl === 'string' && record.iconUrl) ||
-      '';
-    if (url) {
-      return {
-        dataUrl: url,
-        fit: record.fit !== undefined ? normalizeFit(record.fit) : fallbackFit,
-        source: typeof record.source === 'string' && record.source ? record.source : fallbackSource,
-      };
-    }
-  }
-  return null;
+  return {
+    dataUrl: result.dataUrl,
+    fit: result.fit !== undefined ? normalizeFit(result.fit) : fallbackFit,
+    source: result.source ? result.source : fallbackSource,
+  };
 }
 
 export const GameIcon = React.memo(function GameIcon({
@@ -120,7 +105,7 @@ export const GameIcon = React.memo(function GameIcon({
 
     let cancelled = false;
     void Promise.resolve(api.getIcon(game.exePath))
-      .then((result: unknown) => {
+      .then((result: IpcIconPayload | null) => {
         if (cancelled) return;
         const payload = extractIconPayload(result, fit, source);
         if (payload) {

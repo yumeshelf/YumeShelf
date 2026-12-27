@@ -77,15 +77,17 @@ export function formatSanitizedErrorForLog(error: unknown): string {
 }
 
 export function registerGlobalErrorSanitizer(
-  targetWindow: Window | any = typeof window !== 'undefined' ? window : undefined,
+  targetWindow: Pick<Window, 'addEventListener' | 'removeEventListener'> | undefined =
+    typeof window !== 'undefined' ? window : undefined,
   prefix: string = '[Renderer]'
 ): () => void {
   if (!targetWindow || typeof targetWindow.addEventListener !== 'function') {
     return () => {};
   }
 
-  const errorHandler = (event: any) => {
-    const rawError = event.error;
+  const errorHandler = (event: Event) => {
+    const errEvent = event as Partial<ErrorEvent>;
+    const rawError: unknown = errEvent.error;
     const sanitizedError = rawError instanceof Error
       ? {
           name: rawError.name,
@@ -98,16 +100,17 @@ export function registerGlobalErrorSanitizer(
         : rawError;
 
     console.error(`${prefix} Uncaught error:`, {
-      message: sanitizeUserPaths(event.message || ''),
-      filename: event.filename ? sanitizeUserPaths(event.filename) : '',
-      lineno: event.lineno,
-      colno: event.colno,
+      message: sanitizeUserPaths(errEvent.message || ''),
+      filename: errEvent.filename ? sanitizeUserPaths(errEvent.filename) : '',
+      lineno: errEvent.lineno,
+      colno: errEvent.colno,
       error: sanitizedError,
     });
   };
 
-  const unhandledRejectionHandler = (event: any) => {
-    const reason = event.reason;
+  const unhandledRejectionHandler = (event: Event) => {
+    const rejEvent = event as Partial<PromiseRejectionEvent>;
+    const reason: unknown = rejEvent.reason;
     const sanitizedReason = reason instanceof Error
       ? {
           name: reason.name,

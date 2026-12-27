@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IpcMain } from 'electron';
+import { createIpcRegistrar } from '../router';
 import { TranslationIpcController } from './translation.controller';
 
 describe('TranslationIpcController', () => {
@@ -21,12 +23,21 @@ describe('TranslationIpcController', () => {
       handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
         handlers.set(channel, handler);
       }),
-    };
+      on: vi.fn(),
+    } as unknown as IpcMain;
+    const paths = 'paths' in options ? options.paths : { indexHtmlPath: '/app/dist/index.html' };
+    const platform = options.platform ?? 'linux';
+    const ipcRegistrar = createIpcRegistrar(mockIpcMain, {
+      paths: paths as { indexHtmlPath: string; saveEditorHtmlPath: string },
+      platform,
+      isPackaged: true,
+    });
 
     const controller = new TranslationIpcController({
       ipcMain: mockIpcMain,
-      paths: 'paths' in options ? options.paths : { indexHtmlPath: '/app/dist/index.html' },
-      platform: options.platform ?? 'linux',
+      ipcRegistrar,
+      paths,
+      platform,
       languagePackServices: options.languagePackServices,
     } as never);
     controller.registerHandlers();
@@ -56,13 +67,25 @@ describe('TranslationIpcController', () => {
       {},
       undefined,
     ]) {
-      await expect(getManifest(badEvent)).rejects.toThrow('disallowed-sender-frame');
-      await expect(installPack(badEvent, 'ja')).rejects.toThrow('disallowed-sender-frame');
+      await expect(getManifest(badEvent)).resolves.toMatchObject({
+        __yumeshelfIpc: 'err',
+        error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+      });
+      await expect(installPack(badEvent, 'ja')).resolves.toMatchObject({
+        __yumeshelfIpc: 'err',
+        error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+      });
     }
 
     const noOriginHarness = createHarness({ paths: {}, languagePackServices: mockServices });
-    await expect(noOriginHarness.getManifest(allowedEvent)).rejects.toThrow('disallowed-sender-frame');
-    await expect(noOriginHarness.installPack(allowedEvent, 'ja')).rejects.toThrow('disallowed-sender-frame');
+    await expect(noOriginHarness.getManifest(allowedEvent)).resolves.toMatchObject({
+      __yumeshelfIpc: 'err',
+      error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+    });
+    await expect(noOriginHarness.installPack(allowedEvent, 'ja')).resolves.toMatchObject({
+      __yumeshelfIpc: 'err',
+      error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+    });
 
     expect(mockServices.fetchLanguageManifest).not.toHaveBeenCalled();
     expect(mockServices.installLanguagePack).not.toHaveBeenCalled();
@@ -74,12 +97,14 @@ describe('TranslationIpcController', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { getManifest, installPack } = createHarness({ languagePackServices: undefined });
 
-    await expect(getManifest({ senderFrame: { url: 'https://evil.example' } })).rejects.toThrow(
-      'disallowed-sender-frame'
-    );
-    await expect(installPack({ senderFrame: { url: 'https://evil.example' } }, 'ja')).rejects.toThrow(
-      'disallowed-sender-frame'
-    );
+    await expect(getManifest({ senderFrame: { url: 'https://evil.example' } })).resolves.toMatchObject({
+      __yumeshelfIpc: 'err',
+      error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+    });
+    await expect(installPack({ senderFrame: { url: 'https://evil.example' } }, 'ja')).resolves.toMatchObject({
+      __yumeshelfIpc: 'err',
+      error: { code: 'IPC_DISALLOWED_SENDER_FRAME' },
+    });
   });
 
   it('returns services-unavailable on valid origin when languagePackServices is undefined', async () => {
@@ -87,17 +112,23 @@ describe('TranslationIpcController', () => {
     const { getManifest, installPack } = createHarness({ languagePackServices: undefined });
 
     await expect(getManifest(allowedEvent)).resolves.toEqual({
-      ok: false,
-      offline: false,
-      source: null,
-      error: 'services-unavailable',
-      repoUrl: null,
-      packs: [],
+      __yumeshelfIpc: 'ok',
+      data: {
+        ok: false,
+        offline: false,
+        source: null,
+        error: 'services-unavailable',
+        repoUrl: null,
+        packs: [],
+      },
     });
     await expect(installPack(allowedEvent, 'ja')).resolves.toEqual({
-      ok: false,
-      reason: 'services-unavailable',
-      error: 'Language pack services unavailable.',
+      __yumeshelfIpc: 'ok',
+      data: {
+        ok: false,
+        reason: 'services-unavailable',
+        error: 'Language pack services unavailable.',
+      },
     });
   });
 
@@ -112,15 +143,15 @@ describe('TranslationIpcController', () => {
     const { installPack } = createHarness({ languagePackServices: mockServices });
 
     for (const badCode of ['../evil', '__proto__', '', null, undefined, 123, '/home/alice/evil', 'a'.repeat(250)]) {
-      const res = (await installPack(allowedEvent, badCode)) as {
-        ok: boolean;
-        reason: string;
-        error: string;
+      const envelope = (await installPack(allowedEvent, badCode)) as {
+        __yumeshelfIpc: 'ok';
+        data: { ok: boolean; reason: string; error: string };
       };
-      expect(res.ok).toBe(false);
-      expect(res.reason).toBe('invalid-code');
-      expect(res.error.length).toBeLessThanOrEqual(200);
-      expect(res.error).not.toContain('alice');
+      expect(envelope.__yumeshelfIpc).toBe('ok');
+      expect(envelope.data.ok).toBe(false);
+      expect(envelope.data.reason).toBe('invalid-code');
+      expect(envelope.data.error.length).toBeLessThanOrEqual(200);
+      expect(envelope.data.error).not.toContain('alice');
     }
 
     expect(mockServices.installLanguagePack).not.toHaveBeenCalled();
@@ -147,18 +178,24 @@ describe('TranslationIpcController', () => {
     const { getManifest, installPack } = createHarness({ languagePackServices: mockServices });
 
     await expect(getManifest(allowedEvent)).resolves.toEqual({
-      ok: true,
-      offline: false,
-      source: 'remote',
-      error: null,
-      repoUrl: 'https://github.com/yumeshelf/YumeShelf',
-      packs: [{ code: 'ja' }],
+      __yumeshelfIpc: 'ok',
+      data: {
+        ok: true,
+        offline: false,
+        source: 'remote',
+        error: null,
+        repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+        packs: [{ code: 'ja' }],
+      },
     });
     expect(mockServices.fetchLanguageManifest).toHaveBeenCalledTimes(1);
 
     await expect(installPack(allowedEvent, 'JA_JP')).resolves.toEqual({
-      ok: true,
-      installedCode: 'ja-jp',
+      __yumeshelfIpc: 'ok',
+      data: {
+        ok: true,
+        installedCode: 'ja-jp',
+      },
     });
     expect(mockServices.installLanguagePack).toHaveBeenCalledWith('ja-jp');
   });

@@ -12,11 +12,12 @@ import type {
     ElectronAPI,
     GamePlaytimeUpdatedPayload,
     GameStoppedPayload,
+    IpcBridgeAPI,
     RunAddonTaskIpcInput,
     UninstallAddonIpcOptions,
 } from './shared/types/ipc';
 
-const api: ElectronAPI = {
+const bridge: IpcBridgeAPI = {
     bootstrapApp: (options?: BootstrapAppOptions) => ipcRenderer.invoke('bootstrap-app', options),
     checkConfig: () => ipcRenderer.invoke('check-config'),
     setupLibrary: (type: 'default' | 'custom') => ipcRenderer.invoke('setup-library', type),
@@ -232,4 +233,4 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('addons:clean-deployed', { gameKey, addonId }),
 };
 
-contextBridge.exposeInMainWorld('electronAPI', api);
+contextBridge.exposeInMainWorld('__yumeshelfBridge', bridge);

@@ -17,6 +17,10 @@ export type HiddenGameReason = 'manual' | 'auto';
 
 export type GamePlatform = 'macos' | 'windows' | 'linux';
 
+export type AppUpdatesMode = 'automatic' | 'notify' | 'off';
+
+export type LanguagePackUpdatesMode = 'automatic' | 'notify' | 'off';
+
 export interface StoredGameRecord {
   folderPath: string;
   exePath: string;
@@ -76,6 +80,8 @@ export interface LibraryConfig {
   addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
   addonMarketplaceAutoFilterByEngine?: boolean;
   addonShowIncompatibleByDefault?: boolean;
+  appUpdatesMode?: AppUpdatesMode;
+  languagePackUpdatesMode?: LanguagePackUpdatesMode;
   runnerSettings?: GlobalRunnerSettings;
 }
 

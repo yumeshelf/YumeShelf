@@ -63,6 +63,7 @@ export {
 } from './categories/category-store.js';
 
 export type {
+  AppUpdatesMode,
   ArchivedGameReason,
   ArchivedGameRecord,
   CanonicalizeOptions,
@@ -70,6 +71,7 @@ export type {
   GamePlatform,
   HiddenGameReason,
   HiddenGameRecord,
+  LanguagePackUpdatesMode,
   LibraryConfig,
   LibraryDatabase,
   LogicalGame,

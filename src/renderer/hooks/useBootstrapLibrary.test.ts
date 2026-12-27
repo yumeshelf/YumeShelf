@@ -464,3 +464,161 @@ describe('useBootstrapLibrary', () => {
     expect(defaultBootstrapApp).toHaveBeenCalledWith({ language: 'en' });
   });
 });
+
+describe('legacy update preference migration', () => {
+  it('migrates valid mixed-case/whitespace legacy keys strictly before bootstrapApp, removes both keys, and does not re-run on second boot', async () => {
+    const callOrder: string[] = [];
+    const storage = createMockStorage({
+      yumeshelf_app_updates_pref: '  OFF  ',
+      yumeshelf_language_pack_updates_pref: '\tNotify\n',
+    });
+    const store = createUiRuntimeState(storage);
+    const updateLibraryConfig = vi.fn().mockImplementation(async (patch: Partial<LibraryConfig>) => {
+      callOrder.push('updateLibraryConfig');
+      return { ...SAMPLE_CONFIG, ...patch };
+    });
+    const bootstrapApp = vi.fn().mockImplementation(async () => {
+      callOrder.push('bootstrapApp');
+      return { config: SAMPLE_CONFIG, games: SAMPLE_GAMES, categoryTree: SAMPLE_TREE };
+    });
+    const api = createMockElectronAPI({ updateLibraryConfig, bootstrapApp });
+
+    const { result, unmount } = renderHook(() => useBootstrapLibrary(store, api, storage));
+    await waitFor(() => {
+      expect(result.current.status).toBe('success');
+    });
+
+    expect(callOrder).toEqual(['updateLibraryConfig', 'bootstrapApp']);
+    expect(updateLibraryConfig).toHaveBeenCalledWith({
+      appUpdatesMode: 'off',
+      languagePackUpdatesMode: 'notify',
+    });
+    expect(storage.getItem('yumeshelf_app_updates_pref')).toBeNull();
+    expect(storage.getItem('yumeshelf_language_pack_updates_pref')).toBeNull();
+    unmount();
+
+    // Second boot: no legacy keys remain, migration must not re-run
+    updateLibraryConfig.mockClear();
+    bootstrapApp.mockClear();
+    const { result: second } = renderHook(() => useBootstrapLibrary(store, api, storage));
+    await waitFor(() => {
+      expect(second.current.status).toBe('success');
+    });
+    expect(updateLibraryConfig).not.toHaveBeenCalled();
+    expect(bootstrapApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears corrupt-only legacy keys immediately without calling updateLibraryConfig and still bootstraps', async () => {
+    const storage = createMockStorage({
+      yumeshelf_app_updates_pref: 'invalid-value',
+      yumeshelf_language_pack_updates_pref: '   ',
+    });
+    const store = createUiRuntimeState(storage);
+    const updateLibraryConfig = vi.fn();
+    const bootstrapApp = vi.fn().mockResolvedValue({
+      config: SAMPLE_CONFIG,
+      games: SAMPLE_GAMES,
+      categoryTree: SAMPLE_TREE,
+    });
+    const api = createMockElectronAPI({ updateLibraryConfig, bootstrapApp });
+
+    const { result } = renderHook(() => useBootstrapLibrary(store, api, storage));
+    await waitFor(() => {
+      expect(result.current.status).toBe('success');
+    });
+
+    expect(updateLibraryConfig).not.toHaveBeenCalled();
+    expect(storage.getItem('yumeshelf_app_updates_pref')).toBeNull();
+    expect(storage.getItem('yumeshelf_language_pack_updates_pref')).toBeNull();
+    expect(bootstrapApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends only the valid key in patch when one legacy key is corrupt and removes both keys on resolve', async () => {
+    const storage = createMockStorage({
+      yumeshelf_app_updates_pref: 'automatic',
+      yumeshelf_language_pack_updates_pref: 'bogus',
+    });
+    const store = createUiRuntimeState(storage);
+    const updateLibraryConfig = vi.fn().mockResolvedValue({
+      ...SAMPLE_CONFIG,
+      appUpdatesMode: 'automatic',
+    });
+    const api = createMockElectronAPI({ updateLibraryConfig });
+
+    const { result } = renderHook(() => useBootstrapLibrary(store, api, storage));
+    await waitFor(() => {
+      expect(result.current.status).toBe('success');
+    });
+
+    expect(updateLibraryConfig).toHaveBeenCalledWith({ appUpdatesMode: 'automatic' });
+    expect(storage.getItem('yumeshelf_app_updates_pref')).toBeNull();
+    expect(storage.getItem('yumeshelf_language_pack_updates_pref')).toBeNull();
+  });
+
+  it('retains both legacy keys for next-boot retry on STORAGE_DEGRADED, rejection, or missing updateLibraryConfig while bootstrap still succeeds', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const degradedStorage = createMockStorage({
+      yumeshelf_app_updates_pref: 'off',
+      yumeshelf_language_pack_updates_pref: 'notify',
+    });
+    const degradedErr = Object.assign(new Error('Database degraded at /home/alice/db.json'), {
+      code: 'STORAGE_DEGRADED',
+    });
+    const degradedApi = createMockElectronAPI({
+      updateLibraryConfig: vi.fn().mockRejectedValue(degradedErr),
+    });
+    const { result: degradedResult } = renderHook(() =>
+      useBootstrapLibrary(createUiRuntimeState(degradedStorage), degradedApi, degradedStorage)
+    );
+    await waitFor(() => {
+      expect(degradedResult.current.status).toBe('success');
+    });
+    expect(degradedStorage.getItem('yumeshelf_app_updates_pref')).toBe('off');
+    expect(degradedStorage.getItem('yumeshelf_language_pack_updates_pref')).toBe('notify');
+    expect(JSON.stringify(warnSpy.mock.calls)).toContain('<USER_DIR>');
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('alice');
+
+    const missingStorage = createMockStorage({
+      yumeshelf_app_updates_pref: 'automatic',
+      yumeshelf_language_pack_updates_pref: 'off',
+    });
+    const missingApi = createMockElectronAPI({ updateLibraryConfig: undefined });
+    const { result: missingResult } = renderHook(() =>
+      useBootstrapLibrary(createUiRuntimeState(missingStorage), missingApi, missingStorage)
+    );
+    await waitFor(() => {
+      expect(missingResult.current.status).toBe('success');
+    });
+    expect(missingStorage.getItem('yumeshelf_app_updates_pref')).toBe('automatic');
+    expect(missingStorage.getItem('yumeshelf_language_pack_updates_pref')).toBe('off');
+  });
+
+  it('guards cancellation if unmounted while migration updateLibraryConfig is pending', async () => {
+    const deferred = createDeferred<LibraryConfig>();
+    const storage = createMockStorage({
+      yumeshelf_app_updates_pref: 'off',
+    });
+    const bootstrapApp = vi.fn().mockResolvedValue({
+      config: SAMPLE_CONFIG,
+      games: SAMPLE_GAMES,
+      categoryTree: SAMPLE_TREE,
+    });
+    const api = createMockElectronAPI({
+      updateLibraryConfig: vi.fn().mockReturnValue(deferred.promise),
+      bootstrapApp,
+    });
+
+    const { unmount } = renderHook(() =>
+      useBootstrapLibrary(createUiRuntimeState(storage), api, storage)
+    );
+    unmount();
+
+    await act(async () => {
+      deferred.resolve({ ...SAMPLE_CONFIG, appUpdatesMode: 'off' });
+      await Promise.resolve();
+    });
+
+    expect(bootstrapApp).not.toHaveBeenCalled();
+  });
+});

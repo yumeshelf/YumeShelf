@@ -78,7 +78,7 @@ export interface SaveEditorService {
     newFileName: string,
     overwrite?: boolean
   ): Promise<{ ok: boolean; renamed?: boolean; fileName?: string; error?: string; message?: string }>;
-  deleteSaveFile(gameKey: string, fileName: string): Promise<{ ok: boolean }>;
+  deleteSaveFile(gameKey: string, fileName: string): Promise<{ ok: boolean; error?: string; code?: string }>;
   clearEs3Password(gameKey: string): Promise<{ ok: boolean; error?: string }>;
   loadTranslations(lang?: string): Promise<Record<string, string>>;
   saveTranslations(lang?: string, translations?: Record<string, string>): Promise<{ ok: boolean; error?: string }>;
@@ -418,7 +418,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
         const code = hasExplicitPassword || manualPassword !== undefined ? 'ES3_KEY_INVALID' : 'ES3_KEY_REQUIRED';
         const baseMessage =
           err.message || (code === 'ES3_KEY_INVALID' ? 'Invalid ES3 password' : 'ES3 password required');
-        const wrappedErr = new Error(sanitizeUserPaths(`[${code}] ${baseMessage}`), { cause: err });
+        const wrappedErr = new SaveCodecError(sanitizeUserPaths(baseMessage), code, { cause: err });
         console.error('[SAVE-EDITOR] Error loading save data:', {
           gameKey: sanitizeUserPaths(gameKey),
           fileName: sanitizeUserPaths(fileName),

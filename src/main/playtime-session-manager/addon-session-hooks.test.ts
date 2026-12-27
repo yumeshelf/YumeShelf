@@ -43,7 +43,7 @@ describe('PlaytimeSessionManager Lifecycle Hooks & Launch-Params Merge Seam (Tic
             finalizeTrackedSession: vi.fn(async () => ({
                 committed: true,
                 targetKey: 'game-1',
-                targetBucket: 'games'
+                targetBucket: 'games' as const
             }))
         };
 

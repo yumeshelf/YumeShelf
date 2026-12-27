@@ -17,6 +17,7 @@ import type {
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
 import type { GameEntry, LibraryConfig } from './game.js';
+import type { IpcWireResponse } from '../ipc-error.js';
 
 export interface HiddenGameIpcItem {
     gameKey: string;
@@ -43,8 +44,8 @@ export interface LanguagePackMeta {
     packVersion: string;
     minAppVersion?: string | null;
     reviewedForAppVersion?: string | null;
-    aliases?: string[];
-    keywords?: string[];
+    aliases?: readonly string[];
+    keywords?: readonly string[];
     source: 'built-in' | 'downloaded' | 'remote';
 }
 
@@ -52,8 +53,8 @@ export interface LanguageState {
     repoUrl: string;
     manifestUrl: string;
     appVersion: string;
-    builtIn: LanguagePackMeta[];
-    installed: LanguagePackMeta[];
+    builtIn: readonly LanguagePackMeta[];
+    installed: readonly LanguagePackMeta[];
     locales: Record<string, unknown>;
 }
 
@@ -65,8 +66,8 @@ export interface ManifestPack {
     packVersion: string;
     minAppVersion?: string | null;
     reviewedForAppVersion?: string | null;
-    aliases?: string[];
-    keywords?: string[];
+    aliases?: readonly string[];
+    keywords?: readonly string[];
     downloadUrl?: string;
     sha256?: string;
 }
@@ -74,10 +75,10 @@ export interface ManifestPack {
 export interface LanguagePackManifestResponse {
     ok: boolean;
     offline?: boolean;
-    source?: string;
-    error?: string;
-    repoUrl?: string;
-    packs: ManifestPack[];
+    source?: string | null;
+    error?: string | null;
+    repoUrl?: string | null;
+    packs: readonly ManifestPack[];
 }
 
 export interface InstallLanguagePackResult {
@@ -100,11 +101,10 @@ export interface IpcCategoryNode {
 }
 
 export interface IpcIconPayload {
-    dataUrl?: string | null;
-    iconFit?: 'cover' | 'contain';
-    width?: number;
-    height?: number;
-    debug?: unknown;
+    readonly dataUrl: string;
+    readonly fit: 'cover' | 'contain';
+    readonly source: string;
+    readonly debug: unknown;
 }
 
 export interface IpcBootstrapResult {
@@ -154,46 +154,95 @@ export interface SetAutoLaunchResult {
     error?: string;
 }
 
+export interface AppUpdateSummary {
+    readonly available?: boolean;
+    readonly canSelfUpdate?: boolean;
+    readonly deferredUntilNextLaunch?: boolean;
+    readonly downloadable?: boolean;
+    readonly downloadReady?: boolean;
+    readonly releaseName?: string;
+    readonly releaseNotes?: string;
+    readonly releaseUrl?: string;
+    readonly selfApplicable?: boolean;
+    readonly version?: string | null;
+}
+
 export interface IpcAppUpdateResult {
-    ok?: boolean;
-    error?: string;
-    reason?: string;
-    [key: string]: unknown;
+    readonly ok?: boolean;
+    readonly error?: string;
+    readonly reason?: string;
+    readonly alreadyReady?: boolean;
+    readonly installerPath?: string;
+    readonly artifactPath?: string;
+    readonly update?: AppUpdateSummary;
+    readonly launched?: boolean;
+    readonly pending?: boolean;
+    readonly pid?: number | null;
+    readonly releaseUrl?: string;
 }
 
 export interface IpcAppUpdateCheckResult {
-    attempted?: boolean;
-    available?: boolean;
-    canSelfUpdate?: boolean;
-    downloadable?: boolean;
-    downloadReady?: boolean;
-    error?: string | null;
-    fallbackReason?: string | null;
-    offline?: boolean;
-    releaseName?: string;
-    releaseNotes?: string;
-    releaseUrl?: string;
-    source?: string;
-    timedOut?: boolean;
-    version?: string | null;
-    [key: string]: unknown;
+    readonly attempted: boolean;
+    readonly available: boolean;
+    readonly actionState?: 'ready' | 'scheduled' | 'failed' | 'installed';
+    readonly artifactFileName?: string;
+    readonly artifactUrl?: string;
+    readonly canSelfUpdate?: boolean;
+    readonly checksumSha256?: string | null;
+    readonly checksumSha512?: string | null;
+    readonly deferredUntilNextLaunch?: boolean;
+    readonly downloadable?: boolean;
+    readonly downloadReady?: boolean;
+    readonly error?: string | null;
+    readonly fallbackReason?: string | null;
+    readonly manifest?: unknown;
+    readonly offline?: boolean;
+    readonly provider?: string;
+    readonly releaseName?: string;
+    readonly releaseNotes?: string;
+    readonly releaseUrl?: string;
+    readonly selfApplicable?: boolean;
+    readonly source?: string;
+    readonly timedOut?: boolean;
+    readonly version?: string | null;
 }
 
 export interface BootStatusPayload {
-    status?: string;
-    step?: string;
-    progress?: number;
-    message?: string;
-    [key: string]: unknown;
+    readonly scope?: 'startup';
+    readonly timestamp?: number;
+    readonly key: string;
+    readonly fallbackText: string;
+    readonly mode?: 'update';
+    readonly showProgress?: boolean;
+    readonly titleKey?: string;
+    readonly titleText?: string;
 }
 
-export interface AppUpdateStatusPayload {
-    status?: string;
-    version?: string;
-    percent?: number;
-    message?: string;
-    [key: string]: unknown;
+interface AppUpdateStatusBase {
+    readonly scope?: 'app-update';
+    readonly timestamp?: number;
+    readonly update?: AppUpdateSummary;
 }
+
+export type AppUpdateStatusPayload =
+    | (AppUpdateStatusBase & { readonly phase: 'update-available' })
+    | (AppUpdateStatusBase & { readonly phase: 'download-started' })
+    | (AppUpdateStatusBase & {
+          readonly phase: 'download-progress';
+          readonly progress?: number;
+          readonly downloaded?: number;
+          readonly total?: number;
+          readonly bytesPerSecond?: number;
+      })
+    | (AppUpdateStatusBase & { readonly phase: 'download-ready' })
+    | (AppUpdateStatusBase & {
+          readonly phase: 'download-failed';
+          readonly error?: string;
+          readonly reason?: string;
+      })
+    | (AppUpdateStatusBase & { readonly phase: 'install-preparing' })
+    | (AppUpdateStatusBase & { readonly phase: 'install-deferred' })
+    | (AppUpdateStatusBase & { readonly phase: 'install-handoff' });
 
 export interface GameStoppedPayload {
     gameKey?: string;
@@ -207,150 +256,19 @@ export interface GamePlaytimeUpdatedPayload {
     playtime?: number;
 }
 
-export interface BootstrapAppOptions {
-    readonly appUpdatesMode?: string;
-    readonly languagePackUpdatesMode?: string;
-    readonly language?: string;
+export interface SaveLoadProgressPayload {
+    readonly gameKey: string;
+    readonly fileName: string;
+    readonly percent: number;
+    readonly current: number;
+    readonly total: number;
+    readonly unit: string;
+    readonly pos?: number;
+    readonly totalBytes?: number;
 }
 
-export interface ElectronAPI {
-    // App Bootstrap & Configuration
-    bootstrapApp: (options?: BootstrapAppOptions) => Promise<IpcBootstrapResult>;
-    checkConfig: () => Promise<LibraryConfig | null>;
-    setupLibrary: (type: 'default' | 'custom') => Promise<LibraryConfig | boolean | null>;
-    updateLibraryConfig: (updates: UpdateLibraryConfigRequest) => Promise<UpdateLibraryConfigResponse>;
-    setFolderAlias: (folderPath: string, alias: string) => Promise<{ ok: boolean; config?: LibraryConfig; error?: string }>;
-    addLibraryPath: () => Promise<LibraryConfig | null>;
-    removeLibraryPath: (path: string) => Promise<LibraryConfig | null>;
-    changeLibraryPath: (oldPath: string) => Promise<LibraryConfig | null>;
-    
-    // Library & Games
-    getGames: () => Promise<GameEntry[]>;
-    getCategoryTree: () => Promise<IpcCategoryNode[]>;
-    createCategory: (payload: { name: string; parentId?: string | null }) => Promise<IpcCategoryMutationResult>;
-    renameCategory: (payload: { categoryId: string; name: string }) => Promise<IpcCategoryMutationResult>;
-    deleteCategory: (categoryId: string) => Promise<IpcCategoryMutationResult>;
-    assignGameCategories: (payload: { gameId: string; categoryIds: string[] }) => Promise<IpcCategoryMutationResult>;
-    removeGameCategory: (payload: { gameId: string; categoryId: string }) => Promise<IpcCategoryMutationResult>;
-    
-    // Game Actions
-    launchYume: (data: { gameKey: string; exePath?: string }) => void;
-    renameGame: (data: { gameKey: string; newName: string }) => Promise<IpcOkResult>;
-    revealGame: (path: string) => void;
-    openPath: (path: string) => void;
-    deleteGame: (path: string) => Promise<void | { ok: boolean; error?: string; reason?: string }>;
-    addManualGame(data?: { folderPath?: string } | string): Promise<{ ok: boolean; game?: GameEntry; canceled?: boolean; error?: string }>;
-    
-    // Settings & Utils
-    getSaveFolder: (gameKey: string) => Promise<SaveFolderInfo>;
-    openSaveFolder: (gameKey: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
-    selectSaveFolder: () => Promise<{ canceled: boolean; folderPath: string | null }>;
-    exportSaveJson?: (params: {
-        gameKey: string;
-        defaultFileName: string;
-        content: string;
-    }) => Promise<{ ok: boolean; canceled: boolean; filePath?: string; error?: string }>;
-    setSaveFolderOverride: (params: { gameKey: string; folderPath: string | null }) =>
-        Promise<{ ok: boolean; saveFolderOverride?: string | null; error?: string }>;
-    toggleFavorite: (gameKey: string, targetFavorite?: boolean) => Promise<boolean>;
-    hideGame: (gameKey: string) => Promise<{ ok: boolean; hiddenCount?: number; error?: string }>;
-    unhideGame: (gameKey: string) => Promise<{ ok: boolean; gameKey?: string; error?: string }>;
-    listHiddenGames: () => Promise<HiddenGameIpcItem[]>;
-    openFolder: () => void;
-    getDefaultPath: () => Promise<string>;
-    getIcon: (path: string) => Promise<IpcIconPayload | string | null>;
-    getAppVersion: () => Promise<string>;
-    openExternalUrl: (url: string) => Promise<{ ok: boolean; reason?: string } | void>;
-    
-    // App Updates
-    logAppUpdateDebug: (message: string) => Promise<IpcOkResult | void>;
-    checkForAppUpdate: () => Promise<IpcAppUpdateCheckResult | void>;
-    startAppUpdateDownload: () => Promise<IpcAppUpdateResult | void>;
-    restartAndInstallAppUpdate: () => Promise<IpcAppUpdateResult | void>;
-    scheduleAppUpdateNextLaunch: () => Promise<IpcAppUpdateResult | void>;
-    beginDeferredAppUpdateInstall: () => Promise<IpcAppUpdateResult | void>;
-    openAppUpdateDownloadPage: () => Promise<IpcAppUpdateResult | void>;
-    
-    // Internationalization (i18n)
-    getLanguageState: () => Promise<LanguageState>;
-    getLanguagePackManifest: () => Promise<LanguagePackManifestResponse>;
-    installLanguagePack: (code: string) => Promise<InstallLanguagePackResult>;
-    
-    // Save Editor
-    listSaveFiles: (gameKey: string) => Promise<string[]>;
-    loadSaveData: (data: { gameKey: string; fileName: string; earlyExit?: boolean; stalenessTimeoutMs?: number; options?: SaveSchemaOptions & { password?: string } }) => Promise<NormalizedSaveDto>;
-    cancelLoadSaveData: (params: { gameKey: string; fileName: string }) => Promise<{ cancelled: boolean }>;
-    onSaveLoadProgress: (callback: (payload: { gameKey: string, fileName: string, percent: number, current: number, total: number, unit: string, pos?: number, totalBytes?: number }) => void) => () => void;
-    writeSaveData: (data: { gameKey: string; fileName: string; updates: SaveUpdatesPayload; options?: SaveCodecOptions & { isUpdates?: boolean; createBackup?: boolean; preserveBackup?: boolean; maxBackups?: number; maxBufferSizeBytes?: number; allowLargeSaves?: boolean } }) => Promise<{ ok: boolean; error?: string; code?: string }>;
-    clearSaveEs3Password: (gameKey: string) => Promise<{ ok: boolean; error?: string }>;
-    renameSaveFile: (data: { gameKey: string, oldFileName: string, newFileName: string, overwrite?: boolean }) => Promise<{ ok: boolean, error?: string, message?: string, renamed?: boolean, fileName?: string }>;
-    deleteSaveFile: (data: { gameKey: string, fileName: string }) => Promise<{ ok: boolean }>;
-    openSaveEditorWindow: (gameKey: string) => Promise<void>;
-    translateBatch: (texts: string[], targetLang: string, options?: { timeoutMs?: number; maxBatchSize?: number; jobId?: string }) => Promise<Record<string, string>>;
-    cancelTranslateBatch: (params: { jobId: string }) => Promise<{ cancelled: boolean }>;
-    onTranslateProgress: (callback: (payload: SaveEditorTranslateProgressPayload) => void) => () => void;
-    loadTranslations: (lang: string) => Promise<Record<string, string>>;
-    saveTranslations: (lang: string, translations: Record<string, string>) => Promise<{ ok: boolean; error?: string }>;
-    getTranslationConfig: () => Promise<SaveEditorTranslationConfigStatus>;
-    updateTranslationConfig: (payload: UpdateSaveEditorTranslationConfigPayload) => Promise<SaveEditorTranslationConfigStatus>;
-    testTranslationProvider: (payload?: TestSaveEditorTranslationPayload) => Promise<TestSaveEditorTranslationResult>;
-    getTranslationCacheStats: (lang?: string) => Promise<TranslationCacheStats>;
-    clearTranslationCache: (lang?: string) => Promise<{ ok: boolean; clearedEntries?: number; error?: string }>;
-    listBergamotModels: () => Promise<BergamotModelListItem[]>;
-    downloadBergamotModel: (pairId: string) => Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }>;
-    cancelBergamotDownload: (pairId: string) => Promise<{ cancelled: boolean }>;
-    deleteBergamotModel: (pairId: string) => Promise<{ models: BergamotModelListItem[]; runtimeStatus: BergamotRuntimeStatus }>;
-    getBergamotRuntimeStatus: () => Promise<BergamotRuntimeStatus>;
-    unloadBergamotWorker: () => Promise<BergamotRuntimeStatus>;
-    onBergamotDownloadProgress: (callback: (payload: BergamotDownloadProgressEvent) => void) => () => void;
-    
-    // System Startup & Tray Settings
-    isDev: () => Promise<boolean>;
-    setAutoLaunch: (enabled: boolean | 'off' | 'on' | 'minimized') => Promise<SetAutoLaunchResult | boolean>;
-    getAutoLaunch: () => Promise<'off' | 'on' | 'minimized' | boolean>;
-    setMinimizeToTray: (enabled: boolean) => void;
-
-    // Add-ons Platform
-    listAddonCatalog: (gameKey?: string) => Promise<AddonCatalogIpcResult>;
-    listInstalledAddons: () => Promise<InstalledAddonRecord[]>;
-    listAddonsForGame: (gameKey: string) => Promise<GameAddonCompatibilityIpcEntry[]>;
-    installAddon: (addonId: string) => Promise<InstalledAddonRecord>;
-    importAddonArchive: () => Promise<AddonImportArchiveIpcResult>;
-    hasAddonData: (addonId: string) => Promise<boolean>;
-    uninstallAddon: (addonId: string, options?: UninstallAddonIpcOptions) => Promise<{ ok: true }>;
-    setAddonPinned: (addonId: string, pinned: boolean) => Promise<InstalledAddonRecord[]>;
-    setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) => Promise<InstalledAddonRecord[]>;
-    pickAddonExternalExecutable: (addonId: string) => Promise<AddonPickExternalExecutableIpcResult>;
-    clearAddonExternalExecutable: (addonId: string) => Promise<InstalledAddonRecord[]>;
-    setGameAddonConfig: (gameKey: string, config: GameAddonConfig) => Promise<GameAddonConfig[]>;
-    removeGameAddonConfig: (gameKey: string, addonId: string) => Promise<GameAddonConfig[]>;
-    getAddonDoc: (addonId: string, docType: AddonDocType) => Promise<string | null>;
-    onAddonInstallProgress: (callback: (payload: AddonInstallProgressEvent) => void) => () => void;
-    listSentAddonRequests: () => Promise<SentAddonRequestIpcRecord[]>;
-    createSentAddonRequest: (input: CreateSentAddonRequestIpcInput) => Promise<CreateSentRequestIpcResult>;
-    updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) => Promise<SentAddonRequestIpcRecord>;
-    deleteSentAddonRequest: (id: string) => Promise<{ deleted: boolean }>;
-    getAddonCredentialsStatus: (addonId: string) => Promise<AddonCredentialsStatusIpcResult>;
-    setAddonCredential: (addonId: string, key: string, value: string) => Promise<void>;
-    deleteAddonCredential: (addonId: string, key: string) => Promise<void>;
-    runAddonTask: (params: RunAddonTaskIpcInput) => Promise<AddonTaskRecord>;
-    cancelAddonTask: (taskId: string) => Promise<boolean>;
-    listAddonTasks: () => Promise<AddonTaskListSnapshot>;
-    onAddonTaskEvent: (callback: (payload: AddonTaskEvent) => void) => () => void;
-    listGameAddonItems: (gameKey: string, addonId: string) => Promise<GameAddonItemsSnapshot>;
-    deleteGameAddonItem: (
-        gameKey: string,
-        addonId: string,
-        categoryId: string,
-        itemId: string
-    ) => Promise<GameAddonItemsDeleteResult>;
-    cleanGameAddonDeployment: (gameKey: string, addonId: string) => Promise<GameAddonItemsSnapshot>;
-    
-    // Event Listeners (Callbacks)
-    onBootStatus: (callback: (payload: BootStatusPayload) => void) => () => void;
-    onAppUpdateStatus: (callback: (payload: AppUpdateStatusPayload) => void) => () => void;
-    onGameStopped: (callback: (payload: GameStoppedPayload) => void) => () => void;
-    onGamePlaytimeUpdated: (callback: (payload: GamePlaytimeUpdatedPayload) => void) => () => void;
+export interface BootstrapAppOptions {
+    readonly language?: string;
 }
 
 export interface SaveEditorTranslateProgressPayload {
@@ -510,8 +428,425 @@ export interface CreateSentRequestIpcResult {
     readonly openedExternal: boolean;
 }
 
+/**
+ * Canonical IPC invoke wire contract.
+ * For preload methods that pack positional arguments into one payload object before calling
+ * `ipcRenderer.invoke`, `args` models the single packed wire tuple while `ElectronAPI` /
+ * `IpcBridgeAPI` retain the ergonomic multi-argument method signatures.
+ */
+export interface IpcInvokeChannelMap {
+    // App Bootstrap & Configuration
+    'bootstrap-app': { readonly args: readonly [options?: BootstrapAppOptions]; readonly result: IpcBootstrapResult };
+    'check-config': { readonly args: readonly []; readonly result: LibraryConfig | null };
+    'setup-library': { readonly args: readonly [type: 'default' | 'custom']; readonly result: LibraryConfig | boolean | null };
+    'update-library-config': { readonly args: readonly [updates: UpdateLibraryConfigRequest]; readonly result: UpdateLibraryConfigResponse };
+    'library:set-folder-alias': {
+        readonly args: readonly [payload: { readonly folderPath: string; readonly alias: string }];
+        readonly result: { ok: boolean; config?: LibraryConfig; error?: string };
+    };
+    'library:add-path': { readonly args: readonly []; readonly result: LibraryConfig | null };
+    'library:remove-path': { readonly args: readonly [path: string]; readonly result: LibraryConfig | null };
+    'library:change-path': { readonly args: readonly [oldPath: string]; readonly result: LibraryConfig | null };
+
+    // Library & Games
+    'get-games': { readonly args: readonly []; readonly result: GameEntry[] };
+    'get-category-tree': { readonly args: readonly []; readonly result: IpcCategoryNode[] };
+    'create-category': { readonly args: readonly [payload: { name: string; parentId?: string | null }]; readonly result: IpcCategoryMutationResult };
+    'rename-category': { readonly args: readonly [payload: { categoryId: string; name: string }]; readonly result: IpcCategoryMutationResult };
+    'delete-category': { readonly args: readonly [categoryId: string]; readonly result: IpcCategoryMutationResult };
+    'assign-game-categories': { readonly args: readonly [payload: { gameId: string; categoryIds: string[] }]; readonly result: IpcCategoryMutationResult };
+    'remove-game-category': { readonly args: readonly [payload: { gameId: string; categoryId: string }]; readonly result: IpcCategoryMutationResult };
+
+    // Game Actions
+    'rename-game': { readonly args: readonly [data: { gameKey: string; newName: string }]; readonly result: boolean };
+    'delete-game': { readonly args: readonly [path: string]; readonly result: void | { ok: boolean; error?: string; reason?: string } };
+    'library:add-manual-game': {
+        readonly args: readonly [data?: { folderPath?: string } | string];
+        readonly result: { ok: boolean; game?: GameEntry; canceled?: boolean; error?: string };
+    };
+
+    // Settings & Utils
+    'get-save-folder': { readonly args: readonly [gameKey: string]; readonly result: SaveFolderInfo };
+    'save-folder:open': { readonly args: readonly [gameKey: string]; readonly result: { ok: boolean; path?: string; error?: string } };
+    'save-editor:select-directory': { readonly args: readonly []; readonly result: { canceled: boolean; folderPath: string | null } };
+    'save-editor:export-json': {
+        readonly args: readonly [params: { gameKey: string; defaultFileName: string; content: string }];
+        readonly result: { ok: boolean; canceled: boolean; filePath?: string; error?: string };
+    };
+    'save-editor:set-save-folder-override': {
+        readonly args: readonly [params: { gameKey: string; folderPath: string | null }];
+        readonly result: { ok: boolean; saveFolderOverride?: string | null; error?: string };
+    };
+    'toggle-favorite': { readonly args: readonly [gameKey: string, targetFavorite?: boolean]; readonly result: boolean };
+    'hide-game': { readonly args: readonly [gameKey: string]; readonly result: { ok: boolean; hiddenCount?: number; error?: string } };
+    'unhide-game': { readonly args: readonly [gameKey: string]; readonly result: { ok: boolean; gameKey?: string; error?: string } };
+    'list-hidden-games': { readonly args: readonly []; readonly result: HiddenGameIpcItem[] };
+    'get-default-path': { readonly args: readonly []; readonly result: string };
+    'get-icon': { readonly args: readonly [targetPath: string]; readonly result: IpcIconPayload | null };
+    'get-app-version': { readonly args: readonly []; readonly result: string };
+    'open-external-url': { readonly args: readonly [url: string]; readonly result: { ok: boolean; reason?: string } | void };
+
+    // App Updates
+    'log-app-update-debug': { readonly args: readonly [message: string]; readonly result: IpcOkResult | void };
+    'update:check': { readonly args: readonly []; readonly result: IpcAppUpdateCheckResult | void };
+    'start-app-update-download': { readonly args: readonly []; readonly result: IpcAppUpdateResult | void };
+    'restart-and-install-app-update': { readonly args: readonly []; readonly result: IpcAppUpdateResult | void };
+    'schedule-app-update-next-launch': { readonly args: readonly []; readonly result: IpcAppUpdateResult | void };
+    'begin-deferred-app-update-install': { readonly args: readonly []; readonly result: IpcAppUpdateResult | void };
+    'open-app-update-download-page': { readonly args: readonly []; readonly result: IpcAppUpdateResult | void };
+
+    // Internationalization (i18n)
+    'get-language-state': { readonly args: readonly []; readonly result: LanguageState };
+    'get-language-pack-manifest': { readonly args: readonly []; readonly result: LanguagePackManifestResponse };
+    'install-language-pack': { readonly args: readonly [code: string]; readonly result: InstallLanguagePackResult };
+
+    // Save Editor
+    'save-editor:list-files': { readonly args: readonly [gameKey: string]; readonly result: string[] };
+    'save-editor:load-data': {
+        readonly args: readonly [data: { gameKey: string; fileName: string; earlyExit?: boolean; stalenessTimeoutMs?: number; options?: SaveSchemaOptions & { password?: string } }];
+        readonly result: NormalizedSaveDto;
+    };
+    'save-editor:cancel-load': { readonly args: readonly [params: { gameKey: string; fileName: string }]; readonly result: { cancelled: boolean } };
+    'save-editor:write-data': {
+        readonly args: readonly [data: { gameKey: string; fileName: string; updates: SaveUpdatesPayload; options?: SaveCodecOptions & { isUpdates?: boolean; createBackup?: boolean; preserveBackup?: boolean; maxBackups?: number; maxBufferSizeBytes?: number; allowLargeSaves?: boolean } }];
+        readonly result: { ok: boolean; error?: string; code?: string };
+    };
+    'save-editor:clear-es3-password': { readonly args: readonly [gameKey: string]; readonly result: { ok: boolean; error?: string } };
+    'save-editor:rename-file': {
+        readonly args: readonly [data: { gameKey: string; oldFileName: string; newFileName: string; overwrite?: boolean }];
+        readonly result: { ok: boolean; error?: string; code?: string; message?: string; renamed?: boolean; fileName?: string };
+    };
+    'save-editor:delete-file': {
+        readonly args: readonly [data: { gameKey: string; fileName: string }];
+        readonly result: { ok: boolean; error?: string; code?: string };
+    };
+    'save-editor:translate-batch': {
+        readonly args: readonly [payload: { readonly texts: string[]; readonly targetLang: string; readonly options?: { timeoutMs?: number; maxBatchSize?: number; jobId?: string } }];
+        readonly result: Record<string, string>;
+    };
+    'save-editor:cancel-translate': { readonly args: readonly [params: { jobId: string }]; readonly result: { cancelled: boolean } };
+    'save-editor:load-translations': { readonly args: readonly [lang: string]; readonly result: Record<string, string> };
+    'save-editor:save-translations': {
+        readonly args: readonly [payload: { readonly lang: string; readonly translations: Record<string, string> }];
+        readonly result: { ok: boolean; error?: string };
+    };
+    'save-editor:get-translation-config': { readonly args: readonly []; readonly result: SaveEditorTranslationConfigStatus };
+    'save-editor:update-translation-config': {
+        readonly args: readonly [payload: UpdateSaveEditorTranslationConfigPayload];
+        readonly result: SaveEditorTranslationConfigStatus;
+    };
+    'save-editor:test-translation-provider': {
+        readonly args: readonly [payload?: TestSaveEditorTranslationPayload];
+        readonly result: TestSaveEditorTranslationResult;
+    };
+    'save-editor:get-translation-cache-stats': { readonly args: readonly [lang?: string]; readonly result: TranslationCacheStats };
+    'save-editor:clear-translation-cache': {
+        readonly args: readonly [lang?: string];
+        readonly result: { ok: boolean; clearedEntries?: number; error?: string };
+    };
+    'save-editor:bergamot-list-models': { readonly args: readonly []; readonly result: BergamotModelListItem[] };
+    'save-editor:bergamot-download-model': {
+        readonly args: readonly [pairId: string];
+        readonly result: { ok: boolean; sizeBytes?: number; cancelled?: boolean };
+    };
+    'save-editor:bergamot-cancel-download': { readonly args: readonly [pairId: string]; readonly result: { cancelled: boolean } };
+    'save-editor:bergamot-delete-model': {
+        readonly args: readonly [pairId: string];
+        readonly result: { models: BergamotModelListItem[]; runtimeStatus: BergamotRuntimeStatus };
+    };
+    'save-editor:bergamot-runtime-status': { readonly args: readonly []; readonly result: BergamotRuntimeStatus };
+    'save-editor:bergamot-unload': { readonly args: readonly []; readonly result: BergamotRuntimeStatus };
+
+    // System Startup & Tray Settings
+    'is-dev': { readonly args: readonly []; readonly result: boolean };
+    'set-auto-launch': {
+        readonly args: readonly [enabled: boolean | 'off' | 'on' | 'minimized'];
+        readonly result: SetAutoLaunchResult | boolean;
+    };
+    'get-auto-launch': { readonly args: readonly []; readonly result: 'off' | 'on' | 'minimized' | boolean };
+
+    // Add-ons Platform
+    'addons:list-catalog': { readonly args: readonly [gameKey?: string]; readonly result: AddonCatalogIpcResult };
+    'addons:list-installed': { readonly args: readonly []; readonly result: InstalledAddonRecord[] };
+    'addons:list-for-game': { readonly args: readonly [gameKey: string]; readonly result: GameAddonCompatibilityIpcEntry[] };
+    'addons:install': { readonly args: readonly [addonId: string]; readonly result: InstalledAddonRecord };
+    'addons:import-archive': { readonly args: readonly []; readonly result: AddonImportArchiveIpcResult };
+    'addons:has-data': { readonly args: readonly [addonId: string]; readonly result: boolean };
+    'addons:uninstall': {
+        readonly args: readonly [addonId: string, options?: UninstallAddonIpcOptions];
+        readonly result: { ok: true };
+    };
+    'addons:set-pin': {
+        readonly args: readonly [payload: { readonly addonId: string; readonly pinned: boolean }];
+        readonly result: InstalledAddonRecord[];
+    };
+    'addons:set-auto-update': {
+        readonly args: readonly [payload: { readonly addonId: string; readonly autoUpdate: boolean }];
+        readonly result: InstalledAddonRecord[];
+    };
+    'addons:pick-external-executable': { readonly args: readonly [addonId: string]; readonly result: AddonPickExternalExecutableIpcResult };
+    'addons:clear-external-executable': { readonly args: readonly [addonId: string]; readonly result: InstalledAddonRecord[] };
+    'addons:set-game-config': {
+        readonly args: readonly [payload: { readonly gameKey: string; readonly config: GameAddonConfig }];
+        readonly result: GameAddonConfig[];
+    };
+    'addons:remove-game-config': {
+        readonly args: readonly [payload: { readonly gameKey: string; readonly addonId: string }];
+        readonly result: GameAddonConfig[];
+    };
+    'addons:get-doc': { readonly args: readonly [addonId: string, docType: AddonDocType]; readonly result: string | null };
+    'sent-requests:list': { readonly args: readonly []; readonly result: SentAddonRequestIpcRecord[] };
+    'sent-requests:create': { readonly args: readonly [input: CreateSentAddonRequestIpcInput]; readonly result: CreateSentRequestIpcResult };
+    'sent-requests:update-issue-url': {
+        readonly args: readonly [payload: { readonly id: string; readonly issueUrl: string | null }];
+        readonly result: SentAddonRequestIpcRecord;
+    };
+    'sent-requests:delete': { readonly args: readonly [id: string]; readonly result: { deleted: boolean } };
+    'addons:credentials-status': { readonly args: readonly [addonId: string]; readonly result: AddonCredentialsStatusIpcResult };
+    'addons:credentials-set': {
+        readonly args: readonly [payload: { readonly addonId: string; readonly key: string; readonly value: string }];
+        readonly result: void;
+    };
+    'addons:credentials-delete': {
+        readonly args: readonly [payload: { readonly addonId: string; readonly key: string }];
+        readonly result: void;
+    };
+    'addons:task-run': { readonly args: readonly [params: RunAddonTaskIpcInput]; readonly result: AddonTaskRecord };
+    'addons:task-cancel': { readonly args: readonly [payload: { readonly taskId: string }]; readonly result: boolean };
+    'addons:task-list': { readonly args: readonly []; readonly result: AddonTaskListSnapshot };
+    'addons:list-items': {
+        readonly args: readonly [payload: { readonly gameKey: string; readonly addonId: string }];
+        readonly result: GameAddonItemsSnapshot;
+    };
+    'addons:delete-item': {
+        readonly args: readonly [payload: { readonly gameKey: string; readonly addonId: string; readonly categoryId: string; readonly itemId: string }];
+        readonly result: GameAddonItemsDeleteResult;
+    };
+    'addons:clean-deployed': {
+        readonly args: readonly [payload: { readonly gameKey: string; readonly addonId: string }];
+        readonly result: GameAddonItemsSnapshot;
+    };
+}
+
+export interface IpcSendChannelMap {
+    'launch-yume': readonly [data: { readonly gameKey: string; readonly exePath?: string }];
+    'reveal-game': readonly [path: string];
+    'open-path': readonly [path: string];
+    'open-folder': readonly [];
+    'save-editor:open-window': readonly [gameKey: string];
+    'set-minimize-to-tray': readonly [enabled: boolean];
+}
+
+export interface IpcEventChannelMap {
+    'boot-status': BootStatusPayload;
+    'app-update-status': AppUpdateStatusPayload;
+    'game-stopped': GameStoppedPayload;
+    'game-playtime-updated': GamePlaytimeUpdatedPayload;
+    'save-editor:load-progress': SaveLoadProgressPayload;
+    'save-editor:translate-progress': SaveEditorTranslateProgressPayload;
+    'save-editor:bergamot-download-progress': BergamotDownloadProgressEvent;
+    'addons:install-progress': AddonInstallProgressEvent;
+    'addons:task-event': AddonTaskEvent;
+}
+
+type InvokeMethod<K extends keyof IpcInvokeChannelMap> = (
+    ...args: IpcInvokeChannelMap[K]['args']
+) => Promise<IpcInvokeChannelMap[K]['result']>;
+
+type SendMethod<K extends keyof IpcSendChannelMap> = (
+    ...args: IpcSendChannelMap[K]
+) => void;
+
+type EventListenerMethod<K extends keyof IpcEventChannelMap> = (
+    callback: (payload: IpcEventChannelMap[K]) => void
+) => () => void;
+
+export interface ElectronAPI {
+    // App Bootstrap & Configuration
+    bootstrapApp: InvokeMethod<'bootstrap-app'>;
+    checkConfig: InvokeMethod<'check-config'>;
+    setupLibrary: InvokeMethod<'setup-library'>;
+    updateLibraryConfig: InvokeMethod<'update-library-config'>;
+    setFolderAlias: (
+        folderPath: IpcInvokeChannelMap['library:set-folder-alias']['args'][0]['folderPath'],
+        alias: IpcInvokeChannelMap['library:set-folder-alias']['args'][0]['alias']
+    ) => Promise<IpcInvokeChannelMap['library:set-folder-alias']['result']>;
+    addLibraryPath: InvokeMethod<'library:add-path'>;
+    removeLibraryPath: InvokeMethod<'library:remove-path'>;
+    changeLibraryPath: InvokeMethod<'library:change-path'>;
+
+    // Library & Games
+    getGames: InvokeMethod<'get-games'>;
+    getCategoryTree: InvokeMethod<'get-category-tree'>;
+    createCategory: InvokeMethod<'create-category'>;
+    renameCategory: InvokeMethod<'rename-category'>;
+    deleteCategory: InvokeMethod<'delete-category'>;
+    assignGameCategories: InvokeMethod<'assign-game-categories'>;
+    removeGameCategory: InvokeMethod<'remove-game-category'>;
+
+    // Game Actions
+    launchYume: SendMethod<'launch-yume'>;
+    renameGame: InvokeMethod<'rename-game'>;
+    revealGame: SendMethod<'reveal-game'>;
+    openPath: SendMethod<'open-path'>;
+    deleteGame: InvokeMethod<'delete-game'>;
+    addManualGame: InvokeMethod<'library:add-manual-game'>;
+
+    // Settings & Utils
+    getSaveFolder: InvokeMethod<'get-save-folder'>;
+    openSaveFolder: InvokeMethod<'save-folder:open'>;
+    selectSaveFolder: InvokeMethod<'save-editor:select-directory'>;
+    exportSaveJson?: InvokeMethod<'save-editor:export-json'>;
+    setSaveFolderOverride: InvokeMethod<'save-editor:set-save-folder-override'>;
+    toggleFavorite: InvokeMethod<'toggle-favorite'>;
+    hideGame: InvokeMethod<'hide-game'>;
+    unhideGame: InvokeMethod<'unhide-game'>;
+    listHiddenGames: InvokeMethod<'list-hidden-games'>;
+    openFolder: SendMethod<'open-folder'>;
+    getDefaultPath: InvokeMethod<'get-default-path'>;
+    getIcon: InvokeMethod<'get-icon'>;
+    getAppVersion: InvokeMethod<'get-app-version'>;
+    openExternalUrl: InvokeMethod<'open-external-url'>;
+
+    // App Updates
+    logAppUpdateDebug: InvokeMethod<'log-app-update-debug'>;
+    checkForAppUpdate: InvokeMethod<'update:check'>;
+    startAppUpdateDownload: InvokeMethod<'start-app-update-download'>;
+    restartAndInstallAppUpdate: InvokeMethod<'restart-and-install-app-update'>;
+    scheduleAppUpdateNextLaunch: InvokeMethod<'schedule-app-update-next-launch'>;
+    beginDeferredAppUpdateInstall: InvokeMethod<'begin-deferred-app-update-install'>;
+    openAppUpdateDownloadPage: InvokeMethod<'open-app-update-download-page'>;
+
+    // Internationalization (i18n)
+    getLanguageState: InvokeMethod<'get-language-state'>;
+    getLanguagePackManifest: InvokeMethod<'get-language-pack-manifest'>;
+    installLanguagePack: InvokeMethod<'install-language-pack'>;
+
+    // Save Editor
+    listSaveFiles: InvokeMethod<'save-editor:list-files'>;
+    loadSaveData: InvokeMethod<'save-editor:load-data'>;
+    cancelLoadSaveData: InvokeMethod<'save-editor:cancel-load'>;
+    onSaveLoadProgress: EventListenerMethod<'save-editor:load-progress'>;
+    writeSaveData: InvokeMethod<'save-editor:write-data'>;
+    clearSaveEs3Password: InvokeMethod<'save-editor:clear-es3-password'>;
+    renameSaveFile: InvokeMethod<'save-editor:rename-file'>;
+    deleteSaveFile: InvokeMethod<'save-editor:delete-file'>;
+    openSaveEditorWindow: (...args: IpcSendChannelMap['save-editor:open-window']) => Promise<void>;
+    translateBatch: (
+        texts: IpcInvokeChannelMap['save-editor:translate-batch']['args'][0]['texts'],
+        targetLang: IpcInvokeChannelMap['save-editor:translate-batch']['args'][0]['targetLang'],
+        options?: IpcInvokeChannelMap['save-editor:translate-batch']['args'][0]['options']
+    ) => Promise<IpcInvokeChannelMap['save-editor:translate-batch']['result']>;
+    cancelTranslateBatch: InvokeMethod<'save-editor:cancel-translate'>;
+    onTranslateProgress: EventListenerMethod<'save-editor:translate-progress'>;
+    loadTranslations: InvokeMethod<'save-editor:load-translations'>;
+    saveTranslations: (
+        lang: IpcInvokeChannelMap['save-editor:save-translations']['args'][0]['lang'],
+        translations: IpcInvokeChannelMap['save-editor:save-translations']['args'][0]['translations']
+    ) => Promise<IpcInvokeChannelMap['save-editor:save-translations']['result']>;
+    getTranslationConfig: InvokeMethod<'save-editor:get-translation-config'>;
+    updateTranslationConfig: InvokeMethod<'save-editor:update-translation-config'>;
+    testTranslationProvider: InvokeMethod<'save-editor:test-translation-provider'>;
+    getTranslationCacheStats: InvokeMethod<'save-editor:get-translation-cache-stats'>;
+    clearTranslationCache: InvokeMethod<'save-editor:clear-translation-cache'>;
+    listBergamotModels: InvokeMethod<'save-editor:bergamot-list-models'>;
+    downloadBergamotModel: InvokeMethod<'save-editor:bergamot-download-model'>;
+    cancelBergamotDownload: InvokeMethod<'save-editor:bergamot-cancel-download'>;
+    deleteBergamotModel: InvokeMethod<'save-editor:bergamot-delete-model'>;
+    getBergamotRuntimeStatus: InvokeMethod<'save-editor:bergamot-runtime-status'>;
+    unloadBergamotWorker: InvokeMethod<'save-editor:bergamot-unload'>;
+    onBergamotDownloadProgress: EventListenerMethod<'save-editor:bergamot-download-progress'>;
+
+    // System Startup & Tray Settings
+    isDev: InvokeMethod<'is-dev'>;
+    setAutoLaunch: InvokeMethod<'set-auto-launch'>;
+    getAutoLaunch: InvokeMethod<'get-auto-launch'>;
+    setMinimizeToTray: SendMethod<'set-minimize-to-tray'>;
+
+    // Add-ons Platform
+    listAddonCatalog: InvokeMethod<'addons:list-catalog'>;
+    listInstalledAddons: InvokeMethod<'addons:list-installed'>;
+    listAddonsForGame: InvokeMethod<'addons:list-for-game'>;
+    installAddon: InvokeMethod<'addons:install'>;
+    importAddonArchive: InvokeMethod<'addons:import-archive'>;
+    hasAddonData: InvokeMethod<'addons:has-data'>;
+    uninstallAddon: InvokeMethod<'addons:uninstall'>;
+    setAddonPinned: (
+        addonId: IpcInvokeChannelMap['addons:set-pin']['args'][0]['addonId'],
+        pinned: IpcInvokeChannelMap['addons:set-pin']['args'][0]['pinned']
+    ) => Promise<IpcInvokeChannelMap['addons:set-pin']['result']>;
+    setAddonAutoUpdate: (
+        addonId: IpcInvokeChannelMap['addons:set-auto-update']['args'][0]['addonId'],
+        autoUpdate: IpcInvokeChannelMap['addons:set-auto-update']['args'][0]['autoUpdate']
+    ) => Promise<IpcInvokeChannelMap['addons:set-auto-update']['result']>;
+    pickAddonExternalExecutable: InvokeMethod<'addons:pick-external-executable'>;
+    clearAddonExternalExecutable: InvokeMethod<'addons:clear-external-executable'>;
+    setGameAddonConfig: (
+        gameKey: IpcInvokeChannelMap['addons:set-game-config']['args'][0]['gameKey'],
+        config: IpcInvokeChannelMap['addons:set-game-config']['args'][0]['config']
+    ) => Promise<IpcInvokeChannelMap['addons:set-game-config']['result']>;
+    removeGameAddonConfig: (
+        gameKey: IpcInvokeChannelMap['addons:remove-game-config']['args'][0]['gameKey'],
+        addonId: IpcInvokeChannelMap['addons:remove-game-config']['args'][0]['addonId']
+    ) => Promise<IpcInvokeChannelMap['addons:remove-game-config']['result']>;
+    getAddonDoc: InvokeMethod<'addons:get-doc'>;
+    onAddonInstallProgress: EventListenerMethod<'addons:install-progress'>;
+    listSentAddonRequests: InvokeMethod<'sent-requests:list'>;
+    createSentAddonRequest: InvokeMethod<'sent-requests:create'>;
+    updateSentAddonRequestIssueUrl: (
+        id: IpcInvokeChannelMap['sent-requests:update-issue-url']['args'][0]['id'],
+        issueUrl: IpcInvokeChannelMap['sent-requests:update-issue-url']['args'][0]['issueUrl']
+    ) => Promise<IpcInvokeChannelMap['sent-requests:update-issue-url']['result']>;
+    deleteSentAddonRequest: InvokeMethod<'sent-requests:delete'>;
+    getAddonCredentialsStatus: InvokeMethod<'addons:credentials-status'>;
+    setAddonCredential: (
+        addonId: IpcInvokeChannelMap['addons:credentials-set']['args'][0]['addonId'],
+        key: IpcInvokeChannelMap['addons:credentials-set']['args'][0]['key'],
+        value: IpcInvokeChannelMap['addons:credentials-set']['args'][0]['value']
+    ) => Promise<IpcInvokeChannelMap['addons:credentials-set']['result']>;
+    deleteAddonCredential: (
+        addonId: IpcInvokeChannelMap['addons:credentials-delete']['args'][0]['addonId'],
+        key: IpcInvokeChannelMap['addons:credentials-delete']['args'][0]['key']
+    ) => Promise<IpcInvokeChannelMap['addons:credentials-delete']['result']>;
+    runAddonTask: InvokeMethod<'addons:task-run'>;
+    cancelAddonTask: (
+        taskId: IpcInvokeChannelMap['addons:task-cancel']['args'][0]['taskId']
+    ) => Promise<IpcInvokeChannelMap['addons:task-cancel']['result']>;
+    listAddonTasks: InvokeMethod<'addons:task-list'>;
+    onAddonTaskEvent: EventListenerMethod<'addons:task-event'>;
+    listGameAddonItems: (
+        gameKey: IpcInvokeChannelMap['addons:list-items']['args'][0]['gameKey'],
+        addonId: IpcInvokeChannelMap['addons:list-items']['args'][0]['addonId']
+    ) => Promise<IpcInvokeChannelMap['addons:list-items']['result']>;
+    deleteGameAddonItem: (
+        gameKey: IpcInvokeChannelMap['addons:delete-item']['args'][0]['gameKey'],
+        addonId: IpcInvokeChannelMap['addons:delete-item']['args'][0]['addonId'],
+        categoryId: IpcInvokeChannelMap['addons:delete-item']['args'][0]['categoryId'],
+        itemId: IpcInvokeChannelMap['addons:delete-item']['args'][0]['itemId']
+    ) => Promise<IpcInvokeChannelMap['addons:delete-item']['result']>;
+    cleanGameAddonDeployment: (
+        gameKey: IpcInvokeChannelMap['addons:clean-deployed']['args'][0]['gameKey'],
+        addonId: IpcInvokeChannelMap['addons:clean-deployed']['args'][0]['addonId']
+    ) => Promise<IpcInvokeChannelMap['addons:clean-deployed']['result']>;
+
+    // Event Listeners (Callbacks)
+    onBootStatus: EventListenerMethod<'boot-status'>;
+    onAppUpdateStatus: EventListenerMethod<'app-update-status'>;
+    onGameStopped: EventListenerMethod<'game-stopped'>;
+    onGamePlaytimeUpdated: EventListenerMethod<'game-playtime-updated'>;
+}
+
+export type IpcBridgeAPI = {
+    [K in keyof ElectronAPI]: K extends 'openSaveEditorWindow'
+        ? ElectronAPI[K]
+        : ElectronAPI[K] extends (...args: infer A) => Promise<infer R>
+            ? (...args: A) => Promise<IpcWireResponse<R>>
+            : ElectronAPI[K];
+};
+
 declare global {
     interface Window {
         electronAPI: ElectronAPI;
+        __yumeshelfBridge?: IpcBridgeAPI;
     }
 }

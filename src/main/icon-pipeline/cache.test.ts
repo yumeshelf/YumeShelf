@@ -1026,7 +1026,16 @@ describe('IconPipeline integration & service.ts hardening', () => {
         cacheStoreOptions: { fs: harness.vfs.fs },
       });
       pipeline.registerProtocolHandler();
-      pipeline.registerIpcHandler();
+      pipeline.registerIpcHandler({
+        senderGuardOptions: {
+          paths: {
+            indexHtmlPath: '/virtual/app/index.html',
+            saveEditorHtmlPath: '/virtual/app/save-editor.html',
+          },
+          platform: 'linux',
+          isPackaged: true,
+        },
+      });
 
       const resp = await harness.getProtocolHandler()(
         new Request(`game-icon://app?path=${encodeURIComponent('C:\\Users\\alice\\Games\\demo.exe')}`)
@@ -1038,12 +1047,21 @@ describe('IconPipeline integration & service.ts hardening', () => {
       expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('alice');
 
       errorSpy.mockClear();
-      const ipcResult = await harness.getIpcHandler()(null, 'C:\\Users\\alice\\Games\\demo.exe');
-      expect(ipcResult).toBeNull();
+      const ipcResult = await harness.getIpcHandler()(
+        { senderFrame: { url: 'file:///virtual/app/index.html' } },
+        'C:\\Users\\alice\\Games\\demo.exe'
+      );
+      expect(ipcResult).toEqual({ __yumeshelfIpc: 'ok', data: null });
       expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(errorSpy.mock.calls[0][0]).toBe('[MAIN][IPC] get-icon top-level error:');
       expect(JSON.stringify(errorSpy.mock.calls[0])).toContain('<USER_DIR>');
       expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('alice');
+
+      const rejected = await harness.getIpcHandler()(null, 'C:\\Users\\alice\\Games\\demo.exe');
+      expect(rejected).toMatchObject({
+        __yumeshelfIpc: 'err',
+        error: { code: 'IPC_DISALLOWED_SENDER_FRAME', domain: 'ipc' },
+      });
       await pipeline.dispose();
     }
 

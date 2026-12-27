@@ -1075,8 +1075,36 @@ describe('SettingsModal', () => {
     warnSpy.mockRestore();
   });
 
-  it('persists Updates tab preferences to storage and renders toast notifications', () => {
-    const { storage } = renderSettingsModal();
+  it('hydrates Updates tab preferences from LibraryConfig, persists via updateLibraryConfig, and renders toast notifications', async () => {
+    const updateLibraryConfig = vi.fn().mockImplementation(async (updates: Partial<LibraryConfig>) => ({
+      libraryPaths: ['D:\\Games', 'E:\\VisualNovels'],
+      libraryPath: 'D:\\Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      titleDisplayMode: 'metadata',
+      displayProductCodes: false,
+      appUpdatesMode: 'notify',
+      languagePackUpdatesMode: 'automatic',
+      ...updates,
+    }));
+    const electronAPI = createMockElectronAPI({ updateLibraryConfig });
+    const { store, storage } = renderSettingsModal(
+      { electronAPI },
+      {
+        config: {
+          libraryPaths: ['D:\\Games', 'E:\\VisualNovels'],
+          libraryPath: 'D:\\Games',
+          maxDepth: 2,
+          autoLaunch: false,
+          minimizeToTray: false,
+          titleDisplayMode: 'metadata',
+          displayProductCodes: false,
+          appUpdatesMode: 'notify',
+          languagePackUpdatesMode: 'automatic',
+        },
+      }
+    );
 
     fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
 
@@ -1093,12 +1121,146 @@ describe('SettingsModal', () => {
     expect(langPackUpdatesSelect!.value).toBe('automatic');
 
     fireEvent.change(appUpdatesSelect!, { target: { value: 'automatic' } });
-    expect(storage.getItem('yumeshelf_app_updates_pref')).toBe('automatic');
-    expect(screen.getByText('App update preference saved')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('App update preference saved')).toBeInTheDocument();
+    });
+    expect(updateLibraryConfig).toHaveBeenCalledWith({ appUpdatesMode: 'automatic' });
+    expect(store.getSnapshot().currentLibraryConfig?.appUpdatesMode).toBe('automatic');
+    expect(storage.getItem('yumeshelf_app_updates_pref')).toBeNull();
 
     fireEvent.change(langPackUpdatesSelect!, { target: { value: 'off' } });
-    expect(storage.getItem('yumeshelf_language_pack_updates_pref')).toBe('off');
-    expect(screen.getByText('Language pack update preference saved')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Language pack update preference saved')).toBeInTheDocument();
+    });
+    expect(updateLibraryConfig).toHaveBeenCalledWith({ languagePackUpdatesMode: 'off' });
+    expect(store.getSnapshot().currentLibraryConfig?.languagePackUpdatesMode).toBe('off');
+    expect(storage.getItem('yumeshelf_language_pack_updates_pref')).toBeNull();
+  });
+
+  it('keeps latest Updates tab selection on out-of-order settlement (both stale resolve and stale reject)', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (val: T) => void;
+      let reject!: (err: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const baseConfig: LibraryConfig = {
+      libraryPaths: ['D:\\Games'],
+      libraryPath: 'D:\\Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      appUpdatesMode: 'notify',
+      languagePackUpdatesMode: 'automatic',
+    };
+
+    // Case A: stale #1 resolves after #2 resolves
+    const d1 = createDeferred<LibraryConfig>();
+    const d2 = createDeferred<LibraryConfig>();
+    const update1 = vi
+      .fn()
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise);
+    const { store: store1, unmount: unmount1 } = renderSettingsModal(
+      { electronAPI: createMockElectronAPI({ updateLibraryConfig: update1 }) },
+      { config: baseConfig }
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
+    const select1 = document.getElementById('app-updates-select') as HTMLSelectElement;
+
+    fireEvent.change(select1, { target: { value: 'automatic' } });
+    fireEvent.change(select1, { target: { value: 'off' } });
+
+    await act(async () => {
+      d2.resolve({ ...baseConfig, appUpdatesMode: 'off' });
+      await Promise.resolve();
+    });
+    expect(select1.value).toBe('off');
+    expect(store1.getSnapshot().currentLibraryConfig?.appUpdatesMode).toBe('off');
+
+    await act(async () => {
+      d1.resolve({ ...baseConfig, appUpdatesMode: 'automatic' });
+      await Promise.resolve();
+    });
+    expect(select1.value).toBe('off');
+    expect(store1.getSnapshot().currentLibraryConfig?.appUpdatesMode).toBe('off');
+    unmount1();
+
+    // Case B: stale #1 rejects after #2 resolves (must not roll back or show error toast)
+    const d3 = createDeferred<LibraryConfig>();
+    const d4 = createDeferred<LibraryConfig>();
+    const update2 = vi
+      .fn()
+      .mockReturnValueOnce(d3.promise)
+      .mockReturnValueOnce(d4.promise);
+    const { store: store2 } = renderSettingsModal(
+      { electronAPI: createMockElectronAPI({ updateLibraryConfig: update2 }) },
+      { config: baseConfig }
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
+    const select2 = document.getElementById('app-updates-select') as HTMLSelectElement;
+
+    fireEvent.change(select2, { target: { value: 'automatic' } });
+    fireEvent.change(select2, { target: { value: 'off' } });
+
+    await act(async () => {
+      d4.resolve({ ...baseConfig, appUpdatesMode: 'off' });
+      await Promise.resolve();
+    });
+    expect(select2.value).toBe('off');
+
+    await act(async () => {
+      d3.reject(new Error('stale failure'));
+      await Promise.resolve();
+    });
+    expect(select2.value).toBe('off');
+    expect(store2.getSnapshot().currentLibraryConfig?.appUpdatesMode).toBe('off');
+    expect(screen.queryByText('Failed to update app update preference')).not.toBeInTheDocument();
+  });
+
+  it('reverts Updates tab selection to persisted store value on rejection and handles missing updateLibraryConfig cleanly', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const baseConfig: LibraryConfig = {
+      libraryPaths: ['D:\\Games'],
+      libraryPath: 'D:\\Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      appUpdatesMode: 'notify',
+      languagePackUpdatesMode: 'automatic',
+    };
+
+    const rejectApi = createMockElectronAPI({
+      updateLibraryConfig: vi.fn().mockRejectedValue(new Error('Disk write failed at C:\\Users\\alice\\db.json')),
+    });
+    const { store, unmount } = renderSettingsModal({ electronAPI: rejectApi }, { config: baseConfig });
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
+    const appSelect = document.getElementById('app-updates-select') as HTMLSelectElement;
+
+    fireEvent.change(appSelect, { target: { value: 'off' } });
+    await waitFor(() => {
+      expect(screen.getByText('Failed to update app update preference')).toBeInTheDocument();
+    });
+    expect(appSelect.value).toBe('notify');
+    expect(store.getSnapshot().currentLibraryConfig?.appUpdatesMode).toBe('notify');
+    expect(JSON.stringify(errorSpy.mock.calls)).toContain('<USER_DIR>');
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('alice');
+    unmount();
+
+    const missingApi = createMockElectronAPI({ updateLibraryConfig: undefined });
+    renderSettingsModal({ electronAPI: missingApi }, { config: baseConfig });
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
+    const langSelect = document.getElementById('lang-pack-updates-select') as HTMLSelectElement;
+
+    fireEvent.change(langSelect, { target: { value: 'off' } });
+    await waitFor(() => {
+      expect(screen.getByText('Failed to update language pack update preference')).toBeInTheDocument();
+    });
+    expect(langSelect.value).toBe('automatic');
   });
 
   it('checks for app updates manually, prevents duplicate in-flight checks, and shows up-to-date status', async () => {
@@ -1131,7 +1293,6 @@ describe('SettingsModal', () => {
   });
 
   it('allows manual update check when App Updates is Off and reports available version', async () => {
-    const storage = createMemoryStorage({ yumeshelf_app_updates_pref: 'off' });
     const checkForAppUpdate = vi.fn().mockResolvedValue({
       attempted: true,
       available: true,
@@ -1139,7 +1300,21 @@ describe('SettingsModal', () => {
     });
     const electronAPI = createMockElectronAPI({ checkForAppUpdate });
 
-    renderSettingsModal({ electronAPI, storage });
+    renderSettingsModal(
+      { electronAPI },
+      {
+        config: {
+          libraryPaths: ['D:\\Games', 'E:\\VisualNovels'],
+          libraryPath: 'D:\\Games',
+          maxDepth: 2,
+          autoLaunch: false,
+          minimizeToTray: false,
+          titleDisplayMode: 'metadata',
+          displayProductCodes: false,
+          appUpdatesMode: 'off',
+        },
+      }
+    );
     fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
 
     expect((document.getElementById('app-updates-select') as HTMLSelectElement).value).toBe('off');

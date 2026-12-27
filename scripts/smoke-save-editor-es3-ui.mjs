@@ -28,41 +28,63 @@ const { contextBridge } = require('electron');
 
 let attemptCount = 0;
 
-contextBridge.exposeInMainWorld('electronAPI', {
-  getAppVersion: async () => '2.3.3',
-  getLanguageState: async () => ({ builtIn: [], installed: [], locales: {} }),
+contextBridge.exposeInMainWorld('__yumeshelfBridge', {
+  getAppVersion: async () => ({ __yumeshelfIpc: 'ok', data: '2.3.3' }),
+  getLanguageState: async () => ({ __yumeshelfIpc: 'ok', data: { builtIn: [], installed: [], locales: {} } }),
   getSaveFolder: async () => ({
-    path: '/virtual/saves/smoke-game',
-    engine: 'unity',
-    confidence: 'high',
-    source: 'deterministic',
+    __yumeshelfIpc: 'ok',
+    data: {
+      path: '/virtual/saves/smoke-game',
+      engine: 'unity',
+      confidence: 'high',
+      source: 'deterministic',
+    },
   }),
-  listSaveFiles: async () => ['slot1.es3'],
+  listSaveFiles: async () => ({ __yumeshelfIpc: 'ok', data: ['slot1.es3'] }),
   loadSaveData: async ({ options }) => {
     attemptCount += 1;
     const pw = options && typeof options.password === 'string' ? options.password : undefined;
     if (pw === undefined) {
-      throw new Error('[ES3_KEY_REQUIRED] ES3 save is encrypted and requires a password');
+      return {
+        __yumeshelfIpc: 'err',
+        error: {
+          code: 'ES3_KEY_REQUIRED',
+          domain: 'engine',
+          name: 'SaveCodecError',
+          message: 'ES3 save is encrypted and requires a password',
+        },
+      };
     }
     if (pw !== 'valid-es3-pass') {
-      throw new Error('[ES3_KEY_INVALID] Invalid ES3 password');
+      return {
+        __yumeshelfIpc: 'err',
+        error: {
+          code: 'ES3_KEY_INVALID',
+          domain: 'engine',
+          name: 'SaveCodecError',
+          message: 'Invalid ES3 password',
+        },
+      };
     }
     return {
-      fileName: 'slot1.es3',
-      format: 'unity-es3',
-      engine: 'unity',
-      tabs: [{ id: 'variables', label: 'Variables', count: 1 }],
-      fields: [{ id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 100, type: 'number' }],
+      __yumeshelfIpc: 'ok',
+      data: {
+        fileName: 'slot1.es3',
+        format: 'unity-es3',
+        engine: 'unity',
+        tabs: [{ id: 'variables', label: 'Variables', count: 1 }],
+        fields: [{ id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 100, type: 'number' }],
+      },
     };
   },
-  clearSaveEs3Password: async () => ({ ok: true }),
-  cancelLoadSaveData: async () => ({ cancelled: true }),
+  clearSaveEs3Password: async () => ({ __yumeshelfIpc: 'ok', data: { ok: true } }),
+  cancelLoadSaveData: async () => ({ __yumeshelfIpc: 'ok', data: { cancelled: true } }),
   onSaveLoadProgress: () => () => {},
-  loadTranslations: async () => ({}),
-  saveTranslations: async () => ({ ok: true }),
-  writeSaveData: async () => ({ ok: true }),
-  renameSaveFile: async () => ({ ok: true, fileName: 'slot1.es3' }),
-  deleteSaveFile: async () => ({ ok: true }),
+  loadTranslations: async () => ({ __yumeshelfIpc: 'ok', data: {} }),
+  saveTranslations: async () => ({ __yumeshelfIpc: 'ok', data: { ok: true } }),
+  writeSaveData: async () => ({ __yumeshelfIpc: 'ok', data: { ok: true } }),
+  renameSaveFile: async () => ({ __yumeshelfIpc: 'ok', data: { ok: true, fileName: 'slot1.es3' } }),
+  deleteSaveFile: async () => ({ __yumeshelfIpc: 'ok', data: { ok: true } }),
 });
 `;
 
@@ -153,7 +175,7 @@ async function run() {
     throw new Error('Invalid ES3 input attributes or bounds: ' + JSON.stringify(requiredCheck));
   }
 
-  // Resize to narrow/short viewport and trigger [ES3_KEY_INVALID]
+  // Resize to narrow/short viewport and trigger ES3_KEY_INVALID
   win.setSize(360, 280);
 
   const invalidCheck = await win.webContents.executeJavaScript(\`

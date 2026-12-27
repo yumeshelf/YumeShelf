@@ -34,22 +34,22 @@ describe('startMainRuntime', () => {
     const paths = { defaultGamesDir: '/games' };
 
     await startMainRuntime({
-      app,
-      appUpdateServices: {},
-      categoryState: {},
-      iconPipeline,
-      ipcMain: {},
-      languagePackServices: {},
-      libraryState: {},
+      app: app as any,
+      appUpdateServices: {} as any,
+      categoryState: {} as any,
+      iconPipeline: iconPipeline as any,
+      ipcMain: {} as any,
+      languagePackServices: {} as any,
+      libraryState: {} as any,
       logStartupDiagnostics,
-      paths,
-      playtimeSessionManager: {},
+      paths: paths as any,
+      playtimeSessionManager: {} as any,
       registerMainIpc,
-      saveFolderResolver: {},
-      saveEditorService: {},
+      saveFolderResolver: {} as any,
+      saveEditorService: {} as any,
       saveEditorTranslationOrchestrator,
-      shell: {},
-      startupServices: {},
+      shell: {} as any,
+      startupServices: {} as any,
       createMainWindow,
     });
 
@@ -60,7 +60,13 @@ describe('startMainRuntime', () => {
         saveEditorTranslationOrchestrator,
       })
     );
-    expect(iconPipeline.registerIpcHandler).toHaveBeenCalledTimes(1);
+    expect(iconPipeline.registerIpcHandler).toHaveBeenCalledWith({
+      senderGuardOptions: expect.objectContaining({
+        paths,
+        platform: process.platform,
+        isPackaged: false,
+      }),
+    });
     expect(createMainWindow).toHaveBeenCalledTimes(1);
   });
 
@@ -88,25 +94,25 @@ describe('startMainRuntime', () => {
     });
 
     const runtimePromise = startMainRuntime({
-      app: { isPackaged: false },
-      appUpdateServices: {},
-      categoryState: {},
+      app: { isPackaged: false } as any,
+      appUpdateServices: {} as any,
+      categoryState: {} as any,
       iconPipeline: {
         registerProtocolHandler: vi.fn(),
         registerIpcHandler: vi.fn(),
-      },
-      ipcMain: {},
-      languagePackServices: {},
-      libraryState: {},
+      } as any,
+      ipcMain: {} as any,
+      languagePackServices: {} as any,
+      libraryState: {} as any,
       logStartupDiagnostics: vi.fn(),
-      paths: { defaultGamesDir: '/games' },
-      playtimeSessionManager: {},
+      paths: { defaultGamesDir: '/games' } as any,
+      playtimeSessionManager: {} as any,
       registerMainIpc,
-      saveFolderResolver: {},
-      saveEditorService: {},
+      saveFolderResolver: {} as any,
+      saveEditorService: {} as any,
       addonHostService,
-      shell: {},
-      startupServices: {},
+      shell: {} as any,
+      startupServices: {} as any,
       createMainWindow,
     });
 
@@ -143,25 +149,25 @@ describe('startMainRuntime', () => {
 
     await expect(
       startMainRuntime({
-        app: { isPackaged: false },
-        appUpdateServices: {},
-        categoryState: {},
+        app: { isPackaged: false } as any,
+        appUpdateServices: {} as any,
+        categoryState: {} as any,
         iconPipeline: {
           registerProtocolHandler: vi.fn(),
           registerIpcHandler: vi.fn(),
-        },
-        ipcMain: {},
-        languagePackServices: {},
-        libraryState: {},
+        } as any,
+        ipcMain: {} as any,
+        languagePackServices: {} as any,
+        libraryState: {} as any,
         logStartupDiagnostics: vi.fn(),
-        paths: { defaultGamesDir: '/games' },
-        playtimeSessionManager: {},
+        paths: { defaultGamesDir: '/games' } as any,
+        playtimeSessionManager: {} as any,
         registerMainIpc,
-        saveFolderResolver: {},
-        saveEditorService: {},
+        saveFolderResolver: {} as any,
+        saveEditorService: {} as any,
         addonHostService,
-        shell: {},
-        startupServices: {},
+        shell: {} as any,
+        startupServices: {} as any,
         createMainWindow,
       })
     ).resolves.toBeUndefined();
@@ -187,22 +193,22 @@ describe('startMainRuntime', () => {
     const createMainWindow = vi.fn();
 
     await startMainRuntime({
-      app: { getName: () => 'YumeShelf', getVersion: () => '2.11.1' },
-      appUpdateServices: {},
-      categoryState: {},
-      iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() },
-      ipcMain: {},
-      languagePackServices: {},
-      libraryState: {},
+      app: { getName: () => 'YumeShelf', getVersion: () => '2.11.1' } as any,
+      appUpdateServices: {} as any,
+      categoryState: {} as any,
+      iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() } as any,
+      ipcMain: {} as any,
+      languagePackServices: {} as any,
+      libraryState: {} as any,
       logStartupDiagnostics: vi.fn(),
-      paths: { defaultGamesDir: '/games' },
-      playtimeSessionManager: {},
+      paths: { defaultGamesDir: '/games' } as any,
+      playtimeSessionManager: {} as any,
       registerMainIpc: vi.fn(),
-      saveFolderResolver: {},
-      saveEditorService: {},
+      saveFolderResolver: {} as any,
+      saveEditorService: {} as any,
       addonHostService,
-      shell: {},
-      startupServices: {},
+      shell: {} as any,
+      startupServices: {} as any,
       createMainWindow,
     });
 
@@ -224,22 +230,22 @@ describe('startMainRuntime', () => {
 
     await expect(
       startMainRuntime({
-        app: { getName: () => 'YumeShelf', getVersion: () => '2.11.1' },
-        appUpdateServices: {},
-        categoryState: {},
-        iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() },
-        ipcMain: {},
-        languagePackServices: {},
-        libraryState: {},
+        app: { getName: () => 'YumeShelf', getVersion: () => '2.11.1' } as any,
+        appUpdateServices: {} as any,
+        categoryState: {} as any,
+        iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() } as any,
+        ipcMain: {} as any,
+        languagePackServices: {} as any,
+        libraryState: {} as any,
         logStartupDiagnostics: vi.fn(),
-        paths: { defaultGamesDir: '/games' },
-        playtimeSessionManager: {},
+        paths: { defaultGamesDir: '/games' } as any,
+        playtimeSessionManager: {} as any,
         registerMainIpc: vi.fn(),
-        saveFolderResolver: {},
-        saveEditorService: {},
+        saveFolderResolver: {} as any,
+        saveEditorService: {} as any,
         addonHostService,
-        shell: {},
-        startupServices: {},
+        shell: {} as any,
+        startupServices: {} as any,
         createMainWindow,
       })
     ).resolves.toBeUndefined();
@@ -262,21 +268,21 @@ describe('startMainRuntime', () => {
 
     const createMainWindow = vi.fn();
     const baseConfig = {
-      app: { isPackaged: false },
-      appUpdateServices: {},
-      categoryState: {},
-      iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() },
-      ipcMain: {},
-      languagePackServices: {},
-      libraryState: {},
+      app: { isPackaged: false } as any,
+      appUpdateServices: {} as any,
+      categoryState: {} as any,
+      iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() } as any,
+      ipcMain: {} as any,
+      languagePackServices: {} as any,
+      libraryState: {} as any,
       logStartupDiagnostics: vi.fn(),
-      paths: { defaultGamesDir: '/games' },
-      playtimeSessionManager: {},
+      paths: { defaultGamesDir: '/games' } as any,
+      playtimeSessionManager: {} as any,
       registerMainIpc: vi.fn(),
-      saveFolderResolver: {},
-      saveEditorService: {},
-      shell: {},
-      startupServices: {},
+      saveFolderResolver: {} as any,
+      saveEditorService: {} as any,
+      shell: {} as any,
+      startupServices: {} as any,
       createMainWindow,
     };
 
