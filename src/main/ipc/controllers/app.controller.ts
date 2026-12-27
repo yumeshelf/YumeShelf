@@ -1,17 +1,15 @@
-import * as fsSync from 'node:fs';
 import { MAX_NORMALIZED_LOCALE_DISPLAY_LENGTH, normalizeLanguageCode } from '@yumeshelf/i18n';
 import { redactSecrets } from '@yumeshelf/translator';
 import { isPlainObject } from '../../../shared/object-guards';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { BootstrapAppOptions, IpcBootstrapResult } from '../../../shared/types/ipc';
+import { parseAutoLaunchSetting, type DevAutoLaunchState } from '../../core/startup-config';
 import {
     extractRedactedSanitizedCauseChain,
     sanitizeAndRedactText,
     serializeIpcError,
 } from '../error-serializer';
 import type { ControllerIpcOptions } from '../types';
-
-export type DevAutoLaunchState = 'off' | 'on' | 'minimized';
 
 const MAX_UPDATE_DEBUG_LOG_CHARS = 4096;
 
@@ -69,34 +67,24 @@ export class AppIpcController {
         return false;
     }
 
-    private parseAutoLaunchSetting(configVal: unknown): { openAtLogin: boolean; args: string[]; value: DevAutoLaunchState } {
-        let value: DevAutoLaunchState = 'off';
-        if (configVal === 'minimized') {
-            value = 'minimized';
-        } else if (configVal === 'on' || configVal === 'true' || configVal === true) {
-            value = 'on';
-        }
-        const openAtLogin = (value === 'on' || value === 'minimized');
-        const args = (value === 'minimized') ? ['--minimized'] : [];
-        return { openAtLogin, args, value };
-    }
-
     public initStartupAutoLaunch(): void {
-        const { app, paths } = this.options;
-        if (!app || !paths?.dbFile || !fsSync.existsSync(paths.dbFile)) return;
+        const { app, initialAutoLaunch } = this.options;
+        if (!app) return;
+
+        if (initialAutoLaunch === undefined) {
+            this.devAutoLaunchState = 'off';
+            return;
+        }
+
+        const { openAtLogin, args, value } = parseAutoLaunchSetting(initialAutoLaunch);
+
+        if (!this.isAppPackaged()) {
+            this.devAutoLaunchState = value;
+            console.log(`[AUTO-LAUNCH][DEV][STARTUP] Synced devAutoLaunchState: ${this.devAutoLaunchState}`);
+            return;
+        }
 
         try {
-            const raw = fsSync.readFileSync(paths.dbFile, 'utf8');
-            const data = JSON.parse(raw);
-            const rawAutoLaunch = data.config?.autoLaunch ?? data.autoLaunch;
-            const { openAtLogin, args, value } = this.parseAutoLaunchSetting(rawAutoLaunch);
-
-            if (!this.isAppPackaged()) {
-                this.devAutoLaunchState = value;
-                console.log(`[AUTO-LAUNCH][DEV][STARTUP] Synced devAutoLaunchState: ${this.devAutoLaunchState}`);
-                return;
-            }
-
             if (typeof app.setLoginItemSettings === 'function') {
                 app.setLoginItemSettings({ openAtLogin, args });
                 console.log(`[AUTO-LAUNCH][STARTUP] Synced OS startup settings: openAtLogin=${openAtLogin}, args=${JSON.stringify(args)}`);
@@ -109,10 +97,14 @@ export class AppIpcController {
     }
 
     public registerHandlers(): void {
-        const { ipcRegistrar, app, shell, startupServices, appUpdateServices, languagePackServices } = this.options;
+        const { ipcRegistrar, app, shell, startupServices, appUpdateServices, languagePackServices, onSetMinimizeToTray } = this.options;
         if (!ipcRegistrar) return;
 
         this.initStartupAutoLaunch();
+
+        ipcRegistrar.on('set-minimize-to-tray', (_event, enabled) => {
+            onSetMinimizeToTray?.(Boolean(enabled));
+        });
 
         ipcRegistrar.handle('get-app-version', () => (typeof app?.getVersion === 'function' ? app.getVersion() : '1.5.12'));
         ipcRegistrar.handle('is-dev', () => !this.isAppPackaged());
@@ -192,7 +184,7 @@ export class AppIpcController {
         ipcRegistrar.handle('update:check', async () => appUpdateServices?.checkForAppUpdate());
 
         ipcRegistrar.handle('set-auto-launch', async (_event, enabled: unknown) => {
-            const { openAtLogin, args, value } = this.parseAutoLaunchSetting(enabled);
+            const { openAtLogin, args, value } = parseAutoLaunchSetting(enabled);
 
             if (!this.isAppPackaged()) {
                 this.devAutoLaunchState = value;
