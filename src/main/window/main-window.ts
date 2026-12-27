@@ -1,30 +1,24 @@
 import * as path from 'node:path';
-import * as fsSync from 'node:fs';
-import { BrowserWindow, Tray, Menu, ipcMain, session, shell, dialog, type App } from 'electron';
+import * as fs from 'node:fs/promises';
+import {
+    BrowserWindow as ElectronBrowserWindow,
+    Tray as ElectronTray,
+    Menu as ElectronMenu,
+    session as electronSession,
+    shell as electronShell,
+    dialog as electronDialog,
+    type App,
+    type BrowserWindow,
+    type Session,
+    type Tray,
+} from 'electron';
 import type { AppPathsInstance } from '../core/app-paths';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
-import { assertAllowedSenderFrame, type SenderGuardOptions } from '../ipc/sender-guard';
+import { sanitizeAndRedactText } from '../ipc/error-serializer';
 import { attachWindowNavigationGuard } from './navigation-guard';
 
-let tray: Tray | null = null;
-let minimizeToTray = false;
-let isHiddenToTray = false;
-let isQuitting = false;
-let mainWindow: BrowserWindow | null = null;
-let pathsConfig: AppPathsInstance | null = null;
-let electronApp: App | null = null;
-let senderGuardOptions: SenderGuardOptions | null = null;
-
-export function _resetMainWindowStateForTesting(): void {
-    isQuitting = false;
-    minimizeToTray = false;
-    isHiddenToTray = false;
-    tray = null;
-    mainWindow = null;
-    pathsConfig = null;
-    electronApp = null;
-    senderGuardOptions = null;
-}
+const cspInstalledSessions = new WeakSet<Session>();
+let probeSequence = 0;
 
 export function revealAndFocusWindow(win: BrowserWindow | null | undefined): boolean {
     if (!win || win.isDestroyed()) return false;
@@ -34,86 +28,9 @@ export function revealAndFocusWindow(win: BrowserWindow | null | undefined): boo
     return true;
 }
 
-export function focusMainWindow(): boolean {
-    isHiddenToTray = false;
-    const focused = revealAndFocusWindow(mainWindow);
-    updateTrayState();
-    return focused;
-}
-
-export function isMainWindowFocused(): boolean {
-    return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused());
-}
-
-function createTrayIcon(): void {
-    if (tray) return;
-    const trayIconPath = pathsConfig?.trayIconPath || pathsConfig?.mainWindowIconPath;
-    if (!trayIconPath) return;
-
-    try {
-        tray = new Tray(trayIconPath);
-        const contextMenu = Menu.buildFromTemplate([
-            {
-                label: 'Show YumeShelf',
-                click: () => {
-                    focusMainWindow();
-                }
-            },
-            { type: 'separator' },
-            {
-                label: 'Quit',
-                click: () => {
-                    isQuitting = true;
-                    destroyTrayIcon();
-                    if (mainWindow && !mainWindow.isDestroyed()) {
-                        mainWindow.close();
-                    } else if (electronApp) {
-                        electronApp.quit();
-                    }
-                }
-            }
-        ]);
-        tray.setToolTip('YumeShelf');
-        tray.setContextMenu(contextMenu);
-
-        tray.on('double-click', () => {
-            focusMainWindow();
-        });
-    } catch (e) {
-        console.error('[TRAY] Failed to initialize tray:', sanitizeUserPaths(e instanceof Error ? (e.stack || e.message) : e));
-    }
-}
-
-function destroyTrayIcon(): void {
-    if (tray) {
-        try {
-            tray.destroy();
-        } catch (e) {
-            console.error('[TRAY] Failed to destroy tray:', sanitizeUserPaths(e instanceof Error ? (e.stack || e.message) : e));
-        }
-        tray = null;
-    }
-}
-
-function updateTrayState(): void {
-    if (minimizeToTray && isHiddenToTray && mainWindow && !mainWindow.isDestroyed()) {
-        createTrayIcon();
-    } else {
-        destroyTrayIcon();
-    }
-}
-
-ipcMain.on('set-minimize-to-tray', (event, enabled) => {
-    try {
-        assertAllowedSenderFrame(event, 'set-minimize-to-tray', senderGuardOptions ?? undefined);
-    } catch {
-        return;
-    }
-    minimizeToTray = !!enabled;
-    updateTrayState();
-});
-
-export function startupPathSummary(app: Pick<App, 'isPackaged' | 'getAppPath'> & { getPath(name: string): string }) {
+export function startupPathSummary(
+    app: Pick<App, 'isPackaged' | 'getAppPath'> & { getPath(name: string): string }
+) {
     return {
         pid: process.pid,
         cwd: process.cwd(),
@@ -128,23 +45,29 @@ export function startupPathSummary(app: Pick<App, 'isPackaged' | 'getAppPath'> &
     };
 }
 
-export function probeWritableDir(dirPath: string) {
-    const stamp = `${process.pid}-${Date.now()}`;
+export async function probeWritableDir(
+    dirPath: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+    const stamp = `${process.pid}-${Date.now()}-${++probeSequence}`;
     const src = path.join(dirPath, `codex-probe-${stamp}.tmp`);
     const dst = path.join(dirPath, `codex-probe-${stamp}.moved.tmp`);
     try {
-        fsSync.mkdirSync(dirPath, { recursive: true });
-        fsSync.writeFileSync(src, 'ok');
-        fsSync.renameSync(src, dst);
-        fsSync.unlinkSync(dst);
+        await fs.mkdir(dirPath, { recursive: true });
+        await fs.writeFile(src, 'ok');
+        await fs.rename(src, dst);
+        await fs.unlink(dst);
         return { ok: true };
     } catch (err: unknown) {
+        await fs.unlink(src).catch(() => {});
+        await fs.unlink(dst).catch(() => {});
         const detail = err instanceof Error ? (err.stack || err.message) : String(err);
-        return { ok: false, error: detail };
+        return { ok: false, error: sanitizeAndRedactText(detail) };
     }
 }
 
-export function logStartupDiagnostics(app: Pick<App, 'isPackaged' | 'getAppPath'> & { getPath(name: string): string }): void {
+export async function logStartupDiagnostics(
+    app: Pick<App, 'isPackaged' | 'getAppPath'> & { getPath(name: string): string }
+): Promise<void> {
     const summary = startupPathSummary(app);
     const sanitizedSummary = Object.fromEntries(
         Object.entries(summary).map(([key, val]) => [key, sanitizeUserPaths(val)])
@@ -157,13 +80,21 @@ export function logStartupDiagnostics(app: Pick<App, 'isPackaged' | 'getAppPath'
         ['cache', summary.cache]
     ];
 
-    for (const [label, dirPath] of dirsToProbe) {
-        const exists = fsSync.existsSync(dirPath);
-        const probe = probeWritableDir(dirPath);
-        const sanitizedProbe = probe.ok
-            ? probe
-            : { ok: false, error: sanitizeUserPaths(probe.error) };
-        console.log(`[MAIN][STARTUP] dir probe ${label} exists=${exists} result=${JSON.stringify(sanitizedProbe)} path=${sanitizeUserPaths(dirPath)}`);
+    const probeResults = await Promise.all(
+        dirsToProbe.map(async ([label, dirPath]) => {
+            const exists = await fs.access(dirPath).then(
+                () => true,
+                () => false
+            );
+            const probe = await probeWritableDir(dirPath);
+            return { label, dirPath, exists, probe };
+        })
+    );
+
+    for (const { label, dirPath, exists, probe } of probeResults) {
+        console.log(
+            `[MAIN][STARTUP] dir probe ${label} exists=${exists} result=${JSON.stringify(probe)} path=${sanitizeUserPaths(dirPath)}`
+        );
     }
 }
 
@@ -173,194 +104,334 @@ export interface CreateMainWindowOptions {
     launchedAfterUpdate: boolean;
     platform?: NodeJS.Platform;
     startMinimized?: boolean;
+    initialMinimizeToTray?: boolean;
 }
 
-export function createMainWindow({
-    app,
-    paths,
-    launchedAfterUpdate,
-    platform,
-    startMinimized
-}: CreateMainWindowOptions): BrowserWindow {
-    isQuitting = false;
-    minimizeToTray = false;
-    isHiddenToTray = false;
-    tray = null;
+export interface MainWindowControllerDeps {
+    BrowserWindow?: typeof ElectronBrowserWindow;
+    Tray?: typeof ElectronTray;
+    Menu?: typeof ElectronMenu;
+    session?: Pick<typeof electronSession, 'defaultSession'>;
+    shell?: typeof electronShell;
+    dialog?: typeof electronDialog;
+}
 
-    // Read initial DB config for minimizeToTray
-    try {
-        if (paths?.dbFile && fsSync.existsSync(paths.dbFile)) {
-            const db = JSON.parse(fsSync.readFileSync(paths.dbFile, 'utf8'));
-            if (typeof db?.config?.minimizeToTray === 'boolean') {
-                minimizeToTray = db.config.minimizeToTray;
+export interface MainWindowController {
+    createMainWindow(options: CreateMainWindowOptions): BrowserWindow;
+    focusMainWindow(): boolean;
+    isMainWindowFocused(): boolean;
+    setMinimizeToTray(enabled: boolean): void;
+    isHiddenToTray(): boolean;
+    isQuitting(): boolean;
+    getMainWindow(): BrowserWindow | null;
+}
+
+export function createMainWindowController(
+    deps?: MainWindowControllerDeps
+): MainWindowController {
+    const BrowserWindowCtor = deps?.BrowserWindow ?? ElectronBrowserWindow;
+    const TrayCtor = deps?.Tray ?? ElectronTray;
+    const MenuApi = deps?.Menu ?? ElectronMenu;
+    const targetSession = (deps?.session ?? electronSession).defaultSession;
+    const shellApi = deps?.shell ?? electronShell;
+    const dialogApi = deps?.dialog ?? electronDialog;
+
+    let tray: Tray | null = null;
+    let minimizeToTray = false;
+    let hiddenToTray = false;
+    let quitting = false;
+    let mainWindow: BrowserWindow | null = null;
+    let pathsConfig: AppPathsInstance | null = null;
+    let electronApp: App | null = null;
+    const boundApps = new WeakSet<App>();
+
+    const destroyTrayIcon = (): void => {
+        if (tray) {
+            try {
+                tray.destroy();
+            } catch (e) {
+                console.error(
+                    '[TRAY] Failed to destroy tray:',
+                    sanitizeUserPaths(e instanceof Error ? (e.stack || e.message) : e)
+                );
             }
+            tray = null;
         }
-    } catch (e) {
-        console.error('[TRAY] Failed to read initial minimizeToTray config:', sanitizeUserPaths(e instanceof Error ? (e.stack || e.message) : e));
-    }
+    };
 
-    const resolvedStartMinimized = startMinimized ?? process.argv.includes('--minimized');
-    const shouldStartHiddenToTray = !launchedAfterUpdate && resolvedStartMinimized && minimizeToTray;
-    const shouldStartMinimizedOnTaskbar = launchedAfterUpdate || (resolvedStartMinimized && !minimizeToTray);
-
-    const win = new BrowserWindow({
-        width: 1200,
-        height: 800,
-        backgroundColor: '#121212',
-        autoHideMenuBar: true,
-        icon: paths.mainWindowIconPath,
-        show: !shouldStartHiddenToTray && !shouldStartMinimizedOnTaskbar,
-        webPreferences: {
-            preload: paths.preloadPath,
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true
+    const updateTrayState = (): void => {
+        if (minimizeToTray && hiddenToTray && mainWindow && !mainWindow.isDestroyed()) {
+            createTrayIcon();
+        } else {
+            destroyTrayIcon();
         }
-    });
+    };
 
-    win.removeMenu();
-    win.setMenuBarVisibility(false);
+    const focusMainWindow = (): boolean => {
+        hiddenToTray = false;
+        const focused = revealAndFocusWindow(mainWindow);
+        updateTrayState();
+        return focused;
+    };
 
-    const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-    const scriptSrc = !app.isPackaged && devServerUrl ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'";
+    const createTrayIcon = (): void => {
+        if (tray) return;
+        const trayIconPath = pathsConfig?.trayIconPath || pathsConfig?.mainWindowIconPath;
+        if (!trayIconPath) return;
 
-    // Dynamic Content Security Policy (SEC-06)
-    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-        callback({
-            responseHeaders: {
-                ...details.responseHeaders,
-                'Content-Security-Policy': [
-                    `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: game-icon:; connect-src 'self'`
-                ]
+        try {
+            tray = new TrayCtor(trayIconPath);
+            const contextMenu = MenuApi.buildFromTemplate([
+                {
+                    label: 'Show YumeShelf',
+                    click: () => {
+                        focusMainWindow();
+                    }
+                },
+                { type: 'separator' },
+                {
+                    label: 'Quit',
+                    click: () => {
+                        quitting = true;
+                        destroyTrayIcon();
+                        if (mainWindow && !mainWindow.isDestroyed()) {
+                            mainWindow.close();
+                        } else if (electronApp) {
+                            electronApp.quit();
+                        }
+                    }
+                }
+            ]);
+            tray.setToolTip('YumeShelf');
+            tray.setContextMenu(contextMenu);
+
+            tray.on('double-click', () => {
+                focusMainWindow();
+            });
+        } catch (e) {
+            console.error(
+                '[TRAY] Failed to initialize tray:',
+                sanitizeUserPaths(e instanceof Error ? (e.stack || e.message) : e)
+            );
+        }
+    };
+
+    const onBeforeQuit = (): void => {
+        quitting = true;
+        destroyTrayIcon();
+    };
+
+    const createMainWindow = ({
+        app,
+        paths,
+        launchedAfterUpdate,
+        platform,
+        startMinimized,
+        initialMinimizeToTray,
+    }: CreateMainWindowOptions): BrowserWindow => {
+        if (initialMinimizeToTray !== undefined) {
+            minimizeToTray = Boolean(initialMinimizeToTray);
+        }
+        hiddenToTray = false;
+        tray = null;
+
+        const resolvedStartMinimized = startMinimized ?? process.argv.includes('--minimized');
+        const shouldStartHiddenToTray = !launchedAfterUpdate && resolvedStartMinimized && minimizeToTray;
+        const shouldStartMinimizedOnTaskbar =
+            launchedAfterUpdate || (resolvedStartMinimized && !minimizeToTray);
+
+        const win = new BrowserWindowCtor({
+            width: 1200,
+            height: 800,
+            backgroundColor: '#121212',
+            autoHideMenuBar: true,
+            icon: paths.mainWindowIconPath,
+            show: !shouldStartHiddenToTray && !shouldStartMinimizedOnTaskbar,
+            webPreferences: {
+                preload: paths.preloadPath,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true
             }
         });
-    });
-    win.on('page-title-updated', (event) => {
-        if (!app.isPackaged) {
-            event.preventDefault();
-            win.setTitle('YumeShelf (Develop)');
-        }
-    });
-    win.webContents.on('console-message', (event, _level, legacyMessage) => {
-        if (win.isDestroyed() || (event as any)?.sender?.isDestroyed?.()) return;
-        const message = typeof (event as any)?.message === 'string' ? (event as any).message : legacyMessage;
-        console.log(`[RENDERER-LOG] ${sanitizeUserPaths(message)}`);
-    });
 
-    attachWindowNavigationGuard(win.webContents, {
-        devServerUrl,
-        allowedHtmlPath: paths?.indexHtmlPath,
-        platform,
-        shell,
-        logTag: '[MainWindow]',
-    });
+        win.removeMenu();
+        win.setMenuBarVisibility(false);
 
-    win.webContents.on('render-process-gone', (_event, details) => {
-        const reason = details?.reason ?? 'unknown';
-        const exitCode = details?.exitCode ?? -1;
-        console.error('[MainWindow] Render process gone:', { reason, exitCode });
+        const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+        const scriptSrc =
+            !app.isPackaged && devServerUrl ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'";
 
-        // 1. Normal shutdown suppression
-        if (isQuitting) {
-            return;
+        // Dynamic Content Security Policy (SEC-06)
+        if (!cspInstalledSessions.has(targetSession)) {
+            targetSession.webRequest.onHeadersReceived((details, callback) => {
+                callback({
+                    responseHeaders: {
+                        ...details.responseHeaders,
+                        'Content-Security-Policy': [
+                            `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: game-icon:; connect-src 'self'`
+                        ]
+                    }
+                });
+            });
+            cspInstalledSessions.add(targetSession);
         }
 
-        // 2. Clean exit handling
-        if (reason === 'clean-exit') {
-            app.quit();
-            return;
-        }
-
-        // 3. Unexpected crash handling
-        destroyTrayIcon();
-        mainWindow = null;
-        try {
-            if (!win.isDestroyed()) {
-                win.destroy();
+        win.on('page-title-updated', (event) => {
+            if (!app.isPackaged) {
+                event.preventDefault();
+                win.setTitle('YumeShelf (Develop)');
             }
-        } catch (destroyErr) {
-            console.error('[MainWindow] Error destroying crashed window:', {
-                error: sanitizeUserPaths(destroyErr instanceof Error ? destroyErr.message : destroyErr),
-                stack: destroyErr instanceof Error && destroyErr.stack ? sanitizeUserPaths(destroyErr.stack) : undefined,
-            });
-        }
+        });
 
-        try {
-            const choice = dialog.showMessageBoxSync({
-                type: 'error',
-                title: 'YumeShelf Renderer Crash',
-                message: 'The YumeShelf display process terminated unexpectedly.',
-                detail: `Reason: ${reason} (Exit Code: ${exitCode})\n\nWould you like to relaunch the application or exit?`,
-                buttons: ['Relaunch', 'Exit'],
-                defaultId: 0,
-                cancelId: 1,
-                noLink: true
-            });
+        win.webContents.on('console-message', (event, _level, legacyMessage) => {
+            const eventRecord = event as unknown as {
+                sender?: { isDestroyed?: () => boolean };
+                message?: unknown;
+            };
+            if (win.isDestroyed() || eventRecord?.sender?.isDestroyed?.()) return;
+            const message =
+                typeof eventRecord?.message === 'string' ? eventRecord.message : legacyMessage;
+            console.log(`[RENDERER-LOG] ${sanitizeAndRedactText(message)}`);
+        });
 
-            if (choice === 0) {
-                app.relaunch();
-                app.exit(0);
-            } else {
+        attachWindowNavigationGuard(win.webContents, {
+            devServerUrl,
+            allowedHtmlPath: paths?.indexHtmlPath,
+            platform,
+            shell: shellApi,
+            logTag: '[MainWindow]',
+        });
+
+        win.webContents.on('render-process-gone', (_event, details) => {
+            const reason = details?.reason ?? 'unknown';
+            const exitCode = details?.exitCode ?? -1;
+            console.error('[MainWindow] Render process gone:', { reason, exitCode });
+
+            // 1. Normal shutdown suppression
+            if (quitting) {
+                return;
+            }
+
+            // 2. Clean exit handling
+            if (reason === 'clean-exit') {
+                app.quit();
+                return;
+            }
+
+            // 3. Unexpected crash handling
+            destroyTrayIcon();
+            mainWindow = null;
+            try {
+                if (!win.isDestroyed()) {
+                    win.destroy();
+                }
+            } catch (destroyErr) {
+                console.error('[MainWindow] Error destroying crashed window:', {
+                    error: sanitizeUserPaths(
+                        destroyErr instanceof Error ? destroyErr.message : destroyErr
+                    ),
+                    stack:
+                        destroyErr instanceof Error && destroyErr.stack
+                            ? sanitizeUserPaths(destroyErr.stack)
+                            : undefined,
+                });
+            }
+
+            try {
+                const choice = dialogApi.showMessageBoxSync({
+                    type: 'error',
+                    title: 'YumeShelf Renderer Crash',
+                    message: 'The YumeShelf display process terminated unexpectedly.',
+                    detail: `Reason: ${reason} (Exit Code: ${exitCode})\n\nWould you like to relaunch the application or exit?`,
+                    buttons: ['Relaunch', 'Exit'],
+                    defaultId: 0,
+                    cancelId: 1,
+                    noLink: true
+                });
+
+                if (choice === 0) {
+                    app.relaunch();
+                    app.exit(0);
+                } else {
+                    app.quit();
+                }
+            } catch (dialogErr) {
+                console.error('[MainWindow] Failed to display crash recovery dialog:', {
+                    error: sanitizeUserPaths(
+                        dialogErr instanceof Error ? dialogErr.message : dialogErr
+                    ),
+                    stack:
+                        dialogErr instanceof Error && dialogErr.stack
+                            ? sanitizeUserPaths(dialogErr.stack)
+                            : undefined,
+                });
                 app.quit();
             }
-        } catch (dialogErr) {
-            console.error('[MainWindow] Failed to display crash recovery dialog:', {
-                error: sanitizeUserPaths(dialogErr instanceof Error ? dialogErr.message : dialogErr),
-                stack: dialogErr instanceof Error && dialogErr.stack ? sanitizeUserPaths(dialogErr.stack) : undefined,
-            });
-            app.quit();
-        }
-    });
+        });
 
-    mainWindow = win;
-    pathsConfig = paths;
-    electronApp = app;
-    senderGuardOptions = {
-        paths,
-        platform,
-        isPackaged: Boolean(app?.isPackaged),
-        devServerUrl: !app?.isPackaged ? devServerUrl : undefined,
-    };
-    isHiddenToTray = shouldStartHiddenToTray;
+        mainWindow = win;
+        pathsConfig = paths;
+        electronApp = app;
+        hiddenToTray = shouldStartHiddenToTray;
 
-    // Listen to visibility and close events to update tray
-    win.on('show', () => {
-        isHiddenToTray = false;
-        updateTrayState();
-    });
-
-    win.on('restore', () => {
-        isHiddenToTray = false;
-        updateTrayState();
-    });
-
-    // Override close event to minimize to tray
-    win.on('close', (event) => {
-        if (!isQuitting && minimizeToTray) {
-            event.preventDefault();
-            isHiddenToTray = true;
-            win.hide();
+        win.on('show', () => {
+            hiddenToTray = false;
             updateTrayState();
+        });
+
+        win.on('restore', () => {
+            hiddenToTray = false;
+            updateTrayState();
+        });
+
+        win.on('close', (event) => {
+            if (!quitting && minimizeToTray) {
+                event.preventDefault();
+                hiddenToTray = true;
+                win.hide();
+                updateTrayState();
+            }
+        });
+
+        win.once('closed', () => {
+            if (mainWindow === win) {
+                mainWindow = null;
+                hiddenToTray = false;
+            }
+        });
+
+        if (!boundApps.has(app)) {
+            app.on?.('before-quit', onBeforeQuit);
+            boundApps.add(app);
         }
-    });
 
-    app.on('before-quit', () => {
-        isQuitting = true;
-        destroyTrayIcon();
-    });
+        if (shouldStartMinimizedOnTaskbar) {
+            win.minimize();
+        }
 
-    if (shouldStartMinimizedOnTaskbar) {
-        win.minimize();
-    }
+        updateTrayState();
 
-    // Initialize/Update tray state at startup
-    updateTrayState();
+        if (process.env.VITE_DEV_SERVER_URL) {
+            win.loadURL(process.env.VITE_DEV_SERVER_URL);
+        } else {
+            win.loadFile(paths.indexHtmlPath);
+        }
 
-    if (process.env.VITE_DEV_SERVER_URL) {
-        win.loadURL(process.env.VITE_DEV_SERVER_URL);
-    } else {
-        win.loadFile(paths.indexHtmlPath);
-    }
+        return win;
+    };
 
-    return win;
+    return {
+        createMainWindow,
+        focusMainWindow,
+        isMainWindowFocused: () =>
+            Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
+        setMinimizeToTray: (enabled: boolean) => {
+            minimizeToTray = Boolean(enabled);
+            updateTrayState();
+        },
+        isHiddenToTray: () => hiddenToTray,
+        isQuitting: () => quitting,
+        getMainWindow: () => mainWindow,
+    };
 }
