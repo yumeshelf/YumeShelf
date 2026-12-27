@@ -430,10 +430,10 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         });
     });
 
-    describe('set-save-folder-override & save-editor:set-save-folder-override', () => {
-        it('is registered under both channels', () => {
+    describe('save-editor:set-save-folder-override (legacy alias removed)', () => {
+        it('registers save-editor:set-save-folder-override and omits legacy set-save-folder-override alias', () => {
             const { handlers } = createIpcHarness();
-            expect(handlers.has('set-save-folder-override')).toBe(true);
+            expect(handlers.has('set-save-folder-override')).toBe(false);
             expect(handlers.has('save-editor:set-save-folder-override')).toBe(true);
         });
 

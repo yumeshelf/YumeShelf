@@ -363,14 +363,13 @@ describe('LibraryIpcController - get-games secret stripping', () => {
 
         const controller = new LibraryIpcController({
             ipcMain: mockIpcMain as any,
-            libraryState: {} as any,
+            libraryState: {
+                resolveLibraryConfig: vi.fn(async () => ({ libraryPaths: ['/games'] })),
+                loadGamesForConfig: vi.fn(async () => sampleGames),
+            } as any,
             playtimeSessionManager: {
                 refreshSessions: vi.fn(async () => {}),
                 overlayGames: vi.fn((g: any[]) => g),
-            } as any,
-            startupServices: {
-                resolveLibraryConfig: vi.fn(async () => ({ libraryPaths: ['/games'] })),
-                loadGamesForConfig: vi.fn(async () => sampleGames),
             } as any,
         } as any);
 

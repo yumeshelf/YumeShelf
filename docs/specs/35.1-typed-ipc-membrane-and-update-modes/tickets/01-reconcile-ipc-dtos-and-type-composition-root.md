@@ -12,7 +12,7 @@ None — can start immediately
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Reconcile Shared Game & IPC DTO Contracts and Define Canonical Channel Maps**:
+- [x] 1. **Reconcile Shared Game & IPC DTO Contracts and Define Canonical Channel Maps**:
   - **Files:**
     - **[MODIFY]** [`src/shared/types/game.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/shared/types/game.ts)
     - **[MODIFY]** [`src/shared/types/ipc.d.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/shared/types/ipc.d.ts)
@@ -55,7 +55,7 @@ None — can start immediately
   }
   ```
 
-- [ ] 2. **Prune Dead Unexposed IPC Handlers and Eliminate `any` Across Main Composition Root & Shared Utilities**:
+- [x] 2. **Prune Dead Unexposed IPC Handlers and Eliminate `any` Across Main Composition Root & Shared Utilities**:
   - **Files:**
     - **[MODIFY]** [`src/main/library-state/index.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/library-state/index.ts) *(export `type LibraryStateService = ReturnType<typeof createLibraryState>`)*
     - **[MODIFY]** [`src/main/ipc/controllers/app.controller.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/app.controller.ts)
@@ -76,7 +76,7 @@ None — can start immediately
   - Export concrete service interfaces where missing (`export type LibraryStateService = ReturnType<typeof createLibraryState>;` in `src/main/library-state/index.ts` and `export type StartupServices = ReturnType<typeof createStartupServices>;` in `src/main/startup.ts`) and replace every explicit `any` across `src/main.ts`, `src/main/ipc/types.ts`, `src/main/startup.ts`, `src/main/playtime-session-manager.ts`, `src/main/window/app-lifecycle.ts`, `src/main/window/broadcast-status.ts`, `src/main/ipc/controllers/{app,library,save-editor}.controller.ts`, and `src/shared/path-sanitizer.ts` with strict concrete types (`AppPathsInstance`, `AppUpdateServices`, `CategoryStateService`, `LanguagePackServices`, `LibraryStateService`, `PlaytimeSessionManager`, `SaveEditorFolderResolver`, `SaveEditorService`, `StartupServices`, `IconPipeline`, `unknown`, `ErrorEvent`, `PromiseRejectionEvent`). *(Note: `src/main/window/main-window.ts` retains its module-global lifecycle until `35.2`; only type its `CreateMainWindowOptions` / `startupPathSummary` / `logStartupDiagnostics` parameters cleanly if touched by `app-lifecycle.ts` so `src/main.ts` and `app-lifecycle.ts` have zero `any`.)*
   - Type `broadcastRendererEvent<K extends keyof IpcEventChannelMap>(channel: K, payload: IpcEventChannelMap[K])` and `createStatusBroadcaster<K extends keyof IpcEventChannelMap>(channel: K)` generically in `src/main/window/broadcast-status.ts`.
 
-- [ ] 3. **Compile-Time & Runtime Channel Parity and Zero-`any` Tests**:
+- [x] 3. **Compile-Time & Runtime Channel Parity and Zero-`any` Tests**:
   - **Files:**
     - **[NEW]** [`src/main/ipc/channel-parity.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/channel-parity.test.ts)
     - **[MODIFY]** [`src/main/ipc/controllers/save-editor.controller.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-editor.controller.test.ts)
@@ -86,11 +86,11 @@ None — can start immediately
   - Update `library.controller.test.ts` where `check-config` / `get-games` previously mocked `startupServices.resolveLibraryConfig` / `loadGamesForConfig` to use `libraryState` directly.
 
 ## Acceptance Criteria
-- [ ] Zero explicit `any` types (`:\s*any\b`, `as\s+any\b`, `<any>`) remain in `src/main.ts`, `src/main/ipc/types.ts`, `src/main/ipc/controllers/*.ts`, `src/main/startup.ts`, `src/main/playtime-session-manager.ts`, `src/main/window/app-lifecycle.ts`, `src/main/window/broadcast-status.ts`, `src/shared/path-sanitizer.ts`, and `src/preload.ts`, and zero `[key: string]: unknown` index bags remain in `src/shared/types/ipc.d.ts`.
-- [ ] All 7 dead unexposed IPC handlers (`update:download`, `update:quit-and-install`, `app:get-full-config`, `app:relaunch-yumeshelf`, `exit-app`, `app:read-backup-history`, `set-save-folder-override`) are removed and verified absent in `channel-parity.test.ts`.
-- [ ] `IpcIconPayload` (with `getIcon(): Promise<IpcIconPayload | null>`), `AppUpdateStatusPayload`, `BootStatusPayload`, `IpcAppUpdateResult`, `IpcAppUpdateCheckResult`, `IpcBridgeAPI`, `Window.__yumeshelfBridge`, `GameEntry`, and `LibraryConfig` match their runtime producers with zero downstream cast workarounds in `GameCard.tsx`, `StackCard.tsx`, `GameIcon.tsx`, and `NotificationProvider.tsx`.
-- [ ] `channel-parity.test.ts` passes with 1-to-1 channel parity between main registrations and `src/preload.ts`.
-- [ ] Execute automated verification command: `npm run build:main && npm run build:preload && npm run typecheck && npm run test:unit && npm run verify:no-ts-nocheck`.
+- [x] Zero explicit `any` types (`:\s*any\b`, `as\s+any\b`, `<any>`) remain in `src/main.ts`, `src/main/ipc/types.ts`, `src/main/ipc/controllers/*.ts`, `src/main/startup.ts`, `src/main/playtime-session-manager.ts`, `src/main/window/app-lifecycle.ts`, `src/main/window/broadcast-status.ts`, `src/shared/path-sanitizer.ts`, and `src/preload.ts`, and zero `[key: string]: unknown` index bags remain in `src/shared/types/ipc.d.ts`.
+- [x] All 7 dead unexposed IPC handlers (`update:download`, `update:quit-and-install`, `app:get-full-config`, `app:relaunch-yumeshelf`, `exit-app`, `app:read-backup-history`, `set-save-folder-override`) are removed and verified absent in `channel-parity.test.ts`.
+- [x] `IpcIconPayload` (with `getIcon(): Promise<IpcIconPayload | null>`), `AppUpdateStatusPayload`, `BootStatusPayload`, `IpcAppUpdateResult`, `IpcAppUpdateCheckResult`, `IpcBridgeAPI`, `Window.__yumeshelfBridge`, `GameEntry`, and `LibraryConfig` match their runtime producers with zero downstream cast workarounds in `GameCard.tsx`, `StackCard.tsx`, `GameIcon.tsx`, and `NotificationProvider.tsx`.
+- [x] `channel-parity.test.ts` passes with 1-to-1 channel parity between main registrations and `src/preload.ts`.
+- [x] Execute automated verification command: `npm run build:main && npm run build:preload && npm run typecheck && npm run test:unit && npm run verify:no-ts-nocheck`.
 
 ## Verification Command
 ```bash
