@@ -31,29 +31,16 @@ import type {
 } from '../../../shared/types/ipc';
 import { MAX_CREDENTIAL_VALUE_CHARS } from '../../addons/addon-credential-vault';
 import type { AddonHostService } from '../../addons/addon-host-service';
-import { isSafeRecordKey } from '../../../shared/object-guards';
+import {
+  isSafeRecordKey,
+  isStrictPlainObject,
+  isValidSafeNonEmptyKey,
+} from '../ingress-guards';
 import {
   extractRedactedSanitizedCauseChain,
   sanitizeAndRedactText,
 } from '../error-serializer';
 import type { ControllerIpcOptions } from '../types';
-
-function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function isValidSafeNonEmptyKey(raw: unknown): raw is string {
-  return (
-    typeof raw === 'string' &&
-    isSafeRecordKey(raw) &&
-    raw.trim().length > 0 &&
-    isSafeRecordKey(raw.trim())
-  );
-}
 
 const MAX_TASK_INPUT_ENTRIES = 64;
 const MAX_TASK_INPUT_STRING_CHARS = 4096;
@@ -109,8 +96,14 @@ function sanitizeTaskEventForBroadcast(event: AddonTaskEvent): AddonTaskEvent {
 
 export class AddonsIpcController {
   private unsubscribeTaskEvents: (() => void) | null = null;
+  private beforeQuitBound = false;
 
   constructor(private readonly options: ControllerIpcOptions) {}
+
+  public dispose(): void {
+    this.unsubscribeTaskEvents?.();
+    this.unsubscribeTaskEvents = null;
+  }
 
   public registerHandlers(): void {
     const { ipcRegistrar } = this.options;
@@ -118,25 +111,24 @@ export class AddonsIpcController {
       return;
     }
 
+    if (!this.beforeQuitBound && typeof this.options.app?.on === 'function') {
+      this.options.app.on('before-quit', () => this.dispose());
+      this.beforeQuitBound = true;
+    }
+
     ipcRegistrar.handle(
       'addons:list-catalog',
-      async (event, rawArg?: unknown): Promise<AddonCatalogIpcResult> => {
+      async (event, gameKey?: unknown): Promise<AddonCatalogIpcResult> => {
         const channel = 'addons:list-catalog';
         let parsedGameKey: string | undefined;
         try {
           const service = this.requireAddonHostService();
-          if (rawArg !== undefined) {
-            if (isStrictPlainObject(rawArg)) {
-              if (rawArg.gameKey !== undefined) {
-                parsedGameKey = this.assertValidGameKey(rawArg.gameKey);
-              }
-            } else {
-              parsedGameKey = this.assertValidGameKey(rawArg);
-            }
+          if (gameKey !== undefined) {
+            parsedGameKey = this.assertValidGameKey(gameKey);
           }
           return await service.listCatalog(parsedGameKey);
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { gameKey: parsedGameKey ?? rawArg }, err);
+          this.logAndRethrow(channel, { gameKey: parsedGameKey ?? gameKey }, err);
         }
       }
     );
@@ -156,26 +148,24 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:list-for-game',
-      async (event, rawArg: unknown): Promise<GameAddonCompatibilityIpcEntry[]> => {
+      async (event, gameKey: unknown): Promise<GameAddonCompatibilityIpcEntry[]> => {
         const channel = 'addons:list-for-game';
-        const candidateKey = isStrictPlainObject(rawArg) ? rawArg.gameKey : rawArg;
         try {
-          const validGameKey = this.assertValidGameKey(candidateKey);
+          const validGameKey = this.assertValidGameKey(gameKey);
           const service = this.requireAddonHostService();
           return await service.listForGame(validGameKey);
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { gameKey: candidateKey }, err);
+          this.logAndRethrow(channel, { gameKey }, err);
         }
       }
     );
 
     ipcRegistrar.handle(
       'addons:install',
-      async (event, rawArg: unknown): Promise<InstalledAddonRecord> => {
+      async (event, addonId: unknown): Promise<InstalledAddonRecord> => {
         const channel = 'addons:install';
-        const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
-          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          const validAddonId = this.assertValidAddonId(addonId);
           const service = this.requireAddonHostService();
           const unsubscribe = service.onInstallProgress((progress) => {
             if (progress.addonId !== validAddonId) {
@@ -191,7 +181,7 @@ export class AddonsIpcController {
             unsubscribe();
           }
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+          this.logAndRethrow(channel, { addonId }, err);
         }
       }
     );
@@ -253,27 +243,24 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:has-data',
-      async (event, rawArg: unknown): Promise<boolean> => {
+      async (event, addonId: unknown): Promise<boolean> => {
         const channel = 'addons:has-data';
-        const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
-          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          const validAddonId = this.assertValidAddonId(addonId);
           const service = this.requireAddonHostService();
           return await service.hasAddonData(validAddonId);
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+          this.logAndRethrow(channel, { addonId }, err);
         }
       }
     );
 
     ipcRegistrar.handle(
       'addons:uninstall',
-      async (event, rawArg: unknown, rawOptions?: unknown): Promise<{ ok: true }> => {
+      async (event, addonId: unknown, rawOptions?: unknown): Promise<{ ok: true }> => {
         const channel = 'addons:uninstall';
-        const isPayloadObj = rawOptions === undefined && isStrictPlainObject(rawArg);
-        const candidateAddonId = isPayloadObj ? rawArg.addonId : rawArg;
         try {
-          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          const validAddonId = this.assertValidAddonId(addonId);
           let removeData: boolean | undefined;
           if (rawOptions !== undefined) {
             if (!isStrictPlainObject(rawOptions)) {
@@ -290,43 +277,27 @@ export class AddonsIpcController {
               }
               removeData = rawOptions.removeData;
             }
-          } else if (isPayloadObj) {
-            for (const key of Object.getOwnPropertyNames(rawArg)) {
-              if (key !== 'addonId' && key !== 'removeData') {
-                throw new Error(`Disallowed property "${key}" on addons:uninstall payload`);
-              }
-            }
-            if (rawArg.removeData !== undefined) {
-              if (typeof rawArg.removeData !== 'boolean') {
-                throw new Error('invalid-remove-data-flag');
-              }
-              removeData = rawArg.removeData;
-            }
           }
           const service = this.requireAddonHostService();
           await service.uninstall(validAddonId, removeData !== undefined ? { removeData } : undefined);
           return { ok: true };
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+          this.logAndRethrow(channel, { addonId }, err);
         }
       }
     );
 
     ipcRegistrar.handle(
       'addons:set-pin',
-      async (event, arg1: unknown, arg2?: unknown): Promise<InstalledAddonRecord[]> => {
+      async (event, rawPayload: unknown): Promise<InstalledAddonRecord[]> => {
         const channel = 'addons:set-pin';
-        let rawAddonId: unknown;
-        let rawPinned: unknown;
-        if (arg2 !== undefined) {
-          rawAddonId = arg1;
-          rawPinned = arg2;
-        } else if (isStrictPlainObject(arg1)) {
-          rawAddonId = arg1.addonId;
-          rawPinned = arg1.pinned;
-        }
+        const rawAddonId = isStrictPlainObject(rawPayload) ? rawPayload.addonId : undefined;
         try {
+          if (!isStrictPlainObject(rawPayload)) {
+            throw new Error('invalid-payload');
+          }
           const validAddonId = this.assertValidAddonId(rawAddonId);
+          const rawPinned = rawPayload.pinned;
           if (typeof rawPinned !== 'boolean') {
             throw new Error('invalid-pinned-flag');
           }
@@ -340,19 +311,15 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:set-auto-update',
-      async (event, arg1: unknown, arg2?: unknown): Promise<InstalledAddonRecord[]> => {
+      async (event, rawPayload: unknown): Promise<InstalledAddonRecord[]> => {
         const channel = 'addons:set-auto-update';
-        let rawAddonId: unknown;
-        let rawAutoUpdate: unknown;
-        if (arg2 !== undefined) {
-          rawAddonId = arg1;
-          rawAutoUpdate = arg2;
-        } else if (isStrictPlainObject(arg1)) {
-          rawAddonId = arg1.addonId;
-          rawAutoUpdate = arg1.autoUpdate;
-        }
+        const rawAddonId = isStrictPlainObject(rawPayload) ? rawPayload.addonId : undefined;
         try {
+          if (!isStrictPlainObject(rawPayload)) {
+            throw new Error('invalid-payload');
+          }
           const validAddonId = this.assertValidAddonId(rawAddonId);
+          const rawAutoUpdate = rawPayload.autoUpdate;
           if (typeof rawAutoUpdate !== 'boolean') {
             throw new Error('invalid-auto-update-flag');
           }
@@ -366,11 +333,10 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:pick-external-executable',
-      async (event, rawArg: unknown): Promise<AddonPickExternalExecutableIpcResult> => {
+      async (event, addonId: unknown): Promise<AddonPickExternalExecutableIpcResult> => {
         const channel = 'addons:pick-external-executable';
-        const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
-          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          const validAddonId = this.assertValidAddonId(addonId);
           const service = this.requireAddonHostService();
           const dialogImpl = this.options.dialog || electronDialog;
           if (!dialogImpl || typeof dialogImpl.showOpenDialog !== 'function') {
@@ -431,41 +397,36 @@ export class AddonsIpcController {
             pickedPath;
           return { cancelled: false, path: persistedPath, installed };
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+          this.logAndRethrow(channel, { addonId }, err);
         }
       }
     );
 
     ipcRegistrar.handle(
       'addons:clear-external-executable',
-      async (event, rawArg: unknown): Promise<InstalledAddonRecord[]> => {
+      async (event, addonId: unknown): Promise<InstalledAddonRecord[]> => {
         const channel = 'addons:clear-external-executable';
-        const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
-          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          const validAddonId = this.assertValidAddonId(addonId);
           const service = this.requireAddonHostService();
           return await service.setExternalExecutable(validAddonId, null);
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+          this.logAndRethrow(channel, { addonId }, err);
         }
       }
     );
 
     ipcRegistrar.handle(
       'addons:set-game-config',
-      async (event, arg1: unknown, arg2?: unknown): Promise<GameAddonConfig[]> => {
+      async (event, rawPayload: unknown): Promise<GameAddonConfig[]> => {
         const channel = 'addons:set-game-config';
-        let rawGameKey: unknown;
-        let rawConfig: unknown;
-        if (arg2 !== undefined) {
-          rawGameKey = arg1;
-          rawConfig = arg2;
-        } else if (isStrictPlainObject(arg1)) {
-          rawGameKey = arg1.gameKey;
-          rawConfig = arg1.config;
-        }
+        const rawGameKey = isStrictPlainObject(rawPayload) ? rawPayload.gameKey : undefined;
+        const rawConfig = isStrictPlainObject(rawPayload) ? rawPayload.config : undefined;
         const rawAddonId = isStrictPlainObject(rawConfig) ? rawConfig.addonId : undefined;
         try {
+          if (!isStrictPlainObject(rawPayload)) {
+            throw new Error('invalid-payload');
+          }
           const validGameKey = this.assertValidGameKey(rawGameKey);
           const validatedConfig = this.validateGameAddonConfig(rawConfig);
           const service = this.requireAddonHostService();
@@ -478,18 +439,14 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:remove-game-config',
-      async (event, arg1: unknown, arg2?: unknown): Promise<GameAddonConfig[]> => {
+      async (event, rawPayload: unknown): Promise<GameAddonConfig[]> => {
         const channel = 'addons:remove-game-config';
-        let rawGameKey: unknown;
-        let rawAddonId: unknown;
-        if (arg2 !== undefined) {
-          rawGameKey = arg1;
-          rawAddonId = arg2;
-        } else if (isStrictPlainObject(arg1)) {
-          rawGameKey = arg1.gameKey;
-          rawAddonId = arg1.addonId;
-        }
+        const rawGameKey = isStrictPlainObject(rawPayload) ? rawPayload.gameKey : undefined;
+        const rawAddonId = isStrictPlainObject(rawPayload) ? rawPayload.addonId : undefined;
         try {
+          if (!isStrictPlainObject(rawPayload)) {
+            throw new Error('invalid-payload');
+          }
           const validGameKey = this.assertValidGameKey(rawGameKey);
           const validAddonId = this.assertValidAddonId(rawAddonId);
           const service = this.requireAddonHostService();
@@ -502,33 +459,15 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:get-doc',
-      async (event, arg1: unknown, arg2?: unknown): Promise<string | null> => {
+      async (event, addonId: unknown, docType: unknown): Promise<string | null> => {
         const channel = 'addons:get-doc';
-        let rawAddonId: unknown;
-        let rawDocType: unknown;
-        if (arg2 !== undefined) {
-          rawAddonId = arg1;
-          rawDocType = arg2;
-        } else if (isStrictPlainObject(arg1)) {
-          for (const key of Object.getOwnPropertyNames(arg1)) {
-            if (key !== 'addonId' && key !== 'docType') {
-              try {
-                throw new Error(`Disallowed property "${key}" on addons:get-doc payload`);
-              } catch (err) {
-                this.logAndRethrow(channel, { addonId: arg1.addonId }, err);
-              }
-            }
-          }
-          rawAddonId = arg1.addonId;
-          rawDocType = arg1.docType;
-        }
         try {
-          const validAddonId = this.assertValidAddonId(rawAddonId);
-          const validDocType = this.assertValidDocType(rawDocType);
+          const validAddonId = this.assertValidAddonId(addonId);
+          const validDocType = this.assertValidDocType(docType);
           const service = this.requireAddonHostService();
           return await service.getDoc(validAddonId, validDocType);
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+          this.logAndRethrow(channel, { addonId }, err);
         }
       }
     );
@@ -583,18 +522,14 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'sent-requests:update-issue-url',
-      async (event, arg1: unknown, arg2?: unknown): Promise<SentRequestRecord> => {
+      async (event, rawPayload: unknown): Promise<SentRequestRecord> => {
         const channel = 'sent-requests:update-issue-url';
-        let rawId: unknown;
-        let rawIssueUrl: unknown;
-        if (arg2 !== undefined) {
-          rawId = arg1;
-          rawIssueUrl = arg2;
-        } else if (isStrictPlainObject(arg1)) {
-          rawId = arg1.id;
-          rawIssueUrl = arg1.issueUrl;
-        }
         try {
+          if (!isStrictPlainObject(rawPayload)) {
+            throw new Error('invalid-payload');
+          }
+          const rawId = rawPayload.id;
+          const rawIssueUrl = rawPayload.issueUrl;
           if (!isValidSafeNonEmptyKey(rawId)) {
             throw new Error('invalid-request-id');
           }
@@ -610,9 +545,8 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'sent-requests:delete',
-      async (event, rawArg: unknown): Promise<{ deleted: boolean }> => {
+      async (event, rawId: unknown): Promise<{ deleted: boolean }> => {
         const channel = 'sent-requests:delete';
-        const rawId = isStrictPlainObject(rawArg) ? rawArg.id : rawArg;
         try {
           if (!isValidSafeNonEmptyKey(rawId)) {
             throw new Error('invalid-request-id');
@@ -628,36 +562,29 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:credentials-status',
-      async (event, rawArg: unknown): Promise<AddonCredentialsStatusIpcResult> => {
+      async (event, addonId: unknown): Promise<AddonCredentialsStatusIpcResult> => {
         const channel = 'addons:credentials-status';
-        const rawAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
-          const validAddonId = this.assertValidAddonId(rawAddonId);
+          const validAddonId = this.assertValidAddonId(addonId);
           const service = this.requireAddonHostService();
           return await service.getAddonCredentialsStatus(validAddonId);
         } catch (err: unknown) {
-          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+          this.logAndRethrow(channel, { addonId }, err);
         }
       }
     );
 
     ipcRegistrar.handle(
       'addons:credentials-set',
-      async (event, arg1: unknown, arg2?: unknown, arg3?: unknown): Promise<void> => {
+      async (event, rawPayload: unknown): Promise<void> => {
         const channel = 'addons:credentials-set';
-        let rawAddonId: unknown;
-        let rawKey: unknown;
-        let rawValue: unknown;
-        if (arg2 !== undefined || arg3 !== undefined) {
-          rawAddonId = arg1;
-          rawKey = arg2;
-          rawValue = arg3;
-        } else if (isStrictPlainObject(arg1)) {
-          rawAddonId = arg1.addonId;
-          rawKey = arg1.key;
-          rawValue = arg1.value;
-        }
+        const rawAddonId = isStrictPlainObject(rawPayload) ? rawPayload.addonId : undefined;
+        const rawKey = isStrictPlainObject(rawPayload) ? rawPayload.key : undefined;
+        const rawValue = isStrictPlainObject(rawPayload) ? rawPayload.value : undefined;
         try {
+          if (!isStrictPlainObject(rawPayload)) {
+            throw new Error('invalid-payload');
+          }
           const validAddonId = this.assertValidAddonId(rawAddonId);
           if (!isValidSafeNonEmptyKey(rawKey)) {
             throw new Error('invalid-credential-key');
@@ -683,18 +610,14 @@ export class AddonsIpcController {
 
     ipcRegistrar.handle(
       'addons:credentials-delete',
-      async (event, arg1: unknown, arg2?: unknown): Promise<void> => {
+      async (event, rawPayload: unknown): Promise<void> => {
         const channel = 'addons:credentials-delete';
-        let rawAddonId: unknown;
-        let rawKey: unknown;
-        if (arg2 !== undefined) {
-          rawAddonId = arg1;
-          rawKey = arg2;
-        } else if (isStrictPlainObject(arg1)) {
-          rawAddonId = arg1.addonId;
-          rawKey = arg1.key;
-        }
+        const rawAddonId = isStrictPlainObject(rawPayload) ? rawPayload.addonId : undefined;
+        const rawKey = isStrictPlainObject(rawPayload) ? rawPayload.key : undefined;
         try {
+          if (!isStrictPlainObject(rawPayload)) {
+            throw new Error('invalid-payload');
+          }
           const validAddonId = this.assertValidAddonId(rawAddonId);
           if (!isValidSafeNonEmptyKey(rawKey)) {
             throw new Error('invalid-credential-key');
@@ -727,21 +650,14 @@ export class AddonsIpcController {
       'addons:task-cancel',
       async (event, rawArg: unknown): Promise<boolean> => {
         const channel = 'addons:task-cancel';
-        let rawTaskId: unknown;
-        if (isStrictPlainObject(rawArg)) {
-          rawTaskId = rawArg.taskId;
-        } else {
-          rawTaskId = rawArg;
-        }
+        const rawTaskId = isStrictPlainObject(rawArg) ? rawArg.taskId : undefined;
         try {
-          if (isStrictPlainObject(rawArg)) {
-            if (Object.getOwnPropertySymbols(rawArg).length > 0) {
-              throw new Error('invalid-task-cancel-payload');
-            }
-            for (const key of Object.getOwnPropertyNames(rawArg)) {
-              if (key !== 'taskId') {
-                throw new Error(`disallowed-task-cancel-key:${key}`);
-              }
+          if (!isStrictPlainObject(rawArg) || Object.getOwnPropertySymbols(rawArg).length > 0) {
+            throw new Error('invalid-task-cancel-payload');
+          }
+          for (const key of Object.getOwnPropertyNames(rawArg)) {
+            if (key !== 'taskId') {
+              throw new Error(`disallowed-task-cancel-key:${key}`);
             }
           }
           if (!isValidSafeNonEmptyKey(rawTaskId)) {
