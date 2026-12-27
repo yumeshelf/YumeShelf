@@ -6,6 +6,24 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.9.0] - 2026-12-27 — released
+
+### What Changed
+- Fixed app and language update modes not saving across restarts.
+- Automatic app updates now download in the background.
+- Replaced the blurry system tray icon with sized assets.
+- Cleaned up error messages in Save Editor and add-ons.
+- Updated Electron to 45.8.2 and patched updater dependencies.
+
+### For the Nerds
+- [updates] Added validated `appUpdatesMode` and `languagePackUpdatesMode` fields to `@yumeshelf/library` `LibraryConfig` (defaults: `'notify'` and `'automatic'`), migrated legacy `localStorage` keys before `bootstrapApp`, forwarded `deferredAppUpdateInstall` into `triggerBackgroundChecks`, and wired `startBackgroundDownload()` for `automatic` mode.
+- [ipc] Consolidated IPC behind canonical channel maps in `src/shared/types/ipc.d.ts` and a centralized `IpcRouter` ingress membrane with fail-closed sender-frame checks (including `get-icon` and `set-minimize-to-tray`), async dual-side `realpath` containment in `path-validator.ts`, and structured `IpcDomainError` wire hydration across `window.__yumeshelfBridge`.
+- [ipc] Removed 7 unused unexposed IPC handlers, eliminated explicit `any` across the main composition root and controllers, and retired legacy bracket/JSON/regex error-wire helpers (`es3-key-error.ts`, `translation-error-wire.ts`).
+- [tray] Added multi-size `assets/yumeshelf_tray.ico` (16-256px, face-cropped for <=48px) and `assets/yumeshelf_tray_64.png` for POSIX trays via `AppPathsInstance.trayIconPath`.
+- [deps] Updated Electron (`45.6.1 -> 45.8.2`), TypeScript (`7.0.2 -> 7.1.2`), Vite (`8.4.1 -> 8.4.6`), `SonarSource/sonarqube-scan-action` (`v5 -> v9`), and added a same-major `semver` override in `pnpm-workspace.yaml` to resolve runtime `electron-updater` advisories (`pnpm audit --prod`: 0).
+
+---
+
 ## [3.8.0] - 2026-12-27 — released
 
 ### What Changed
