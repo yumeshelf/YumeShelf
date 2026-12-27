@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Add Pure Read-Only Startup Config Helper**:
+- [x] 1. **Add Pure Read-Only Startup Config Helper**:
   - **Files:**
     - **[NEW]** [`src/main/core/startup-config.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/core/startup-config.ts) *(Replaces synchronous `fsSync.readFileSync(paths.dbFile)` in [app.controller.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/app.controller.ts) and [main-window.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/main-window.ts))*
     - **[MODIFY]** [`src/main/ipc/controllers/app.controller.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/app.controller.ts)
@@ -44,7 +44,7 @@ planned
       - In dev mode (`!app.isPackaged`), set `this.devAutoLaunchState = value`.
       - In packaged mode (`app.isPackaged`), retain the `if (typeof app?.setLoginItemSettings === 'function')` guard and **`try/catch` containment** around `app.setLoginItemSettings({ openAtLogin, args })`, logging `console.error('[AUTO-LAUNCH][STARTUP] Failed to sync autoLaunch settings:', { errorChain: extractRedactedSanitizedCauseChain(error) })` on failure so an OS autostart error never aborts registration of subsequent IPC handlers.
   - Register `ipcRegistrar.on('set-minimize-to-tray', (_event, enabled) => { onSetMinimizeToTray?.(Boolean(enabled)); })` inside `AppIpcController.registerHandlers()` (routed through `IpcRouter`'s sender-frame guard).
-- [ ] 2. **Encapsulate `createMainWindowController` & Async Startup Diagnostics**:
+- [x] 2. **Encapsulate `createMainWindowController` & Async Startup Diagnostics**:
   - **Files:**
     - **[MODIFY]** [`src/main/window/main-window.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/main-window.ts)
   - Replace all module-global mutable state (`tray`, `minimizeToTray`, `isHiddenToTray`, `isQuitting`, `mainWindow`, `pathsConfig`, `electronApp`, `senderGuardOptions`), `_resetMainWindowStateForTesting`, and import-time `ipcMain.on('set-minimize-to-tray', ...)` with factory `createMainWindowController(deps?: MainWindowControllerDeps)` (using import-aliased Electron defaults to avoid shadowing and preserve zero explicit `any`; preserve the exported `revealAndFocusWindow` helper):
@@ -97,7 +97,7 @@ planned
     - Append a module-scoped monotonic filename disambiguator (`let probeSequence = 0; const stamp = `${process.pid}-${Date.now()}-${++probeSequence}`;`) to `src` and `dst` temp filenames so parallel probes never collide even when two Electron directory paths alias to the same directory in the same millisecond.
     - Standardize directory existence check on `const exists = await fs.access(dirPath).then(() => true, () => false);` and run the 3 independent directory probes (`userData`, `sessionData`, `cache`) in parallel via `Promise.all`.
     - Keep `probeWritableDir` catching errors internally and returning `{ ok: false, error: sanitizeAndRedactText(err instanceof Error ? (err.stack || err.message) : String(err)) }`, with best-effort `await fs.unlink(src).catch(() => {})` and `await fs.unlink(dst).catch(() => {})` on failure so failed renames or post-rename errors leave no orphaned probe temp files.
-- [ ] 3. **Wire Single Config Read, `get-icon` Registrar Reuse & macOS `activate` in Composition Root**:
+- [x] 3. **Wire Single Config Read, `get-icon` Registrar Reuse & macOS `activate` in Composition Root**:
   - **Files:**
     - **[MODIFY]** [`src/main/window/app-lifecycle.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/app-lifecycle.ts)
     - **[MODIFY]** [`src/main.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main.ts)
@@ -130,7 +130,7 @@ planned
   - In `src/main.ts`:
     - Instantiate `mainWindowController = createMainWindowController()` **before** `app.whenReady()` so `second-instance`, `systemNotificationService`, and `startupServices` bind cleanly to `mainWindowController.focusMainWindow` / `mainWindowController.isMainWindowFocused`, and pass `onSetMinimizeToTray: (enabled) => mainWindowController.setMinimizeToTray(enabled)` into `startMainRuntime(...)`.
     - Call `attachMacActivateHandler({ app, browserWindow: BrowserWindow, mainWindowController, paths })` inside `app.whenReady().then(...)` **after** `await startMainRuntime(...)` resolves (guarding against pre-bootstrap `darwin` `activate` events racing `runStartupProfileMigrationGate` / `readInitialStartupConfig` or spawning a duplicate window).
-- [ ] 4. **Update Startup-Config, Window, Lifecycle, App-Controller, Parity & Settings-Sync Tests**:
+- [x] 4. **Update Startup-Config, Window, Lifecycle, App-Controller, Parity & Settings-Sync Tests**:
   - **Files:**
     - **[NEW]** [`src/main/core/startup-config.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/core/startup-config.test.ts)
     - **[MODIFY]** [`src/main/window/main-window.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/window/main-window.test.ts)
@@ -161,13 +161,13 @@ planned
   - In `tests/settings-sync.test.js`: read `initialAutoLaunch` via `readInitialStartupConfig(dbFile)` (confirming zero disk mutation and `--welcome` independence), pass it into `registerMainIpc`, and clean up temp dirs in `t.after(...)` / `finally`.
 
 ## Acceptance Criteria
-- [ ] `src/main/window/main-window.ts` has zero module-global mutable window/tray state, zero import-time `ipcMain` registrations, zero explicit `any`, and zero `node:fs` (`fsSync`) calls; `createMainWindowController(deps?: MainWindowControllerDeps)` exposes clean Electron DI seams, and parallel `probeWritableDir` calls generate unique temp filenames (`++probeSequence`) even for aliased directories within the same millisecond.
-- [ ] `src/main/ipc/controllers/app.controller.ts` registers `set-minimize-to-tray` via `IpcRouter` (guarded by sender-frame check) and hydrates `autoLaunch` from `initialAutoLaunch` inside `initStartupAutoLaunch()` without reading `paths.dbFile` directly (setting `devAutoLaunchState = 'off'` and skipping `app.setLoginItemSettings` when `initialAutoLaunch` is omitted, while syncing explicit `'off' | 'on' | 'minimized'` with `try/catch` containment and redacted cause-chain logging in packaged mode), reusing `parseAutoLaunchSetting` and `DevAutoLaunchState` from `src/main/core/startup-config.ts`.
-- [ ] `src/main/core/startup-config.ts` owns `DevAutoLaunchState`, `parseAutoLaunchSetting`, and `readInitialStartupConfig` (one async read-only boot read with `isPlainObject` guards, no `saveDB`, unaffected by `--welcome` / `-w`, preserving legacy top-level `data.autoLaunch` fallback, silent on `ENOENT` vs sanitized warning on corrupt JSON).
-- [ ] `iconPipeline.registerIpcHandler` receives `{ registerInvoke: iconRegistrar.handle }` (omitting `senderGuardOptions`, satisfying `IconPipelineRegisterIpcOptions`) backed by `createIpcRegistrar`, avoiding the duplicate `ipcMain.handle('get-icon', ...)` wrapper in `src/main/icon-pipeline/service.ts`.
-- [ ] Epic `41` (`--updated`, `isHiddenToTray`, `focusMainWindow()`, `isMainWindowFocused()`, `SystemNotificationService`) and PR `#583` (`trayIconPath`) contracts remain intact.
-- [ ] Recreating windows across single or multiple controller instances never duplicates `onHeadersReceived` (`WeakSet<Session>` keyed on resolved `targetSession`) or `before-quit` listeners (closure-scoped `boundApps = new WeakSet<App>()` per controller instance, keeping `isQuitting()` accurate after `closed` -> `before-quit` on `darwin`), preserves live `minimizeToTray` state when `initialMinimizeToTray` is omitted, and `attachMacActivateHandler` (wired post-`startMainRuntime()` inside `app.whenReady()`) handles all 5 `darwin` `activate` branches cleanly.
-- [ ] Execute automated verification command: workspace builds, strict typecheck, and unit tests (including `tests/settings-sync.test.js` via `npm run test:node`) pass.
+- [x] `src/main/window/main-window.ts` has zero module-global mutable window/tray state, zero import-time `ipcMain` registrations, zero explicit `any`, and zero `node:fs` (`fsSync`) calls; `createMainWindowController(deps?: MainWindowControllerDeps)` exposes clean Electron DI seams, and parallel `probeWritableDir` calls generate unique temp filenames (`++probeSequence`) even for aliased directories within the same millisecond.
+- [x] `src/main/ipc/controllers/app.controller.ts` registers `set-minimize-to-tray` via `IpcRouter` (guarded by sender-frame check) and hydrates `autoLaunch` from `initialAutoLaunch` inside `initStartupAutoLaunch()` without reading `paths.dbFile` directly (setting `devAutoLaunchState = 'off'` and skipping `app.setLoginItemSettings` when `initialAutoLaunch` is omitted, while syncing explicit `'off' | 'on' | 'minimized'` with `try/catch` containment and redacted cause-chain logging in packaged mode), reusing `parseAutoLaunchSetting` and `DevAutoLaunchState` from `src/main/core/startup-config.ts`.
+- [x] `src/main/core/startup-config.ts` owns `DevAutoLaunchState`, `parseAutoLaunchSetting`, and `readInitialStartupConfig` (one async read-only boot read with `isPlainObject` guards, no `saveDB`, unaffected by `--welcome` / `-w`, preserving legacy top-level `data.autoLaunch` fallback, silent on `ENOENT` vs sanitized warning on corrupt JSON).
+- [x] `iconPipeline.registerIpcHandler` receives `{ registerInvoke: iconRegistrar.handle }` (omitting `senderGuardOptions`, satisfying `IconPipelineRegisterIpcOptions`) backed by `createIpcRegistrar`, avoiding the duplicate `ipcMain.handle('get-icon', ...)` wrapper in `src/main/icon-pipeline/service.ts`.
+- [x] Epic `41` (`--updated`, `isHiddenToTray`, `focusMainWindow()`, `isMainWindowFocused()`, `SystemNotificationService`) and PR `#583` (`trayIconPath`) contracts remain intact.
+- [x] Recreating windows across single or multiple controller instances never duplicates `onHeadersReceived` (`WeakSet<Session>` keyed on resolved `targetSession`) or `before-quit` listeners (closure-scoped `boundApps = new WeakSet<App>()` per controller instance, keeping `isQuitting()` accurate after `closed` -> `before-quit` on `darwin`), preserves live `minimizeToTray` state when `initialMinimizeToTray` is omitted, and `attachMacActivateHandler` (wired post-`startMainRuntime()` inside `app.whenReady()`) handles all 5 `darwin` `activate` branches cleanly.
+- [x] Execute automated verification command: workspace builds, strict typecheck, and unit tests (including `tests/settings-sync.test.js` via `npm run test:node`) pass.
 
 ## Verification Command
 ```bash
