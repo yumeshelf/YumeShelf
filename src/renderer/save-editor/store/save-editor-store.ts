@@ -6,6 +6,7 @@ import type {
   SaveFieldScalar,
   SaveUpdatesPayload,
 } from '@yumeshelf/engine/types';
+import type { IpcErrorCode, IpcErrorMeta } from '../../../shared/ipc-error';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
@@ -19,7 +20,18 @@ export type SaveFileStatus =
   | { readonly state: 'idle' }
   | { readonly state: 'loading'; readonly fileName: string; readonly percent?: number }
   | { readonly state: 'loaded'; readonly dto: NormalizedSaveDto; readonly allowLargeSaves?: boolean }
-  | { readonly state: 'error'; readonly fileName: string; readonly errorMessage: string };
+  | {
+      readonly state: 'error';
+      readonly fileName: string;
+      readonly errorMessage: string;
+      readonly errorCode?: IpcErrorCode;
+      readonly errorMeta?: IpcErrorMeta;
+    };
+
+export interface SetFileErrorOptions {
+  readonly code?: IpcErrorCode;
+  readonly meta?: IpcErrorMeta;
+}
 
 export type SaveOperationStatus =
   | { readonly state: 'idle' }
@@ -69,7 +81,7 @@ export interface ObservableSaveEditorStore {
   setFileLoading(fileName: string): void;
   setFileProgress(fileName: string, percent?: number): void;
   setFileLoaded(dto: NormalizedSaveDto, options?: { allowLargeSaves?: boolean }): void;
-  setFileError(fileName: string, errorMessage: string): void;
+  setFileError(fileName: string, errorMessage: string, meta?: SetFileErrorOptions): void;
   setFileIdle(): void;
   renameActiveFile(newFileName: string, expectedCurrentName?: string): void;
   setMutatingFile(isMutating: boolean): void;
@@ -95,7 +107,7 @@ export interface SaveEditorActionDispatchers {
   setFileLoading: (fileName: string) => void;
   setFileProgress: (fileName: string, percent?: number) => void;
   setFileLoaded: (dto: NormalizedSaveDto, options?: { allowLargeSaves?: boolean }) => void;
-  setFileError: (fileName: string, errorMessage: string) => void;
+  setFileError: (fileName: string, errorMessage: string, meta?: SetFileErrorOptions) => void;
   setFileIdle: () => void;
   renameActiveFile: (newFileName: string, expectedCurrentName?: string) => void;
   setMutatingFile: (isMutating: boolean) => void;
@@ -314,8 +326,14 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     this.invalidateSnapshot();
   }
 
-  setFileError(fileName: string, errorMessage: string): void {
-    this.fileStatus = { state: 'error', fileName, errorMessage };
+  setFileError(fileName: string, errorMessage: string, meta?: SetFileErrorOptions): void {
+    this.fileStatus = {
+      state: 'error',
+      fileName,
+      errorMessage,
+      ...(meta?.code !== undefined ? { errorCode: meta.code } : {}),
+      ...(meta?.meta !== undefined ? { errorMeta: meta.meta } : {}),
+    };
     this.invalidateSnapshot();
   }
 
@@ -637,8 +655,8 @@ export function SaveEditorStoreProvider({
       setFileLoading: (fileName) => resolvedStore.setFileLoading(fileName),
       setFileProgress: (fileName, percent) => resolvedStore.setFileProgress(fileName, percent),
       setFileLoaded: (dto, options) => resolvedStore.setFileLoaded(dto, options),
-      setFileError: (fileName, errorMessage) =>
-        resolvedStore.setFileError(fileName, errorMessage),
+      setFileError: (fileName, errorMessage, meta) =>
+        resolvedStore.setFileError(fileName, errorMessage, meta),
       setFileIdle: () => resolvedStore.setFileIdle(),
       setActiveTab: (tabId) => resolvedStore.setActiveTab(tabId),
       setSearchQuery: (query) => resolvedStore.setSearchQuery(query),

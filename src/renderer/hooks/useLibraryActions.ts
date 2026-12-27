@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { isIpcDomainError } from '../../shared/ipc-error';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { ElectronAPI } from '../../shared/types/ipc';
 import type { GameCardMenuAction, GameCardMenuPayload } from '../components/GameCard';
@@ -529,12 +530,13 @@ export function useLibraryActions({
               });
               showToast(`Started ${taskAction.label} for ${gameName}.`);
             } catch (err) {
-              const code =
-                err && typeof err === 'object' && 'code' in err
+              const code = isIpcDomainError(err)
+                ? err.code
+                : err && typeof err === 'object' && 'code' in err
                   ? String((err as { code?: unknown }).code ?? '')
                   : '';
               const msg = err instanceof Error ? err.message : String(err ?? '');
-              if (code === 'CREDENTIAL_MISSING' || msg.includes('CREDENTIAL_MISSING')) {
+              if (code === 'CREDENTIAL_MISSING') {
                 openModal('addon-task-input', {
                   gameKey: key,
                   gameName,
@@ -543,12 +545,9 @@ export function useLibraryActions({
                   action: taskAction,
                   credentialsSchema,
                 });
-              } else if (
-                code === 'TASK_GAME_ACTIVE_CONFLICT' ||
-                msg.includes('TASK_GAME_ACTIVE_CONFLICT')
-              ) {
+              } else if (code === 'TASK_GAME_ACTIVE_CONFLICT') {
                 showToast('Cannot run this task while the game is running.');
-              } else if (code === 'TASK_QUEUE_FULL' || msg.includes('TASK_QUEUE_FULL')) {
+              } else if (code === 'TASK_QUEUE_FULL') {
                 showToast('Task queue is full. Wait for existing tasks to finish.');
               } else {
                 showToast(`Failed to start task: ${sanitizeUserPaths(msg) || 'Unknown error'}`);

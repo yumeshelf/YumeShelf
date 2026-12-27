@@ -4,6 +4,7 @@ import {
   isAddonFieldVisible,
   type AddonVisibilityField,
 } from '@yumeshelf/addons/capabilities';
+import { isIpcDomainError } from '../../../shared/ipc-error';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { useLocaleStrings } from '../../i18n/locale-strings';
@@ -57,18 +58,12 @@ function buildInitialFormValues(
 }
 
 function extractAddonErrorCode(err: unknown): string | null {
+  if (isIpcDomainError(err)) {
+    return err.code;
+  }
   if (err && typeof err === 'object' && 'code' in err) {
     const code = (err as { code?: unknown }).code;
     if (typeof code === 'string' && code.length > 0) return code;
-  }
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  for (const known of [
-    'CREDENTIAL_MISSING',
-    'TASK_GAME_ACTIVE_CONFLICT',
-    'TASK_QUEUE_FULL',
-    'TASK_INVALID_INPUT',
-  ]) {
-    if (msg.includes(known)) return known;
   }
   return null;
 }

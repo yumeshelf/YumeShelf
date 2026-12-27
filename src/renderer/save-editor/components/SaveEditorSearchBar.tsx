@@ -14,7 +14,7 @@ import {
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
-import { parseTranslationIpcError } from '../../../shared/translation-error-wire';
+import { isIpcDomainError } from '../../../shared/ipc-error';
 import { isCancellationError } from '../../utils/errors';
 import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
 import { useLocaleStrings } from '../../i18n/locale-strings';
@@ -498,28 +498,30 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
                 ? sanitizeUserPaths(err.stack)
                 : undefined,
           });
-          const parsedError = parseTranslationIpcError(err);
-          if (parsedError?.code === 'MODEL_MISSING') {
-            if (parsedError.missingPairs && parsedError.missingPairs.length > 0) {
+          if (isIpcDomainError(err)) {
+            if (err.code === 'MODEL_MISSING') {
+              const missingPairs = err.meta?.missingPairs;
+              if (missingPairs && missingPairs.length > 0) {
+                setTranslationError(
+                  (
+                    strings.save_editor_bergamot_model_missing ||
+                    'Offline translation models missing ({pairs}). Open Settings > Save Editor to download them.'
+                  ).replace('{pairs}', missingPairs.join(', '))
+                );
+              } else {
+                setTranslationError(
+                  strings.save_editor_bergamot_model_missing_generic ||
+                    'Required offline translation model is not installed. Open Settings > Save Editor to download it.'
+                );
+              }
+            } else if (err.code === 'WORKER_CRASHED') {
               setTranslationError(
-                (
-                  strings.save_editor_bergamot_model_missing ||
-                  'Offline translation models missing ({pairs}). Open Settings > Save Editor to download them.'
-                ).replace('{pairs}', parsedError.missingPairs.join(', '))
+                strings.save_editor_bergamot_worker_crashed ||
+                  'Offline translation worker crashed unexpectedly. Please retry.'
               );
             } else {
-              setTranslationError(
-                strings.save_editor_bergamot_model_missing_generic ||
-                  'Required offline translation model is not installed. Open Settings > Save Editor to download it.'
-              );
+              setTranslationError(sanitizeUserPaths(err.message));
             }
-          } else if (parsedError?.code === 'WORKER_CRASHED') {
-            setTranslationError(
-              strings.save_editor_bergamot_worker_crashed ||
-                'Offline translation worker crashed unexpectedly. Please retry.'
-            );
-          } else if (parsedError !== null) {
-            setTranslationError(sanitizeUserPaths(parsedError.message));
           } else {
             setTranslationError(
               sanitizeUserPaths(
@@ -572,7 +574,11 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
         dispatch.setFileIdle();
       } else {
         const rawMsg = err instanceof Error ? err.message : String(err);
-        dispatch.setFileError(targetFileName, sanitizeUserPaths(rawMsg));
+        dispatch.setFileError(
+          targetFileName,
+          sanitizeUserPaths(rawMsg),
+          isIpcDomainError(err) ? { code: err.code, meta: err.meta } : undefined
+        );
       }
     }
   };
