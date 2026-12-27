@@ -47,15 +47,21 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         const rawHandlers = new Map<string, (...args: any[]) => any>();
         const listeners = new Map<string, (...args: any[]) => any>();
         const appListeners = new Map<string, (...args: any[]) => any>();
-        const defaultSaveEditorHtml = path.resolve('/Projects/YumeShelf/dist/renderer/save-editor.html');
+        const defaultSaveEditorHtml =
+            customOverrides.platform === 'win32'
+                ? path.win32.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'save-editor.html')
+                : path.resolve('/Projects/YumeShelf/dist/renderer/save-editor.html');
         const resolvedPaths = customOverrides.paths ?? {
             preloadPath: 'preload.js',
             mainWindowIconPath: 'icon.png',
             saveEditorHtmlPath: defaultSaveEditorHtml,
         };
-        const allowedUrl = pathToFileURL(
-            resolvedPaths.saveEditorHtmlPath ?? resolvedPaths.indexHtmlPath ?? defaultSaveEditorHtml
-        ).href;
+        const rawAllowedPath =
+            resolvedPaths.saveEditorHtmlPath ?? resolvedPaths.indexHtmlPath ?? defaultSaveEditorHtml;
+        const allowedUrl =
+            customOverrides.platform === 'win32' && /^[A-Za-z]:[\\/]/.test(rawAllowedPath)
+                ? 'file:///' + rawAllowedPath.replace(/\\/g, '/')
+                : pathToFileURL(rawAllowedPath).href;
 
         const mockIpcMain: any = {
             handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
