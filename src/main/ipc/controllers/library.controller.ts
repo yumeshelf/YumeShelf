@@ -1,6 +1,6 @@
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
-import { isPlainObject } from '../../../shared/object-guards';
+import { DANGEROUS_RECORD_KEYS, isPlainObject, isSafeRecordKey } from '../ingress-guards';
 import type { GameEntry } from '../../../shared/types/game';
 import type { IpcCategoryNode } from '../../../shared/types/ipc';
 import { resolveValidatedLibraryPath } from '../path-validator';
@@ -8,7 +8,6 @@ import { IpcIngressError } from '../sender-guard';
 import type { ControllerIpcOptions } from '../types';
 import type { LibraryStateService } from '../../library-state';
 import { GameRunnerService, type LibraryConfig, type LibraryLogger } from '@yumeshelf/library';
-import { isSafeRecordKey } from '@yumeshelf/library/identity';
 import { createNodeLibraryFileSystem } from '@yumeshelf/library/node';
 import { createSanitizedLibraryHostLogger } from '../../core/library-host-logger';
 import { resilientRename } from '../../core/resilient-rename';
@@ -57,7 +56,7 @@ export class LibraryIpcController {
         ipcRegistrar.handle('setup-library', async (_event, type) => libraryState?.setupLibrary(type));
 
         ipcRegistrar.handle('update-library-config', async (_event, updates: unknown) => {
-            if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+            if (!isPlainObject(updates)) {
                 throw new IpcIngressError('IPC_INVALID_PAYLOAD', 'Invalid config updates payload: expected object');
             }
             const result = await libraryState?.updateLibraryConfig(updates as Partial<LibraryConfig>);
@@ -115,7 +114,7 @@ export class LibraryIpcController {
         });
 
         ipcRegistrar.on('launch-yume', async (_event, payload: unknown) => {
-            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            if (!isPlainObject(payload)) {
                 return;
             }
             const { gameKey, exePath } = payload as { gameKey?: unknown; exePath?: unknown };
@@ -237,7 +236,7 @@ export class LibraryIpcController {
         });
 
         ipcRegistrar.handle('library:set-folder-alias', async (_event, payload: unknown) => {
-            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            if (!isPlainObject(payload)) {
                 return { ok: false, error: 'invalid-payload' };
             }
             const record = payload as Record<string, unknown>;
@@ -248,16 +247,13 @@ export class LibraryIpcController {
         });
 
         ipcRegistrar.handle('library:add-manual-game', async (_event, payload: unknown) => {
-            const payloadRecord =
-                payload && typeof payload === 'object' && !Array.isArray(payload)
-                    ? (payload as Record<string, unknown>)
-                    : null;
+            const payloadRecord = isPlainObject(payload) ? payload : null;
             const rawPath = typeof payload === 'string'
                 ? payload.trim()
                 : (typeof payloadRecord?.folderPath === 'string'
                     ? payloadRecord.folderPath.trim()
                     : undefined);
-            const folderPath = rawPath && !/\0|\r|\n/.test(rawPath) && !['__proto__', 'constructor', 'prototype'].includes(rawPath)
+            const folderPath = rawPath && !/\0|\r|\n/.test(rawPath) && !DANGEROUS_RECORD_KEYS.has(rawPath)
                 ? rawPath
                 : undefined;
             const options: { folderPath?: string } = folderPath ? { folderPath } : {};
