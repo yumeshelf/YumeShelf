@@ -200,3 +200,30 @@ export {
   type AddManualGameCoreResult,
   type AddManualGameOptions,
 } from './actions/manual-game-importer.js';
+
+export {
+  DEFAULT_GLOBAL_RUNNER_SETTINGS,
+  MAX_CUSTOM_RUNNERS,
+  normalizeGameRunnerConfig,
+  normalizeGlobalRunnerSettings,
+  type DetectedRunner,
+  type GameRunnerConfig,
+  type GameRunnerServiceOptions,
+  type GlobalRunnerSettings,
+  type PosixPermissionOptions,
+  type ResolvedLaunchParameters,
+  type RunnerMode,
+  type RunnerSettingsPersistencePort,
+  type RunnerTargetPlatform,
+} from './runner/types.js';
+
+export { detectInstalledRunners } from './runner/detector.js';
+
+export {
+  determineRunnerMode,
+  ensurePosixExecutablePermissions,
+  isLinuxExecutable,
+  resolveGameLaunch,
+} from './runner/resolver.js';
+
+export { GameRunnerService } from './runner/runner-service.js';

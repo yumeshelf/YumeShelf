@@ -45,7 +45,7 @@ export interface ILibraryFileSystem {
   copyFile?(src: string, dest: string): Promise<void>;
   unlink?(filePath: string): Promise<void>;
   mkdir?(filePath: string, options?: { recursive?: boolean }): Promise<string | undefined | void>;
-  access?(filePath: string): Promise<void>;
+  access?(filePath: string, mode?: number): Promise<void>;
   exists?(filePath: string): Promise<boolean>;
   readonly isNativeNodeFs?: true;
 }

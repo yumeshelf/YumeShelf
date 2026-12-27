@@ -17,7 +17,7 @@ import {
     TaskRunnerService
 } from '@yumeshelf/addons';
 import { writeSessionJournal, type SessionJournal } from '@yumeshelf/playtime';
-import type { ResolvedLaunchParameters } from '../game-runner/types';
+import type { ResolvedLaunchParameters } from '@yumeshelf/library';
 
 describe('PlaytimeSessionManager Lifecycle Hooks & Launch-Params Merge Seam (Ticket 01)', () => {
     const activeManagers: PlaytimeSessionManager[] = [];
@@ -539,5 +539,34 @@ describe('PlaytimeSessionManager Lifecycle Hooks & Launch-Params Merge Seam (Tic
         await manager.launchTrackedGame('real-seam-game', `${gameDir}/Game.exe`);
         expect(sawSelfActive).toBe(true);
         expect(manager.isGameActive('real-seam-game')).toBe(true);
+    });
+
+    it('forwards sanitized warn metadata via createElectronPlaytimeLogger when hooks emit unsafe env keys', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { manager } = await createHarness();
+
+        manager.registerSessionLifecycleHook({
+            onBeforeLaunch: async () => ({
+                launchEnv: {
+                    LD_PRELOAD: '/tmp/evil.so',
+                    SAFE_HOOK_ENV: 'ok'
+                }
+            })
+        });
+
+        await manager.launchTrackedGame(
+            'C:\\Users\\Alice\\Games\\WarnGame',
+            'C:\\Users\\Alice\\Games\\WarnGame\\Game.exe'
+        );
+
+        expect(warnSpy).toHaveBeenCalled();
+        const warnCall = warnSpy.mock.calls.find(
+            (call) => typeof call[0] === 'string' && call[0].startsWith('[PLAYTIME][SESSIONS] ')
+        );
+        expect(warnCall).toBeDefined();
+        expect(JSON.stringify(warnCall)).not.toContain('Alice');
+        expect(JSON.stringify(warnCall)).not.toContain('/tmp/evil.so');
+        expect(warnCall![1]?.gameKey).toContain('<USER_DIR>');
+        expect(warnCall![1]?.reason).toBeTruthy();
     });
 });

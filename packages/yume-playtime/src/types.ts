@@ -20,7 +20,7 @@ export interface SessionJournal {
   runner?: string;
   runnerArgs?: string[];
   env?: Record<string, string>;
-  targetPlatform?: 'windows' | 'linux';
+  targetPlatform?: 'windows' | 'linux' | 'macos';
 }
 
 export interface ActiveGameState {
@@ -40,6 +40,7 @@ export interface PlaytimeErrorLogMeta {
 
 export interface PlaytimeLogger {
   info?(message: string): void;
+  warn?(message: string, meta?: PlaytimeErrorLogMeta): void;
   error?(message: string, meta?: PlaytimeErrorLogMeta): void;
 }
 
@@ -49,7 +50,7 @@ export interface PlaytimeLaunchParameters {
   cwd: string;
   env: Record<string, string>;
   runnerMode: string;
-  targetPlatform: 'windows' | 'linux';
+  targetPlatform: 'windows' | 'linux' | 'macos';
 }
 
 export interface SessionBeforeLaunchResult {
@@ -118,6 +119,7 @@ export interface HeadlessPlaytimeSessionManagerOptions {
   readonly logger?: PlaytimeLogger;
   readonly refreshIntervalMs?: number;
   readonly retryDelayMs?: number;
+  readonly platform?: NodeJS.Platform;
   readonly fs?: Pick<typeof fsPromises, 'mkdir' | 'readdir' | 'rename'>;
   readonly spawnHelper?: (
     options: {

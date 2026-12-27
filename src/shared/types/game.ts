@@ -1,3 +1,4 @@
+import type { GlobalRunnerSettings } from '@yumeshelf/library';
 import type { SaveEditorTranslationConfig } from '@yumeshelf/translator/types';
 import type {
   AddonCleanOnExitGlobalMode,
@@ -68,4 +69,5 @@ export interface LibraryConfig extends LibraryPathConfig {
   addonCleanOnExitMode?: AddonCleanOnExitGlobalMode;
   addonMarketplaceAutoFilterByEngine?: boolean;
   addonShowIncompatibleByDefault?: boolean;
+  runnerSettings?: GlobalRunnerSettings;
 }

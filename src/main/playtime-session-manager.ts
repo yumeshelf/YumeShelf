@@ -11,7 +11,7 @@ import {
 } from '@yumeshelf/playtime';
 import { resolvePlaytimeHelperPath } from './playtime-helper-paths';
 import { sanitizeUserPaths, extractSanitizedCauseChain } from '../shared/path-sanitizer';
-import type { ResolvedLaunchParameters } from './game-runner/types';
+import type { ResolvedLaunchParameters } from '@yumeshelf/library';
 
 export type SessionLaunchHookContext = HeadlessSessionLaunchHookContext<ResolvedLaunchParameters>;
 export type { SessionBeforeLaunchResult };
@@ -57,24 +57,32 @@ function log(message: string): void {
 }
 
 function createElectronPlaytimeLogger(): PlaytimeLogger {
+  const buildMetaPayload = (meta?: PlaytimeErrorLogMeta): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {};
+    if (meta?.sessionId !== undefined) {
+      payload.sessionId = sanitizeUserPaths(meta.sessionId);
+    }
+    if (meta?.gameKey !== undefined) {
+      payload.gameKey = sanitizeUserPaths(meta.gameKey);
+    }
+    if (meta?.reason !== undefined) {
+      payload.reason = sanitizeUserPaths(meta.reason);
+    }
+    if (meta?.phase !== undefined) {
+      payload.phase = meta.phase;
+    }
+    return payload;
+  };
+
   return {
     info(message: string): void {
       log(message);
     },
+    warn(message: string, meta?: PlaytimeErrorLogMeta): void {
+      console.warn(`[PLAYTIME][SESSIONS] ${sanitizeUserPaths(message)}`, buildMetaPayload(meta));
+    },
     error(message: string, meta?: PlaytimeErrorLogMeta): void {
-      const payload: Record<string, unknown> = {};
-      if (meta?.sessionId !== undefined) {
-        payload.sessionId = sanitizeUserPaths(meta.sessionId);
-      }
-      if (meta?.gameKey !== undefined) {
-        payload.gameKey = sanitizeUserPaths(meta.gameKey);
-      }
-      if (meta?.reason !== undefined) {
-        payload.reason = sanitizeUserPaths(meta.reason);
-      }
-      if (meta?.phase !== undefined) {
-        payload.phase = meta.phase;
-      }
+      const payload = buildMetaPayload(meta);
       if (meta?.error !== undefined) {
         payload.errorChain = extractSanitizedCauseChain(meta.error);
       }

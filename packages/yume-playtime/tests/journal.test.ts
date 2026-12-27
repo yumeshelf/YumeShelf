@@ -150,3 +150,58 @@ test('writeSessionJournal, readSessionJournal, removeSessionJournal, and aggrega
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test('normalizeSessionJournal preserves macos targetPlatform, allows WINEDLLOVERRIDES, and filters adversarial env and runnerArgs', () => {
+  const adversarialEnv: Record<string, unknown> = {
+    VALID_FLAG: '1',
+    WINEDLLOVERRIDES: 'dinput8=n,b',
+    '': 'empty-key',
+    '   ': 'whitespace-key',
+    'FOO=BAR': 'SUPER_SECRET_VALUE',
+    'BAD\x01KEY': 'ctrl-1',
+    'BAD\x1fKEY': 'ctrl-1f',
+    'BAD\x7fKEY': 'ctrl-7f',
+    ld_preload: '/evil.so',
+    Ld_Library_Path: '/evil/lib',
+    LD_AUDIT: '/evil/audit.so',
+    DYLD_INSERT_LIBRARIES: '/evil.dylib',
+    dyld_library_path: '/evil/dyld',
+    DYLD_FALLBACK_LIBRARY_PATH: '/evil/fallback',
+    DYLD_FRAMEWORK_PATH: '/evil/frameworks',
+    node_options: '--require /evil.js',
+    ELECTRON_RUN_AS_NODE: '1',
+    BAD_VAL_NUL: 'a\0b',
+    BAD_VAL_CR: 'a\rb',
+    BAD_VAL_LF: 'a\nb',
+    NON_STRING_VAL: 123
+  };
+  const journal = normalizeSessionJournal(
+    {
+      sessionId: 'sess-mac',
+      gameKey: 'game-mac',
+      exePath: '/Applications/Game.app',
+      cwd: '/Applications',
+      status: 'running',
+      targetPlatform: 'macos',
+      env: adversarialEnv,
+      runnerArgs: [
+        '--valid',
+        123,
+        null,
+        { bad: true },
+        '--nul\0arg',
+        '--cr\rarg',
+        '--lf\narg',
+        '--also-valid'
+      ]
+    },
+    '/tmp/sess-mac.json'
+  );
+
+  assert.equal(journal.targetPlatform, 'macos');
+  assert.deepEqual(journal.env, {
+    VALID_FLAG: '1',
+    WINEDLLOVERRIDES: 'dinput8=n,b'
+  });
+  assert.deepEqual(journal.runnerArgs, ['--valid', '--also-valid']);
+});

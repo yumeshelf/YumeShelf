@@ -70,13 +70,23 @@ function _typeContracts(): void {
     resolveHelperPath: () => '/tmp/playtime-helper'
   });
 
+  const _macPlatform: PlaytimeLaunchParameters = {
+    command: '/Applications/Game.app/Contents/MacOS/Game',
+    args: [],
+    cwd: '/Applications/Game.app/Contents/MacOS',
+    env: {},
+    runnerMode: 'native',
+    targetPlatform: 'macos'
+  };
+  void _macPlatform;
+
   const _badPlatform: PlaytimeLaunchParameters = {
     command: '/games/g1',
     args: [],
     cwd: '/games',
     env: {},
     runnerMode: 'native',
-    // @ts-expect-error targetPlatform only allows 'windows' | 'linux'
+    // @ts-expect-error targetPlatform only allows 'windows' | 'linux' | 'macos'
     targetPlatform: 'darwin'
   };
   void _badPlatform;
@@ -517,4 +527,123 @@ test('spawnPlaytimeHelper passes hardened spawn options, calls unref(), and logs
   assert.equal(errorLogs[0].message, `Playtime helper process error (${journalPath}):`);
   assert.equal(errorLogs[0].meta?.filePath, journalPath);
   assert.equal(errorLogs[0].meta?.error, spawnErr);
+});
+
+test('darwin defaults targetPlatform to macos in persisted journal and routes resolved .app command to runner', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yume-playtime-macos-'));
+  const manager = createHeadlessPlaytimeSessionManager({
+    sessionsDir: tempDir,
+    dbFilePath: path.join(tempDir, 'db.json'),
+    helperLogPath: path.join(tempDir, 'helper.log'),
+    resolveHelperPath: () => '/fake/helper',
+    finalizeSession: async () => ({ committed: true }),
+    platform: 'darwin',
+    spawnHelper: () => 9999
+  });
+
+  try {
+    const exePath = '/Applications/MyGame.app';
+    const innerBinary = '/Applications/MyGame.app/Contents/MacOS/MyGame';
+    const sessionId = await manager.launchTrackedGame('game-mac', exePath, {
+      command: innerBinary,
+      args: ['--windowed'],
+      cwd: '/Applications/MyGame.app/Contents/MacOS',
+      env: { MAC_OK: '1' },
+      runnerMode: 'native'
+    } as unknown as PlaytimeLaunchParameters);
+
+    const persistedRaw = await fs.readFile(path.join(tempDir, `${sessionId}.json`), 'utf8');
+    const persisted = JSON.parse(persistedRaw) as Record<string, unknown>;
+    assert.equal(persisted.targetPlatform, 'macos');
+    assert.equal(persisted.exePath, exePath);
+    assert.equal(persisted.runner, innerBinary);
+    assert.deepEqual(persisted.runnerArgs, ['--windowed']);
+    assert.deepEqual(persisted.env, { MAC_OK: '1' });
+  } finally {
+    manager.dispose();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('launchTrackedGame filters dangerous env keys and invalid args across both launchParams and onBeforeLaunch without leaking secrets', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yume-playtime-ingress-'));
+  const recorded: Array<{ level: 'info' | 'warn' | 'error'; message: string; meta?: PlaytimeErrorLogMeta }> = [];
+  const logger: PlaytimeLogger = {
+    info(message) {
+      recorded.push({ level: 'info', message });
+    },
+    warn(message, meta) {
+      recorded.push({ level: 'warn', message, meta });
+    },
+    error(message, meta) {
+      recorded.push({ level: 'error', message, meta });
+    }
+  };
+
+  const manager = createHeadlessPlaytimeSessionManager({
+    sessionsDir: tempDir,
+    dbFilePath: path.join(tempDir, 'db.json'),
+    helperLogPath: path.join(tempDir, 'helper.log'),
+    resolveHelperPath: () => '/fake/helper',
+    finalizeSession: async () => ({ committed: true }),
+    logger,
+    spawnHelper: () => 4321
+  });
+
+  manager.registerSessionLifecycleHook({
+    onBeforeLaunch() {
+      return {
+        launchArgs: ['--hook-ok', '--hook-bad\narg'],
+        launchEnv: {
+          HOOK_OK: 'yes',
+          NODE_OPTIONS: '--inspect',
+          ELECTRON_RUN_AS_NODE: '1',
+          'HOOK_KEY=SUPER_SECRET_VALUE': 'val',
+          '   ': 'empty',
+          'HOOK\x7fCTRL': 'SUPER_SECRET_VALUE'
+        }
+      };
+    }
+  });
+
+  try {
+    const sessionId = await manager.launchTrackedGame('game-sec', '/games/g/game.exe', {
+      command: '/games/g/game.exe',
+      args: ['--base-ok', '--bad\0arg', '--bad\rarg'],
+      cwd: '/games/g',
+      env: {
+        BASE_OK: 'yes',
+        ld_preload: '/evil.so',
+        'FOO=BAR': 'SUPER_SECRET_VALUE',
+        '': 'empty',
+        'BAD\x01KEY': 'SUPER_SECRET_VALUE',
+        'BAD\x1fKEY': 'SUPER_SECRET_VALUE'
+      },
+      runnerMode: 'native',
+      targetPlatform: 'linux'
+    });
+
+    const persistedRaw = await fs.readFile(path.join(tempDir, `${sessionId}.json`), 'utf8');
+    const persisted = JSON.parse(persistedRaw) as {
+      runnerArgs?: string[];
+      env?: Record<string, string>;
+    };
+    assert.deepEqual(persisted.runnerArgs, ['--base-ok', '--hook-ok']);
+    assert.deepEqual(persisted.env, { BASE_OK: 'yes', HOOK_OK: 'yes' });
+
+    const warnings = recorded.filter((entry) => entry.level === 'warn');
+    assert.ok(warnings.some((w) => w.meta?.reason?.includes('launchParams.env') && w.meta.reason.includes('ld_preload')));
+    assert.ok(warnings.some((w) => w.meta?.reason?.includes('launchParams.args')));
+    assert.ok(warnings.some((w) => w.meta?.reason?.includes('onBeforeLaunch.launchEnv') && w.meta.reason.includes('NODE_OPTIONS')));
+    assert.ok(warnings.some((w) => w.meta?.reason?.includes('onBeforeLaunch.launchEnv') && w.meta.reason.includes('ELECTRON_RUN_AS_NODE')));
+    assert.ok(warnings.some((w) => w.meta?.reason?.includes('onBeforeLaunch.launchArgs')));
+
+    const serializedLogs = JSON.stringify(recorded);
+    assert.equal(serializedLogs.includes('SUPER_SECRET_VALUE'), false);
+    assert.equal(serializedLogs.includes('FOO=BAR'), false);
+    assert.equal(serializedLogs.includes('HOOK_KEY='), false);
+  } finally {
+    manager.dispose();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
 });

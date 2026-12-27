@@ -15,6 +15,7 @@ import {
   type PlatformInput,
 } from '../identity/index.js';
 import { isSensitiveLogKey, safeLog, type LibraryLogger } from '../logger.js';
+import { isStrictPlainObject, normalizeGlobalRunnerSettings } from '../runner/types.js';
 import { canonicalizeStoredGames } from '../schema/migrations.js';
 import type {
   ArchivedGameRecord,
@@ -53,6 +54,7 @@ const PERMISSIBLE_CONFIG_KEYS = new Set<string>([
   'addonCleanOnExitMode',
   'addonMarketplaceAutoFilterByEngine',
   'addonShowIncompatibleByDefault',
+  'runnerSettings',
 ]);
 
 export interface FolderPickerOptions {
@@ -197,6 +199,11 @@ export function normalizeLibraryConfigShape(
     }
   }
 
+  const runnerSettings =
+    base.runnerSettings !== undefined
+      ? normalizeGlobalRunnerSettings(base.runnerSettings, logger)
+      : undefined;
+
   return {
     libraryPaths,
     libraryPath: libraryPaths[0] || '',
@@ -230,6 +237,7 @@ export function normalizeLibraryConfigShape(
       typeof base.addonShowIncompatibleByDefault === 'boolean'
         ? base.addonShowIncompatibleByDefault
         : false,
+    ...(runnerSettings !== undefined ? { runnerSettings } : {}),
   };
 }
 
@@ -331,17 +339,25 @@ function cloneRecordMap<T extends object>(
 }
 
 function cloneDatabaseForMutation(db: LibraryDatabase): LibraryDatabase {
+  let nextConfig: LibraryConfig;
+  if (db.config) {
+    const { runnerSettings: rawRunnerSettings, ...restConfig } = db.config;
+    nextConfig = {
+      ...restConfig,
+      libraryPaths: Array.isArray(db.config.libraryPaths) ? [...db.config.libraryPaths] : [],
+      folderAliases: isPlainObject(db.config.folderAliases)
+        ? { ...db.config.folderAliases }
+        : {},
+      ...(isStrictPlainObject(rawRunnerSettings)
+        ? { runnerSettings: normalizeGlobalRunnerSettings(rawRunnerSettings) }
+        : {}),
+    };
+  } else {
+    nextConfig = normalizeLibraryConfigShape({});
+  }
   const cloned: LibraryDatabase = {
     ...db,
-    config: db.config
-      ? {
-          ...db.config,
-          libraryPaths: Array.isArray(db.config.libraryPaths) ? [...db.config.libraryPaths] : [],
-          folderAliases: isPlainObject(db.config.folderAliases)
-            ? { ...db.config.folderAliases }
-            : {},
-        }
-      : normalizeLibraryConfigShape({}),
+    config: nextConfig,
     games: cloneRecordMap<StoredGameRecord>(db.games),
     archivedGames: cloneRecordMap<ArchivedGameRecord>(db.archivedGames),
     committedSessionIds: Array.isArray(db.committedSessionIds) ? [...db.committedSessionIds] : [],
@@ -1190,6 +1206,10 @@ export async function updateLibraryConfig(
 
   if (safeUpdates.folderAliases !== undefined && !isPlainObject(safeUpdates.folderAliases)) {
     throw new LibraryError('INVALID_ARGUMENT', 'Invalid folderAliases: expected plain object');
+  }
+
+  if (safeUpdates.runnerSettings !== undefined && !isStrictPlainObject(safeUpdates.runnerSettings)) {
+    throw new LibraryError('INVALID_ARGUMENT', 'Invalid runnerSettings: expected plain object');
   }
 
   const db = await loadDB();

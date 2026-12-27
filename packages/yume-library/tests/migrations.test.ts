@@ -1312,12 +1312,12 @@ describe('Storage Schema Versioning & Migration Runner', () => {
         schemaVersion: 3,
         config: { libraryPaths: ['/games/readded'] },
         games: {
-          Keep: { folderPath: '/games/readded/Keep', exePath: '/games/readded/Keep/run.sh', runnerConfig: { wine: 'ge' } },
+          Keep: { folderPath: '/games/readded/Keep', exePath: '/games/readded/Keep/run.sh', runnerConfig: { mode: 'wine' } },
           Orphan: {
             folderPath: '/games/removed/Orphan',
             exePath: '/games/removed/Orphan/run.sh',
             playtime: 500,
-            runnerConfig: { proton: '9.0' },
+            runnerConfig: { mode: 'proton', protonPath: '/opt/proton/9.0' },
           },
         },
         archivedGames: {
@@ -1355,11 +1355,11 @@ describe('Storage Schema Versioning & Migration Runner', () => {
       const games = db.games as Record<string, StoredGameRecord>;
       const archived = db.archivedGames as Record<string, Record<string, unknown>>;
 
-      expect(games.Keep.runnerConfig).toEqual({ wine: 'ge' });
+      expect(games.Keep.runnerConfig).toEqual({ mode: 'wine' });
       expect((games.Keep as unknown as Record<string, unknown>).archivedAt).toBeUndefined();
       expect(games.Orphan).toBeUndefined();
       expect(archived.Orphan.archiveReason).toBe('library-path-removed');
-      expect(archived.Orphan.runnerConfig).toEqual({ proton: '9.0' });
+      expect(archived.Orphan.runnerConfig).toEqual({ mode: 'proton', protonPath: '/opt/proton/9.0' });
       expect(games.MissingOnScan).toBeUndefined();
       expect(archived.MissingOnScan.archiveReason).toBe('missing-on-scan');
       expect(games['sub/a']).toBeDefined();

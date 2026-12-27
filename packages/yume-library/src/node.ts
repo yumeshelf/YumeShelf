@@ -56,16 +56,36 @@ function wrapNativeFileHandle(handle: fsPromises.FileHandle): LibraryFileHandle 
     ...(typeof handle.read === 'function'
       ? {
           read: (
-            buffer: number | Uint8Array | Buffer,
-            offset?: number,
+            offsetOrBuffer: number | Uint8Array | Buffer,
+            lengthOrOffset?: number,
             length?: number,
             position?: number | null
           ) => {
-            if (Buffer.isBuffer(buffer)) {
-              return handle.read(buffer, offset ?? 0, length ?? buffer.length, position ?? null);
+            if (typeof offsetOrBuffer === 'number') {
+              const readPosition = Number.isFinite(offsetOrBuffer)
+                ? Math.max(0, Math.trunc(offsetOrBuffer))
+                : 0;
+              const readLength = Number.isFinite(lengthOrOffset)
+                ? Math.max(0, Math.trunc(lengthOrOffset as number))
+                : 0;
+              const target = Buffer.alloc(readLength);
+              return handle.read(target, 0, readLength, readPosition);
             }
-            const view = buffer instanceof Uint8Array ? buffer : Buffer.alloc(0);
-            return handle.read(view, offset ?? 0, length ?? view.byteLength, position ?? null);
+            if (Buffer.isBuffer(offsetOrBuffer)) {
+              return handle.read(
+                offsetOrBuffer,
+                lengthOrOffset ?? 0,
+                length ?? offsetOrBuffer.length,
+                position ?? null
+              );
+            }
+            const view = offsetOrBuffer instanceof Uint8Array ? offsetOrBuffer : Buffer.alloc(0);
+            return handle.read(
+              view,
+              lengthOrOffset ?? 0,
+              length ?? view.byteLength,
+              position ?? null
+            );
           },
         }
       : {}),
@@ -108,7 +128,8 @@ export function createNodeLibraryFileSystem(
       unlink: (filePath: string) => fsPromises.unlink(filePath),
       mkdir: (filePath: string, options?: { recursive?: boolean }) =>
         fsPromises.mkdir(filePath, options),
-      access: (filePath: string) => fsPromises.access(filePath),
+      access: (filePath: string, mode?: number) =>
+        mode !== undefined ? fsPromises.access(filePath, mode) : fsPromises.access(filePath),
       exists: async (filePath: string) => {
         try {
           await fsPromises.access(filePath);
@@ -218,7 +239,8 @@ export function createNodeLibraryFileSystem(
       : {}),
     ...(typeof fsImpl.access === 'function'
       ? {
-          access: (filePath: string) => fsImpl.access!(filePath),
+          access: (filePath: string, mode?: number) =>
+            mode !== undefined ? fsImpl.access!(filePath, mode) : fsImpl.access!(filePath),
         }
       : {}),
     ...(existsFn !== undefined ? { exists: existsFn } : {}),

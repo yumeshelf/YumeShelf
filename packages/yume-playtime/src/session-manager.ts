@@ -1,7 +1,12 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { createSerializedQueue, isSafeRecordKey } from './internal-io.ts';
+import {
+  createSerializedQueue,
+  isSafeArgValue,
+  isSafeEnvKey,
+  isSafeEnvValue
+} from './internal-io.ts';
 import {
   SESSION_SCHEMA_VERSION,
   aggregateActiveGameState,
@@ -43,10 +48,12 @@ export function createHeadlessPlaytimeSessionManager<
   logger,
   refreshIntervalMs = SESSION_REFRESH_INTERVAL_MS,
   retryDelayMs,
+  platform: platformOverride,
   fs: fsOverride,
   spawnHelper: spawnHelperOverride,
   writeSessionJournal: writeSessionJournalOverride
 }: HeadlessPlaytimeSessionManagerOptions): HeadlessPlaytimeSessionManager<TLaunchParams> {
+  const effectivePlatform: NodeJS.Platform = platformOverride ?? process.platform;
   const fsImpl = fsOverride || fs;
   const retryDelayMsImpl = typeof retryDelayMs === 'number' && retryDelayMs >= 0 ? retryDelayMs : 40;
   const writeSessionJournalImpl = writeSessionJournalOverride || writeSessionJournal;
@@ -409,15 +416,56 @@ export function createHeadlessPlaytimeSessionManager<
         await initialize();
       }
 
-      const mergedArgs: string[] = [...(launchParams?.args ?? [])];
-      const mergedEnv: Record<string, string> = {};
-      if (launchParams?.env && typeof launchParams.env === 'object' && !Array.isArray(launchParams.env)) {
-        for (const [k, v] of Object.entries(launchParams.env)) {
-          if (isSafeRecordKey(k) && isSafeRecordKey(k.trim()) && typeof v === 'string') {
-            mergedEnv[k] = v;
+      const describeRejectedEnvKey = (key: string): string => {
+        if (key.includes('=')) {
+          return 'rejected env key (contains "=")';
+        }
+        if (/[\x00-\x1f\x7f]/.test(key)) {
+          return `rejected env key ${JSON.stringify(key)}`;
+        }
+        return `rejected env key ${key}`;
+      };
+
+      const mergedArgs: string[] = [];
+      if (Array.isArray(launchParams?.args)) {
+        for (const arg of launchParams.args) {
+          if (isSafeArgValue(arg)) {
+            mergedArgs.push(arg);
+          } else {
+            logger?.warn?.('Dropped invalid launch argument', {
+              gameKey,
+              reason: 'launchParams.args contains non-string or control-character argument'
+            });
           }
         }
       }
+      const mergedEnv: Record<string, string> = {};
+      if (launchParams?.env && typeof launchParams.env === 'object' && !Array.isArray(launchParams.env)) {
+        for (const [k, v] of Object.entries(launchParams.env)) {
+          if (!isSafeEnvKey(k)) {
+            logger?.warn?.('Dropped invalid launch env key', {
+              gameKey,
+              reason: `launchParams.env: ${describeRejectedEnvKey(k)}`
+            });
+            continue;
+          }
+          if (!isSafeEnvValue(v)) {
+            logger?.warn?.('Dropped invalid launch env value', {
+              gameKey,
+              reason: `launchParams.env: rejected env value for key ${k}`
+            });
+            continue;
+          }
+          mergedEnv[k] = v;
+        }
+      }
+
+      const defaultTargetPlatform: 'windows' | 'linux' | 'macos' =
+        effectivePlatform === 'win32'
+          ? 'windows'
+          : effectivePlatform === 'darwin'
+            ? 'macos'
+            : 'linux';
 
       const effectiveLaunchParams = {
         ...(launchParams ?? {}),
@@ -426,8 +474,7 @@ export function createHeadlessPlaytimeSessionManager<
         cwd: launchParams?.cwd || path.dirname(exePath),
         env: mergedEnv,
         runnerMode: launchParams?.runnerMode ?? 'native',
-        targetPlatform:
-          launchParams?.targetPlatform ?? (process.platform === 'win32' ? 'windows' : 'linux')
+        targetPlatform: launchParams?.targetPlatform ?? defaultTargetPlatform
       } as TLaunchParams;
 
       try {
@@ -445,8 +492,13 @@ export function createHeadlessPlaytimeSessionManager<
             if (hookResult && typeof hookResult === 'object') {
               if (Array.isArray(hookResult.launchArgs)) {
                 for (const arg of hookResult.launchArgs) {
-                  if (typeof arg === 'string') {
+                  if (isSafeArgValue(arg)) {
                     effectiveLaunchParams.args.push(arg);
+                  } else {
+                    logger?.warn?.('Dropped invalid launch argument', {
+                      gameKey,
+                      reason: 'onBeforeLaunch.launchArgs contains non-string or control-character argument'
+                    });
                   }
                 }
               }
@@ -456,9 +508,21 @@ export function createHeadlessPlaytimeSessionManager<
                 !Array.isArray(hookResult.launchEnv)
               ) {
                 for (const [k, v] of Object.entries(hookResult.launchEnv)) {
-                  if (isSafeRecordKey(k) && isSafeRecordKey(k.trim()) && typeof v === 'string') {
-                    effectiveLaunchParams.env[k] = v;
+                  if (!isSafeEnvKey(k)) {
+                    logger?.warn?.('Dropped invalid launch env key', {
+                      gameKey,
+                      reason: `onBeforeLaunch.launchEnv: ${describeRejectedEnvKey(k)}`
+                    });
+                    continue;
                   }
+                  if (!isSafeEnvValue(v)) {
+                    logger?.warn?.('Dropped invalid launch env value', {
+                      gameKey,
+                      reason: `onBeforeLaunch.launchEnv: rejected env value for key ${k}`
+                    });
+                    continue;
+                  }
+                  effectiveLaunchParams.env[k] = v;
                 }
               }
             }
@@ -487,12 +551,13 @@ export function createHeadlessPlaytimeSessionManager<
           failureReason: '',
           filePath: journalPath,
           runner:
-            launchParams?.runnerMode && launchParams.runnerMode !== 'native'
-              ? launchParams.command
+            (launchParams?.runnerMode && launchParams.runnerMode !== 'native') ||
+            (launchParams?.command && launchParams.command !== exePath)
+              ? effectiveLaunchParams.command
               : undefined,
           runnerArgs: [...effectiveLaunchParams.args],
           env: { ...effectiveLaunchParams.env },
-          targetPlatform: launchParams?.targetPlatform
+          targetPlatform: effectiveLaunchParams.targetPlatform
         };
 
         await sessionQueue(async () => {

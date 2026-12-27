@@ -72,6 +72,8 @@ struct SessionJournal {
     runner_args: Option<Vec<String>>,
     #[serde(default)]
     env: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_platform: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -887,28 +889,91 @@ fn job_has_processes(job_handle: HANDLE) -> Result<bool> {
     }
 }
 
-fn launch_game_process(journal: &SessionJournal) -> Result<u32> {
-    let mut command = if let Some(runner) = &journal.runner {
-        if !runner.trim().is_empty() {
-            let mut cmd = Command::new(runner);
-            if let Some(args) = &journal.runner_args {
-                cmd.args(args);
-            }
-            cmd
-        } else {
-            Command::new(&journal.exe_path)
-        }
-    } else {
-        Command::new(&journal.exe_path)
+const BLOCKED_INJECTION_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "NODE_OPTIONS",
+    "ELECTRON_RUN_AS_NODE",
+];
+
+fn is_safe_record_key(key: &str) -> bool {
+    !key.is_empty() && !matches!(key, "__proto__" | "constructor" | "prototype")
+}
+
+fn is_safe_env_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || !is_safe_record_key(key) || !is_safe_record_key(trimmed) {
+        return false;
+    }
+    if key.contains('=') || key.bytes().any(|b| b <= 0x1f || b == 0x7f) {
+        return false;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    !BLOCKED_INJECTION_ENV_KEYS.contains(&upper.as_str())
+}
+
+fn is_safe_env_or_arg_value(value: &str) -> bool {
+    !value.contains('\0') && !value.contains('\r') && !value.contains('\n')
+}
+
+fn build_launch_command(journal: &SessionJournal) -> (Command, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut command = match journal.runner.as_deref() {
+        Some(runner) if !runner.trim().is_empty() => Command::new(runner),
+        _ => Command::new(&journal.exe_path),
     };
+
+    if let Some(args) = &journal.runner_args {
+        for arg in args {
+            if is_safe_env_or_arg_value(arg) {
+                command.arg(arg);
+            } else {
+                warnings.push("dropped invalid runner argument containing control character".to_string());
+            }
+        }
+    }
 
     if let Some(env_vars) = &journal.env {
         for (key, val) in env_vars {
+            if !is_safe_env_key(key) {
+                if key.contains('=') {
+                    warnings.push("dropped env key (contains '=')".to_string());
+                } else if key.bytes().any(|b| b <= 0x1f || b == 0x7f) {
+                    warnings.push("dropped env key (contains control character)".to_string());
+                } else if key.trim().is_empty() {
+                    warnings.push("dropped env key (empty or whitespace)".to_string());
+                } else if !is_safe_record_key(key) || !is_safe_record_key(key.trim()) {
+                    warnings.push(format!("dropped unsafe env key ({})", key.trim()));
+                } else {
+                    warnings.push(format!("dropped blocked injection env key ({})", key.trim()));
+                }
+                continue;
+            }
+            if !is_safe_env_or_arg_value(val) {
+                warnings.push(format!("dropped invalid env value for key ({})", key.trim()));
+                continue;
+            }
             command.env(key, val);
         }
     }
 
     command.current_dir(&journal.cwd);
+    (command, warnings)
+}
+
+fn launch_game_process(journal: &SessionJournal, log_path: &Path) -> Result<u32> {
+    let (mut command, warnings) = build_launch_command(journal);
+    for warning in warnings {
+        append_log(
+            log_path,
+            format!("warning sessionId={} {}", journal.session_id, warning),
+        );
+    }
 
     let child = command
         .spawn()
@@ -1030,7 +1095,7 @@ fn run_launch_mode(config: &HelperConfig) -> Result<()> {
         format!("launch mode start sessionId={} exePath={}", journal.session_id, journal.exe_path),
     );
 
-    let root_pid = match launch_game_process(&journal) {
+    let root_pid = match launch_game_process(&journal, &config.log_path) {
         Ok(pid) => pid,
         Err(error) => {
             mark_failed(journal, &config.journal_path, error.to_string())?;
@@ -1099,7 +1164,7 @@ fn run_launch_mode(config: &HelperConfig) -> Result<()> {
         format!("launch mode start sessionId={} exePath={}", journal.session_id, journal.exe_path),
     );
 
-    let root_pid = match launch_game_process(&journal) {
+    let root_pid = match launch_game_process(&journal, &config.log_path) {
         Ok(pid) => pid,
         Err(error) => {
             mark_failed(journal, &config.journal_path, error.to_string())?;
@@ -1446,6 +1511,7 @@ mod tests {
             runner: None,
             runner_args: None,
             env: None,
+            target_platform: None,
         };
 
         write_journal(&journal_path, &journal).unwrap();
@@ -1518,6 +1584,7 @@ mod tests {
             runner: None,
             runner_args: None,
             env: None,
+            target_platform: None,
         };
 
         finalize_session(journal, &journal_path, &log_path, 5_000, 12_500).unwrap();
@@ -1568,6 +1635,7 @@ mod tests {
             runner: None,
             runner_args: None,
             env: None,
+            target_platform: None,
         };
 
         let mut checks = 0u32;
@@ -1839,5 +1907,138 @@ mod tests {
         assert!(pid_tree_has_live_members_with_provider(100, &mock));
         assert!(!pid_tree_has_live_members_with_provider(500, &mock));
         assert!(!pid_tree_has_live_members_with_provider(0, &mock));
+    }
+
+    #[test]
+    fn test_build_launch_command_filters_env_and_args_for_runner_and_native_spawns() {
+        let mut env_map = HashMap::new();
+        env_map.insert("SAFE_FLAG".to_string(), "ok".to_string());
+        env_map.insert("WINEDLLOVERRIDES".to_string(), "dinput8=n,b".to_string());
+        env_map.insert(" ld_preload ".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert(" Node_Options ".to_string(), "SUPER_SECRET_VALUE".to_string());
+        for blocked in BLOCKED_INJECTION_ENV_KEYS {
+            env_map.insert((*blocked).to_string(), "SUPER_SECRET_VALUE".to_string());
+        }
+        env_map.insert("__proto__".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert("constructor".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert("prototype".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert("   ".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert("FOO=BAR".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert("BAD\x01KEY".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert("BAD\x7fKEY".to_string(), "SUPER_SECRET_VALUE".to_string());
+        env_map.insert("BAD_NUL_VAL".to_string(), "a\0SUPER_SECRET_VALUE".to_string());
+        env_map.insert("BAD_CR_VAL".to_string(), "a\rSUPER_SECRET_VALUE".to_string());
+        env_map.insert("BAD_LF_VAL".to_string(), "a\nSUPER_SECRET_VALUE".to_string());
+
+        let args = vec![
+            "--valid".to_string(),
+            "--bad\0arg".to_string(),
+            "--bad\rarg".to_string(),
+            "--bad\narg".to_string(),
+            "--keep".to_string(),
+        ];
+
+        for runner_cfg in [Some("/usr/bin/wine".to_string()), None, Some("   ".to_string())] {
+            let journal = SessionJournal {
+                schema_version: 1,
+                session_id: "sess-cmd".to_string(),
+                game_key: "g1".to_string(),
+                exe_path: "/games/g1/game.exe".to_string(),
+                cwd: "/games/g1".to_string(),
+                mode: "launch".to_string(),
+                helper_pid: 1,
+                root_pid: 2,
+                started_at: 1000,
+                last_heartbeat_at: 1000,
+                accrued_ms: 0,
+                status: "launching".to_string(),
+                ended_at: None,
+                failure_reason: None,
+                runner: runner_cfg.clone(),
+                runner_args: Some(args.clone()),
+                env: Some(env_map.clone()),
+                target_platform: Some("macos".to_string()),
+            };
+
+            let (cmd, warnings) = build_launch_command(&journal);
+            let collected_args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(collected_args, vec!["--valid", "--keep"]);
+
+            let collected_envs: HashMap<String, Option<String>> = cmd
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|val| val.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect();
+            assert_eq!(collected_envs.len(), 2);
+            assert_eq!(
+                collected_envs.get("SAFE_FLAG").and_then(|v| v.as_deref()),
+                Some("ok")
+            );
+            assert_eq!(
+                collected_envs.get("WINEDLLOVERRIDES").and_then(|v| v.as_deref()),
+                Some("dinput8=n,b")
+            );
+
+            assert!(!warnings.is_empty());
+            for warning in &warnings {
+                assert!(!warning.contains('\r'));
+                assert!(!warning.contains('\n'));
+                assert!(!warning.contains("SUPER_SECRET_VALUE"));
+                assert!(!warning.contains("FOO=BAR"));
+            }
+
+            let expected_program = match runner_cfg.as_deref() {
+                Some(r) if !r.trim().is_empty() => r,
+                _ => "/games/g1/game.exe",
+            };
+            assert_eq!(cmd.get_program().to_string_lossy(), expected_program);
+        }
+    }
+
+    #[test]
+    fn test_session_journal_target_platform_macos_round_trip() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "yumeshelf_test_macos_rt_{}_{}",
+            now_ms(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let journal_path = temp_dir.join("macos.journal.json");
+
+        let journal = SessionJournal {
+            schema_version: 1,
+            session_id: "sess-mac".to_string(),
+            game_key: "g-mac".to_string(),
+            exe_path: "/Applications/Game.app".to_string(),
+            cwd: "/Applications/Game.app/Contents/MacOS".to_string(),
+            mode: "launch".to_string(),
+            helper_pid: 10,
+            root_pid: 20,
+            started_at: 1000,
+            last_heartbeat_at: 2000,
+            accrued_ms: 500,
+            status: "running".to_string(),
+            ended_at: None,
+            failure_reason: None,
+            runner: Some("/Applications/Game.app/Contents/MacOS/Game".to_string()),
+            runner_args: Some(vec!["--windowed".to_string()]),
+            env: None,
+            target_platform: Some("macos".to_string()),
+        };
+
+        write_journal(&journal_path, &journal).unwrap();
+        let raw_json = fs::read_to_string(&journal_path).unwrap();
+        assert!(raw_json.contains("\"targetPlatform\": \"macos\""));
+        let read_back = read_journal(&journal_path).unwrap();
+        assert_eq!(read_back.target_platform.as_deref(), Some("macos"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }
