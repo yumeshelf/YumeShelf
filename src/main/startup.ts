@@ -1,10 +1,10 @@
 import type { App, WebContents } from 'electron';
 import type { LocaleStateInput } from '@yumeshelf/i18n';
-import type { CategoryNode, LibraryConfig, LogicalGame } from '@yumeshelf/library';
+import type { AppUpdatesMode, CategoryNode, LanguagePackUpdatesMode, LibraryConfig, LogicalGame } from '@yumeshelf/library';
 import { isPlainObject } from '../shared/object-guards';
-import { extractSanitizedCauseChain, sanitizeUserPaths } from '../shared/path-sanitizer';
 import type { BootStatusPayload, BootstrapAppOptions } from '../shared/types/ipc';
-import type { AppUpdateCheckResult } from './app-updates/updater-strategy';
+import type { AppUpdateCheckResult, AppUpdaterActionResult } from './app-updates/updater-strategy';
+import { extractRedactedSanitizedCauseChain, sanitizeAndRedactText } from './ipc/error-serializer';
 import type { DeferredInstallPrepareResult } from './app-updates/release-utils';
 import type { PostUpdateNotice } from './app-updates/post-update';
 import type {
@@ -23,6 +23,7 @@ export interface PostUpdateNotificationPayload {
 export interface StartupServicesOptions {
     app: Pick<App, 'getVersion'>;
     checkForAppUpdate: () => Promise<AppUpdateCheckResult>;
+    startAppUpdateDownload?: () => Promise<AppUpdaterActionResult>;
     consumePostUpdateMarker: () => Promise<PostUpdateNotice | null>;
     prepareDeferredInstallOnLaunch: () => Promise<DeferredInstallPrepareResult>;
     preparePlaytimeSessions: () => Promise<void>;
@@ -68,9 +69,21 @@ function emitBootStatus(
     webContents.send('boot-status', message);
 }
 
+const ALLOWED_UPDATE_MODES = new Set<string>(['automatic', 'notify', 'off']);
+
+function normalizeUpdateMode<T extends AppUpdatesMode | LanguagePackUpdatesMode>(
+    value: unknown,
+    fallback: T
+): T {
+    if (typeof value !== 'string') return fallback;
+    const normalized = value.trim().toLowerCase();
+    return (ALLOWED_UPDATE_MODES.has(normalized) ? normalized : fallback) as T;
+}
+
 export function createStartupServices({
     app,
     checkForAppUpdate,
+    startAppUpdateDownload,
     consumePostUpdateMarker,
     prepareDeferredInstallOnLaunch,
     preparePlaytimeSessions,
@@ -92,8 +105,6 @@ export function createStartupServices({
         options: BootstrapAppOptions | null = {}
     ) {
         const safeOptions: BootstrapAppOptions = isPlainObject(options) ? options : {};
-        const appUpdatesMode = String(safeOptions.appUpdatesMode || 'notify').toLowerCase();
-        const languagePackUpdatesMode = String(safeOptions.languagePackUpdatesMode || 'automatic').toLowerCase();
         const preferredLanguage =
             typeof safeOptions.language === 'string' && safeOptions.language.trim()
                 ? safeOptions.language.trim()
@@ -101,13 +112,6 @@ export function createStartupServices({
         const postUpdateNotice = typeof consumePostUpdateMarker === 'function'
             ? await consumePostUpdateMarker()
             : null;
-        if (typeof logAppUpdateDebug === 'function') {
-            await logAppUpdateDebug(`bootstrapAppState postUpdateNotice=${JSON.stringify(postUpdateNotice ? {
-                fromVersion: postUpdateNotice.fromVersion || '',
-                installed: !!postUpdateNotice.installed,
-                version: postUpdateNotice.version || ''
-            } : null)} appUpdatesMode=${appUpdatesMode} languagePackUpdatesMode=${languagePackUpdatesMode}`);
-        }
         const appUpdateCheck: AppUpdateCheckResult = {
             attempted: false,
             source: 'skipped',
@@ -156,7 +160,33 @@ export function createStartupServices({
             ? await prepareDeferredInstallOnLaunch()
             : { pending: false, reason: 'not-supported' };
 
+        let config: LibraryConfig | null = null;
+        let configError: unknown = null;
+        try {
+            config = await resolveLibraryConfig();
+        } catch (err: unknown) {
+            configError = err;
+        }
+        const appUpdatesMode = normalizeUpdateMode<AppUpdatesMode>(config?.appUpdatesMode, 'notify');
+        const languagePackUpdatesMode = normalizeUpdateMode<LanguagePackUpdatesMode>(
+            config?.languagePackUpdatesMode,
+            'automatic'
+        );
+
+        if (typeof logAppUpdateDebug === 'function') {
+            await logAppUpdateDebug(`bootstrapAppState postUpdateNotice=${JSON.stringify(postUpdateNotice ? {
+                fromVersion: postUpdateNotice.fromVersion || '',
+                installed: !!postUpdateNotice.installed,
+                version: postUpdateNotice.version || ''
+            } : null)} appUpdatesMode=${appUpdatesMode} languagePackUpdatesMode=${languagePackUpdatesMode}`);
+        }
+
         if (deferredAppUpdateInstall?.pending) {
+            if (configError !== null) {
+                console.warn('[MAIN][BOOT] Failed to resolve library config during deferred update install; using default update modes:', {
+                    errorChain: extractRedactedSanitizedCauseChain(configError),
+                });
+            }
             emitBootStatus(webContents, {
                 key: 'boot_update_preparing_install',
                 fallbackText: 'Preparing installation',
@@ -182,11 +212,14 @@ export function createStartupServices({
             };
         }
 
+        if (configError !== null) {
+            throw configError;
+        }
+
         emitBootStatus(webContents, {
             key: 'boot_checking_library_config',
             fallbackText: 'Checking library configuration'
         });
-        const config = await resolveLibraryConfig();
 
         const emitPostUpdateNotificationIfEligible = (): void => {
             if (!postUpdateNotice || typeof notifyPostUpdateComplete !== 'function') {
@@ -200,7 +233,7 @@ export function createStartupServices({
                 });
             } catch (err: unknown) {
                 console.warn('[MAIN][BOOT] Failed to dispatch post-update OS notification:', {
-                    errorChain: extractSanitizedCauseChain(err),
+                    errorChain: extractRedactedSanitizedCauseChain(err),
                 });
             }
         };
@@ -263,9 +296,31 @@ export function createStartupServices({
     }
 
     async function triggerBackgroundChecks(options: TriggerBackgroundChecksOptions = {}) {
-        const appUpdatesMode = String(options.appUpdatesMode || 'notify').toLowerCase();
-        const languagePackUpdatesMode = String(options.languagePackUpdatesMode || 'automatic').toLowerCase();
         const isDeferredPending = !!options.deferredAppUpdateInstall?.pending;
+        let resolvedConfig: LibraryConfig | null = null;
+        if (
+            (options.appUpdatesMode === undefined || options.languagePackUpdatesMode === undefined) &&
+            typeof resolveLibraryConfig === 'function'
+        ) {
+            try {
+                resolvedConfig = await resolveLibraryConfig();
+            } catch (error: unknown) {
+                if (typeof logAppUpdateDebug === 'function') {
+                    const detail = error instanceof Error ? (error.stack || error.message) : String(error ?? '');
+                    await logAppUpdateDebug(
+                        `triggerBackgroundChecks config error=${sanitizeAndRedactText(detail)}`
+                    );
+                }
+            }
+        }
+        const appUpdatesMode = normalizeUpdateMode<AppUpdatesMode>(
+            options.appUpdatesMode ?? resolvedConfig?.appUpdatesMode,
+            'notify'
+        );
+        const languagePackUpdatesMode = normalizeUpdateMode<LanguagePackUpdatesMode>(
+            options.languagePackUpdatesMode ?? resolvedConfig?.languagePackUpdatesMode,
+            'automatic'
+        );
 
         // 1. App Update Background Check
         if (!isDeferredPending && appUpdatesMode !== 'off' && typeof checkForAppUpdate === 'function') {
@@ -273,11 +328,25 @@ export function createStartupServices({
                 if (typeof logAppUpdateDebug === 'function') {
                     await logAppUpdateDebug(`triggerBackgroundChecks starting app-update check mode=${appUpdatesMode}`);
                 }
-                await checkForAppUpdate();
+                const checkResult = await checkForAppUpdate();
+                if (
+                    appUpdatesMode === 'automatic' &&
+                    checkResult?.available &&
+                    checkResult.downloadable &&
+                    !checkResult.downloadReady &&
+                    typeof startAppUpdateDownload === 'function'
+                ) {
+                    const downloadResult = await startAppUpdateDownload();
+                    if (downloadResult && !downloadResult.ok && typeof logAppUpdateDebug === 'function') {
+                        await logAppUpdateDebug(
+                            `triggerBackgroundChecks app-update download-failed reason=${sanitizeAndRedactText(String(downloadResult.reason ?? 'unknown'))}`
+                        );
+                    }
+                }
             } catch (error: unknown) {
                 if (typeof logAppUpdateDebug === 'function') {
                     const detail = error instanceof Error ? (error.stack || error.message) : String(error ?? '');
-                    await logAppUpdateDebug(`triggerBackgroundChecks app-update error=${detail}`);
+                    await logAppUpdateDebug(`triggerBackgroundChecks app-update error=${sanitizeAndRedactText(detail)}`);
                 }
             }
         }
@@ -301,7 +370,7 @@ export function createStartupServices({
                 if (typeof logAppUpdateDebug === 'function') {
                     const detail = error instanceof Error ? (error.stack || error.message) : String(error ?? '');
                     await logAppUpdateDebug(
-                        `triggerBackgroundChecks language-pack error=${sanitizeUserPaths(detail)}`
+                        `triggerBackgroundChecks language-pack error=${sanitizeAndRedactText(detail)}`
                     );
                 }
             }

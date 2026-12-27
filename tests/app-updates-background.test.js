@@ -1035,3 +1035,53 @@ test('Test 19: triggerBackgroundChecks sanitizes user paths in language-pack bac
     assert.equal(langErrorLog.includes('alice'), false);
 });
 
+
+test('Test 22: startupServices reads persisted modes from resolveLibraryConfig and auto-downloads on automatic', async () => {
+    let downloadCalls = 0;
+    const debugLogs = [];
+    const services = createStartupServices({
+        app: { getVersion: () => '2.0.5' },
+        checkForAppUpdate: async () => ({
+            attempted: true,
+            available: true,
+            downloadable: true,
+            downloadReady: false,
+            version: '2.0.8'
+        }),
+        startAppUpdateDownload: async () => {
+            downloadCalls += 1;
+            return { ok: true };
+        },
+        consumePostUpdateMarker: async () => null,
+        prepareDeferredInstallOnLaunch: async () => ({ pending: false }),
+        preparePlaytimeSessions: async () => {},
+        overlayPlaytimeSessions: (games) => games,
+        logAppUpdateDebug: async (msg) => {
+            debugLogs.push(msg);
+        },
+        applyLanguagePackUpdates: async () => ({}),
+        buildLanguageState: async () => ({ appVersion: '2.0.5', installed: [] }),
+        fetchLanguageManifest: async () => ({ ok: false }),
+        getLanguagePackUpdateCandidates: () => [],
+        getCategoryTree: async () => [],
+        loadGamesForConfig: async () => [],
+        resolveLibraryConfig: async () => ({
+            libraryPath: 'D:\\Games',
+            appUpdatesMode: 'automatic',
+            languagePackUpdatesMode: 'off'
+        }),
+        startupNetworkTimeoutMs: 3500
+    });
+
+    const mockWebContents = { isDestroyed: () => false, send: () => {} };
+    const boot = await services.bootstrapAppState(mockWebContents, { language: 'en' });
+    assert.equal(boot.bootChecks.appUpdatesMode, 'automatic');
+    assert.equal(boot.bootChecks.languagePackUpdatesMode, 'off');
+
+    await services.triggerBackgroundChecks({
+        appUpdatesMode: boot.bootChecks.appUpdatesMode,
+        languagePackUpdatesMode: boot.bootChecks.languagePackUpdatesMode
+    });
+    assert.equal(downloadCalls, 1);
+    assert.equal(debugLogs.some((m) => m.includes('download-failed')), false);
+});

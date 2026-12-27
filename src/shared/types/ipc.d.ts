@@ -268,8 +268,6 @@ export interface SaveLoadProgressPayload {
 }
 
 export interface BootstrapAppOptions {
-    readonly appUpdatesMode?: string;
-    readonly languagePackUpdatesMode?: string;
     readonly language?: string;
 }
 

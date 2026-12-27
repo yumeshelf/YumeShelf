@@ -25,7 +25,7 @@ planned
     - `languagePackUpdatesMode`: case-insensitive trimmed allowlist `'automatic' | 'notify' | 'off'`, default `'automatic'`.
   - Preserve existing non-destructive config merge and `areLibraryConfigsEqual` semantics in `updateLibraryConfig` and `resolveLibraryConfig`.
 
-- [ ] 2. **Enforce Persisted Update Modes on Main Startup, Fix `deferredAppUpdateInstall` Gate, and Trigger `'automatic'` Background Download**:
+- [x] 2. **Enforce Persisted Update Modes on Main Startup, Fix `deferredAppUpdateInstall` Gate, and Trigger `'automatic'` Background Download**:
   - **Files:**
     - **[MODIFY]** [`src/main/startup.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/startup.ts)
     - **[MODIFY]** [`src/main.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main.ts)
@@ -85,7 +85,7 @@ planned
 
 ## Acceptance Criteria
 - [x] `appUpdatesMode` (`'automatic' | 'notify' | 'off'`, default `'notify'`) and `languagePackUpdatesMode` (`'automatic' | 'notify' | 'off'`, default `'automatic'`) are validated and persisted in `@yumeshelf/library` `LibraryConfig`.
-- [ ] Main startup enforces persisted modes on every launch, forwards `deferredAppUpdateInstall` to suppress checks during pending installs (falling back to `'notify'`/`'automatic'` if `resolveLibraryConfig()` rejects on deferred install while rethrowing on non-deferred boot), and auto-triggers `startBackgroundDownload()` when `appUpdatesMode === 'automatic'` detects a downloadable update.
+- [x] Main startup enforces persisted modes on every launch, forwards `deferredAppUpdateInstall` to suppress checks during pending installs (falling back to `'notify'`/`'automatic'` if `resolveLibraryConfig()` rejects on deferred install while rethrowing on non-deferred boot), and auto-triggers `startBackgroundDownload()` when `appUpdatesMode === 'automatic'` detects a downloadable update.
 - [ ] Legacy `yumeshelf_app_updates_pref` and `yumeshelf_language_pack_updates_pref` values migrate idempotently (with `.trim().toLowerCase()`, corrupt-only cleanup, and cancellation guard) before `bootstrapApp` on first boot, and Settings -> Updates controls persist directly to backend `LibraryConfig` with unchanged UXUI.
 - [ ] Execute automated verification command: `npm run build:main && npm run build:preload && npm run build:vite && npm run typecheck && npm run test:library && npm run test:unit`.
 

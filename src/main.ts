@@ -131,6 +131,7 @@ const playtimeSessionManager = createPlaytimeSessionManager({
 const startupServices = createStartupServices({
     app,
     checkForAppUpdate: () => appUpdateServices.checkForAppUpdate(),
+    startAppUpdateDownload: () => appUpdateServices.startBackgroundDownload(),
     consumePostUpdateMarker: () => appUpdateServices.consumePostUpdateMarker(),
     prepareDeferredInstallOnLaunch: () => appUpdateServices.prepareDeferredInstallOnLaunch(),
     preparePlaytimeSessions: () => playtimeSessionManager.initialize(),

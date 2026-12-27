@@ -120,8 +120,15 @@ describe('AppIpcController (bootstrap-app)', () => {
     vi.restoreAllMocks();
   });
 
-  it('forwards only allowlisted sanitized fields to bootstrapAppState and triggerBackgroundChecks', async () => {
-    const bootstrapAppState = vi.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
+  it('forwards only allowlisted language to bootstrapAppState and forwards deferredAppUpdateInstall + bootChecks modes to triggerBackgroundChecks', async () => {
+    const bootstrapAppState = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+      ok: true,
+      deferredAppUpdateInstall: { pending: true },
+      bootChecks: {
+        appUpdatesMode: 'automatic',
+        languagePackUpdatesMode: 'off',
+      },
+    }));
     const triggerBackgroundChecks = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
     const { handlers } = createAppHarness({
       startupServices: { bootstrapAppState, triggerBackgroundChecks },
@@ -134,24 +141,19 @@ describe('AppIpcController (bootstrap-app)', () => {
     await handlers.get('bootstrap-app')!({ ...ALLOWED_EVENT, sender }, maliciousPayload);
     await new Promise((resolve) => setImmediate(resolve));
 
-    const expected = {
-      language: 'ja-jp',
+    expect(bootstrapAppState).toHaveBeenCalledWith(sender, { language: 'ja-jp' });
+    expect(triggerBackgroundChecks).toHaveBeenCalledWith({
+      deferredAppUpdateInstall: { pending: true },
       appUpdatesMode: 'automatic',
       languagePackUpdatesMode: 'off',
-    };
-    expect(bootstrapAppState).toHaveBeenCalledWith(sender, expected);
-    expect(triggerBackgroundChecks).toHaveBeenCalledWith(expected);
+    });
     const received = bootstrapAppState.mock.calls[0][1] as Record<string, unknown>;
-    expect(Object.keys(received).sort()).toEqual([
-      'appUpdatesMode',
-      'language',
-      'languagePackUpdatesMode',
-    ]);
+    expect(Object.keys(received)).toEqual(['language']);
     expect(Object.hasOwn(received, '__proto__')).toBe(false);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it('drops invalid modes, non-object payloads, blank/overlong language inputs without throwing', async () => {
+  it('drops non-object payloads, blank/overlong language inputs without throwing', async () => {
     const bootstrapAppState = vi.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
     const triggerBackgroundChecks = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
     const { handlers } = createAppHarness({
@@ -184,7 +186,59 @@ describe('AppIpcController (bootstrap-app)', () => {
       await handler({ ...ALLOWED_EVENT, sender }, input);
       await new Promise((resolve) => setImmediate(resolve));
       expect(bootstrapAppState).toHaveBeenCalledWith(sender, {});
-      expect(triggerBackgroundChecks).toHaveBeenCalledWith({});
+      expect(triggerBackgroundChecks).toHaveBeenCalledWith({
+        deferredAppUpdateInstall: undefined,
+        appUpdatesMode: undefined,
+        languagePackUpdatesMode: undefined,
+      });
+    }
+  });
+
+  it('catches async rejections and synchronous throws from triggerBackgroundChecks without unhandledRejection and logs redacted/sanitized warnings', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const bootstrapAppState = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+        bootChecks: { appUpdatesMode: 'notify', languagePackUpdatesMode: 'automatic' },
+      }));
+      const triggerBackgroundChecks = vi
+        .fn<(...args: unknown[]) => Promise<void>>()
+        .mockRejectedValueOnce(new Error('Failed /home/alice/cfg Authorization: Bearer topsecret-async'))
+        .mockImplementationOnce(() => {
+          throw new Error('Sync boom C:\\Users\\alice\\cfg Authorization: Bearer topsecret-sync');
+        });
+
+      const { handlers } = createAppHarness({
+        startupServices: { bootstrapAppState, triggerBackgroundChecks },
+      });
+      const handler = handlers.get('bootstrap-app')!;
+      const sender = { id: 3 };
+
+      await handler({ ...ALLOWED_EVENT, sender }, {});
+      await new Promise((resolve) => setImmediate(resolve));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      await handler({ ...ALLOWED_EVENT, sender }, {});
+      await new Promise((resolve) => setImmediate(resolve));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(unhandled).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      const logged = JSON.stringify(warnSpy.mock.calls);
+      expect(logged).toContain('[REDACTED]');
+      expect(logged).toContain('<USER_DIR>');
+      expect(logged).not.toContain('alice');
+      expect(logged).not.toContain('topsecret-async');
+      expect(logged).not.toContain('topsecret-sync');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
     }
   });
 });

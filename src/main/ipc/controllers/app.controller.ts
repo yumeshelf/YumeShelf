@@ -1,5 +1,6 @@
 import * as fsSync from 'node:fs';
 import { MAX_NORMALIZED_LOCALE_DISPLAY_LENGTH, normalizeLanguageCode } from '@yumeshelf/i18n';
+import { redactSecrets } from '@yumeshelf/translator';
 import { isPlainObject } from '../../../shared/object-guards';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { BootstrapAppOptions, IpcBootstrapResult } from '../../../shared/types/ipc';
@@ -33,16 +34,11 @@ function safeSerializeDebugMessage(message: unknown): string {
     }
 }
 
-const ALLOWED_APP_UPDATES_MODES = new Set(['notify', 'automatic', 'off']);
-const ALLOWED_LANGUAGE_PACK_UPDATES_MODES = new Set(['automatic', 'notify', 'off']);
-
 function sanitizeBootstrapAppOptions(options: unknown): BootstrapAppOptions {
     if (!isPlainObject(options)) {
         return {};
     }
     const sanitized: {
-        appUpdatesMode?: string;
-        languagePackUpdatesMode?: string;
         language?: string;
     } = {};
 
@@ -53,20 +49,6 @@ function sanitizeBootstrapAppOptions(options: unknown): BootstrapAppOptions {
         const normalizedLanguage = normalizeLanguageCode(options.language);
         if (normalizedLanguage) {
             sanitized.language = normalizedLanguage;
-        }
-    }
-
-    if (typeof options.appUpdatesMode === 'string') {
-        const normalizedAppMode = options.appUpdatesMode.trim().toLowerCase();
-        if (ALLOWED_APP_UPDATES_MODES.has(normalizedAppMode)) {
-            sanitized.appUpdatesMode = normalizedAppMode;
-        }
-    }
-
-    if (typeof options.languagePackUpdatesMode === 'string') {
-        const normalizedPackMode = options.languagePackUpdatesMode.trim().toLowerCase();
-        if (ALLOWED_LANGUAGE_PACK_UPDATES_MODES.has(normalizedPackMode)) {
-            sanitized.languagePackUpdatesMode = normalizedPackMode;
         }
     }
 
@@ -141,7 +123,21 @@ export class AppIpcController {
             const bootstrapData = await startupServices?.bootstrapAppState(event.sender, sanitizedOptions);
             if (typeof startupServices?.triggerBackgroundChecks === 'function') {
                 setImmediate(() => {
-                    void startupServices.triggerBackgroundChecks(sanitizedOptions);
+                    Promise.resolve()
+                        .then(() =>
+                            startupServices.triggerBackgroundChecks({
+                                deferredAppUpdateInstall: bootstrapData?.deferredAppUpdateInstall,
+                                appUpdatesMode: bootstrapData?.bootChecks?.appUpdatesMode,
+                                languagePackUpdatesMode: bootstrapData?.bootChecks?.languagePackUpdatesMode,
+                            })
+                        )
+                        .catch((error: unknown) => {
+                            const rawMsg = error instanceof Error ? error.message : String(error);
+                            console.warn(
+                                '[IPC][bootstrap-app] triggerBackgroundChecks failed:',
+                                sanitizeUserPaths(redactSecrets(rawMsg))
+                            );
+                        });
                 });
             }
             return bootstrapData as unknown as IpcBootstrapResult;
