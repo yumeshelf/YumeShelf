@@ -110,6 +110,7 @@ function createTranslationHarness(customOverrides: Record<string, unknown> = {})
     const resolvedPaths = {
         preloadPath: 'preload.js',
         mainWindowIconPath: 'icon.png',
+        indexHtmlPath: path.resolve('/Projects/YumeShelf/dist/renderer/index.html'),
         saveEditorHtmlPath: defaultSaveEditorHtml,
     };
     const allowedUrl = pathToFileURL(defaultSaveEditorHtml).href;

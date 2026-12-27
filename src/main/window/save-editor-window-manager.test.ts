@@ -28,10 +28,12 @@ describe('createSaveEditorWindowManager', () => {
         const resolvedPaths = (customOverrides.paths as {
             preloadPath: string;
             mainWindowIconPath: string;
+            indexHtmlPath: string;
             saveEditorHtmlPath: string;
         } | undefined) ?? {
             preloadPath: 'preload.js',
             mainWindowIconPath: 'icon.png',
+            indexHtmlPath: path.resolve('/Projects/YumeShelf/dist/renderer/index.html'),
             saveEditorHtmlPath: defaultSaveEditorHtml,
         };
         const rawAllowedPath = resolvedPaths.saveEditorHtmlPath;
