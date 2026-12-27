@@ -2,29 +2,20 @@ import fs from 'node:fs';
 import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
 import { isValidSaveUpdateKey, resolveEffectiveEngineExePath } from '@yumeshelf/engine';
-import {
-    TranslationError,
-    VALID_TRANSLATION_PROVIDERS,
-    redactSecrets,
-    validateEndpointUrl,
-    type UpdateTranslationConfigPatch,
-} from '@yumeshelf/translator';
-import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { SaveFolderInfo } from '../../../shared/types/ipc';
-import { CircularRingBuffer } from '../../../shared/ring-buffer';
-import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
-import { VALID_TRANSLATION_ERROR_CODES } from '../../../shared/ipc-error';
-import { attachWindowNavigationGuard } from '../../window/navigation-guard';
+import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import {
     extractRedactedSanitizedCauseChain,
     sanitizeAndRedactText,
     serializeIpcError,
 } from '../error-serializer';
+import {
+    DANGEROUS_RECORD_KEYS,
+    isPlainObject,
+    isValidFileName,
+    isValidGameKey,
+} from '../ingress-guards';
 import type { ControllerIpcOptions } from '../types';
-
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const SAFE_FILENAME_REGEX = /^(?!(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$)[^\\/:*?"<>|\x00-\x1f]+(?<![. ])$/i;
-const BCP47_REGEX = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
 
 const ALLOWED_SAVE_OPTIONS = new Set([
     'outerKey',
@@ -41,38 +32,14 @@ const ALLOWED_SAVE_OPTIONS = new Set([
     'allowLargeSaves',
 ]);
 
-function isValidGameKey(gameKey: unknown): gameKey is string {
-    if (typeof gameKey !== 'string') return false;
-    if (!gameKey.trim()) return false;
-    if (/[\\\x00-\x1f]/.test(gameKey)) return false;
-    if (gameKey.startsWith('/') || gameKey.endsWith('/')) return false;
-    const segments = gameKey.split('/');
-    for (const seg of segments) {
-        const segTrimmed = seg.trim();
-        if (!segTrimmed || seg === '.' || seg === '..' || segTrimmed === '.' || segTrimmed === '..' || DANGEROUS_KEYS.has(segTrimmed)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-function isValidFileName(fileName: unknown): fileName is string {
-    if (typeof fileName !== 'string' || !fileName) return false;
-    if (DANGEROUS_KEYS.has(fileName)) return false;
-    return SAFE_FILENAME_REGEX.test(fileName);
-}
-
 function sanitizeSaveOptions(
     rawOptions: unknown,
     opts?: { allowPassword?: boolean }
 ): Record<string, unknown> {
-    const safeOptions =
-        rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)
-            ? (rawOptions as Record<string, unknown>)
-            : {};
+    const safeOptions = isPlainObject(rawOptions) ? rawOptions : {};
     const sanitized: Record<string, unknown> = {};
     for (const key of Object.keys(safeOptions)) {
-        if (DANGEROUS_KEYS.has(key)) {
+        if (DANGEROUS_RECORD_KEYS.has(key)) {
             continue;
         }
         if (ALLOWED_SAVE_OPTIONS.has(key)) {
@@ -85,261 +52,28 @@ function sanitizeSaveOptions(
     return sanitized;
 }
 
-const EXTRA_SECRET_KEYS = ['apiKey', 'secret', 'token', 'password', 'key'];
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function collectSecretsFromObject(obj: Record<string, unknown>, out: string[]): void {
-    for (const k of EXTRA_SECRET_KEYS) {
-        const v = obj[k];
-        if (typeof v === 'string' && v.trim().length > 0) {
-            out.push(v.trim());
-        }
-    }
-}
-
-function parseTranslationConfigPatch(
-    payload: unknown,
-    allowUndefined: boolean
-): { patch?: UpdateTranslationConfigPatch; secrets: string[] } {
-    if (payload === undefined) {
-        if (allowUndefined) {
-            return { patch: undefined, secrets: [] };
-        }
-        throw new Error('invalid-payload');
-    }
-    if (!isPlainRecord(payload)) {
-        throw new Error('invalid-payload');
-    }
-
-    const secrets: string[] = [];
-    collectSecretsFromObject(payload, secrets);
-
-    let provider: SaveEditorTranslationConfig['provider'] | undefined;
-    if (payload.provider !== undefined) {
-        if (typeof payload.provider !== 'string' || !VALID_TRANSLATION_PROVIDERS.has(payload.provider as SaveEditorTranslationConfig['provider'])) {
-            throw new Error('invalid-provider');
-        }
-        provider = payload.provider as SaveEditorTranslationConfig['provider'];
-    }
-
-    let apiKey: string | undefined;
-    if (payload.apiKey !== undefined) {
-        if (typeof payload.apiKey !== 'string' || payload.apiKey.length > 2048 || /[\0\r\n]/.test(payload.apiKey)) {
-            throw new Error('invalid-api-key');
-        }
-        apiKey = payload.apiKey;
-    }
-
-    let clearApiKey: boolean | undefined;
-    if (payload.clearApiKey !== undefined) {
-        if (typeof payload.clearApiKey !== 'boolean') {
-            throw new Error('invalid-payload');
-        }
-        clearApiKey = payload.clearApiKey;
-    }
-
-    let azure: SaveEditorTranslationConfig['azure'] | undefined;
-    if (payload.azure !== undefined) {
-        if (!isPlainRecord(payload.azure)) {
-            throw new Error('invalid-payload');
-        }
-        const regionRaw = payload.azure.region;
-        if (typeof regionRaw !== 'string' || regionRaw.length > 256) {
-            throw new Error('invalid-payload');
-        }
-        let endpoint: string | undefined;
-        if (payload.azure.endpoint !== undefined) {
-            if (typeof payload.azure.endpoint !== 'string' || payload.azure.endpoint.length > 1024) {
-                throw new Error('invalid-endpoint');
-            }
-            const trimmed = payload.azure.endpoint.trim();
-            if (trimmed.length > 0) {
-                validateEndpointUrl(trimmed, { allowLoopbackHttp: false });
-                endpoint = trimmed;
-            }
-        }
-        azure = {
-            region: regionRaw.trim(),
-            ...(endpoint !== undefined ? { endpoint } : {}),
-        };
-    }
-
-    let deepl: SaveEditorTranslationConfig['deepl'] | undefined;
-    if (payload.deepl !== undefined) {
-        if (!isPlainRecord(payload.deepl)) {
-            throw new Error('invalid-payload');
-        }
-        let tier: 'auto' | 'free' | 'pro' | undefined;
-        if (payload.deepl.tier !== undefined) {
-            if (payload.deepl.tier !== 'auto' && payload.deepl.tier !== 'free' && payload.deepl.tier !== 'pro') {
-                throw new Error('invalid-payload');
-            }
-            tier = payload.deepl.tier;
-        }
-        let endpoint: string | undefined;
-        if (payload.deepl.endpoint !== undefined) {
-            if (typeof payload.deepl.endpoint !== 'string' || payload.deepl.endpoint.length > 1024) {
-                throw new Error('invalid-endpoint');
-            }
-            const trimmed = payload.deepl.endpoint.trim();
-            if (trimmed.length > 0) {
-                validateEndpointUrl(trimmed, { allowLoopbackHttp: false });
-                endpoint = trimmed;
-            }
-        }
-        deepl = {
-            ...(tier !== undefined ? { tier } : {}),
-            ...(endpoint !== undefined ? { endpoint } : {}),
-        };
-    }
-
-    let openai: SaveEditorTranslationConfig['openai'] | undefined;
-    if (payload.openai !== undefined) {
-        if (!isPlainRecord(payload.openai)) {
-            throw new Error('invalid-payload');
-        }
-        if (typeof payload.openai.baseUrl !== 'string' || payload.openai.baseUrl.length > 1024) {
-            throw new Error('invalid-endpoint');
-        }
-        const trimmedBaseUrl = payload.openai.baseUrl.trim();
-        if (trimmedBaseUrl.length > 0) {
-            validateEndpointUrl(trimmedBaseUrl, { allowLoopbackHttp: true });
-        }
-        if (typeof payload.openai.model !== 'string' || payload.openai.model.length > 256) {
-            throw new Error('invalid-payload');
-        }
-        openai = {
-            baseUrl: trimmedBaseUrl,
-            model: payload.openai.model.trim(),
-        };
-    }
-
-    let bergamot: SaveEditorTranslationConfig['bergamot'] | undefined;
-    if (payload.bergamot !== undefined) {
-        if (!isPlainRecord(payload.bergamot)) {
-            throw new Error('invalid-payload');
-        }
-        let idleTimeoutMs: number | undefined;
-        if (payload.bergamot.idleTimeoutMs !== undefined) {
-            if (
-                typeof payload.bergamot.idleTimeoutMs !== 'number' ||
-                !Number.isFinite(payload.bergamot.idleTimeoutMs) ||
-                payload.bergamot.idleTimeoutMs <= 0
-            ) {
-                throw new Error('invalid-payload');
-            }
-            idleTimeoutMs = payload.bergamot.idleTimeoutMs;
-        }
-        bergamot = {
-            ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
-        };
-    }
-
-    return {
-        patch: {
-            ...(provider !== undefined ? { provider } : {}),
-            ...(azure !== undefined ? { azure } : {}),
-            ...(deepl !== undefined ? { deepl } : {}),
-            ...(openai !== undefined ? { openai } : {}),
-            ...(bergamot !== undefined ? { bergamot } : {}),
-            ...(apiKey !== undefined ? { apiKey } : {}),
-            ...(clearApiKey !== undefined ? { clearApiKey } : {}),
-        },
-        secrets,
-    };
-}
-
-function stripDangerousTranslationKeys(input: Record<string, string>): Record<string, string> {
-    const clean: Record<string, string> = Object.create(null);
-    for (const [k, v] of Object.entries(input)) {
-        if (!DANGEROUS_KEYS.has(k) && typeof v === 'string') {
-            clean[k] = v;
-        }
-    }
-    return { ...clean };
-}
-
-function collectRawDraftSecrets(payload: unknown): string[] {
-    const secrets: string[] = [];
-    if (isPlainRecord(payload)) {
-        collectSecretsFromObject(payload, secrets);
-    }
-    return secrets;
-}
-
-function toConfigStatusDto(status: {
-    config: SaveEditorTranslationConfig;
-    secretStatus: {
-        persistenceMode: 'os-keychain' | 'session-memory';
-        configured: Record<'azure' | 'deepl' | 'openai', boolean>;
-    };
-}) {
-    return {
-        config: status.config,
-        persistenceMode: status.secretStatus.persistenceMode,
-        configured: status.secretStatus.configured,
-    };
-}
-
-function extractTranslationErrorCode(err: unknown): TranslationErrorCode {
-    if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
-        const code = (err as { code: string }).code as TranslationErrorCode;
-        if (VALID_TRANSLATION_ERROR_CODES.has(code)) {
-            return code;
-        }
-    }
-    if (err instanceof Error) {
-        if (err.message === 'invalid-endpoint') {
-            return 'INVALID_ENDPOINT';
-        }
-        if (err.message === 'invalid-api-key') {
-            return 'AUTH_FAILED';
-        }
-    }
-    return 'UPSTREAM_ERROR';
+export interface SaveEditorControllerOptions extends ControllerIpcOptions {
+    readonly getWindow?: (gameKey: string) => BrowserWindow | undefined;
 }
 
 export class SaveEditorIpcController {
-    private readonly openWindows = new Map<string, BrowserWindow>();
-    private readonly activeTranslations = new Map<string, AbortController>();
-    private readonly logBuffer: CircularRingBuffer<string>;
-    private isQuitting = false;
+    private readonly activeLoads = new Map<string, Set<() => void>>();
     private beforeQuitBound = false;
 
-    constructor(private readonly options: ControllerIpcOptions) {
-        const rawCapacity = this.options.diagnosticBufferCapacity;
-        const capacity =
-            typeof rawCapacity === 'number' && Number.isInteger(rawCapacity) && rawCapacity > 0
-                ? rawCapacity
-                : 500;
-        this.logBuffer = new CircularRingBuffer<string>(capacity);
-    }
-
-    public getLogBuffer(_gameKey?: string): CircularRingBuffer<string> {
-        return this.logBuffer;
-    }
-
-    public getLogEntries(gameKey?: string): string[] {
-        const entries = this.logBuffer.toArray();
-        const targetKey = gameKey ? sanitizeUserPaths(gameKey) : undefined;
-        return targetKey ? entries.filter((e) => e.includes(`[${targetKey}]`)) : entries;
-    }
+    constructor(private readonly options: SaveEditorControllerOptions) {}
 
     public registerHandlers(): void {
-        const { ipcRegistrar, libraryState, saveFolderResolver, saveEditorService, saveEditorTranslationOrchestrator } = this.options;
+        const { ipcRegistrar, libraryState, saveFolderResolver, saveEditorService } = this.options;
         if (!ipcRegistrar) return;
 
-        this.isQuitting = false;
         if (!this.beforeQuitBound && typeof this.options.app?.on === 'function') {
             this.options.app.on('before-quit', () => {
-                this.isQuitting = true;
-                for (const controller of this.activeTranslations.values()) {
-                    controller.abort();
+                for (const cancelFns of this.activeLoads.values()) {
+                    for (const fn of cancelFns) {
+                        fn();
+                    }
                 }
-                this.activeTranslations.clear();
+                this.activeLoads.clear();
             });
             this.beforeQuitBound = true;
         }
@@ -397,8 +131,7 @@ export class SaveEditorIpcController {
 
         ipcRegistrar.handle('save-editor:export-json', async (_event, payload) => {
             if (
-                !payload ||
-                typeof payload !== 'object' ||
+                !isPlainObject(payload) ||
                 !isValidGameKey(payload.gameKey) ||
                 typeof payload.defaultFileName !== 'string' ||
                 !payload.defaultFileName.trim() ||
@@ -434,8 +167,9 @@ export class SaveEditorIpcController {
 
             try {
                 const BrowserWindowCtor = this.options.browserWindow || electronBrowserWindow;
+                const candidateWin = this.options.getWindow?.(payload.gameKey);
                 const win =
-                    this.openWindows.get(payload.gameKey) ||
+                    (candidateWin && !candidateWin.isDestroyed() ? candidateWin : undefined) ||
                     BrowserWindowCtor?.getFocusedWindow?.() ||
                     undefined;
                 const dialogOptions: Electron.SaveDialogOptions = {
@@ -498,7 +232,7 @@ export class SaveEditorIpcController {
 
         const handleSetSaveFolderOverride = async (_event: unknown, payload: unknown) => {
             try {
-                const record = isPlainRecord(payload) ? payload : null;
+                const record = isPlainObject(payload) ? payload : null;
                 const gameKey = record?.gameKey;
                 if (!isValidGameKey(gameKey)) {
                     return { ok: false, error: 'invalid-payload' };
@@ -558,11 +292,9 @@ export class SaveEditorIpcController {
             }
         });
 
-        const activeLoads = new Map<string, Set<() => void>>();
-
         ipcRegistrar.handle('save-editor:load-data', async (event, payload: unknown) => {
             const { gameKey, fileName, earlyExit, stalenessTimeoutMs, options } =
-                isPlainRecord(payload) ? payload : {};
+                isPlainObject(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 console.warn('[IPC][save-editor:load-data] Invalid payload:', {
                     gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
@@ -577,10 +309,10 @@ export class SaveEditorIpcController {
                 cancelled = true;
                 abortController.abort();
             };
-            let loadSet = activeLoads.get(key);
+            let loadSet = this.activeLoads.get(key);
             if (!loadSet) {
                 loadSet = new Set();
-                activeLoads.set(key, loadSet);
+                this.activeLoads.set(key, loadSet);
             }
             loadSet.add(cancelFn);
 
@@ -650,37 +382,35 @@ export class SaveEditorIpcController {
                 });
                 throw err;
             } finally {
-                const currentSet = activeLoads.get(key);
+                const currentSet = this.activeLoads.get(key);
                 if (currentSet) {
                     currentSet.delete(cancelFn);
                     if (currentSet.size === 0) {
-                        activeLoads.delete(key);
+                        this.activeLoads.delete(key);
                     }
                 }
             }
         });
 
         ipcRegistrar.handle('save-editor:cancel-load', async (_event, payload: unknown) => {
-            const { gameKey, fileName } =
-                isPlainRecord(payload) ? payload : {};
+            const { gameKey, fileName } = isPlainObject(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 return { cancelled: false };
             }
             const key = `${gameKey}:${fileName}`;
-            const cancelFns = activeLoads.get(key);
+            const cancelFns = this.activeLoads.get(key);
             if (cancelFns && cancelFns.size > 0) {
                 for (const fn of cancelFns) {
                     fn();
                 }
-                activeLoads.delete(key);
+                this.activeLoads.delete(key);
                 return { cancelled: true };
             }
             return { cancelled: false };
         });
 
         ipcRegistrar.handle('save-editor:write-data', async (_event, payload: unknown) => {
-            const { gameKey, fileName, updates, options } =
-                isPlainRecord(payload) ? payload : {};
+            const { gameKey, fileName, updates, options } = isPlainObject(payload) ? payload : {};
 
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 console.warn('[IPC][save-editor:write-data] Invalid gameKey or fileName:', {
@@ -690,7 +420,7 @@ export class SaveEditorIpcController {
                 return { ok: false, error: 'invalid-payload' };
             }
 
-            if (updates === undefined || updates === null || typeof updates !== 'object' || Array.isArray(updates)) {
+            if (!isPlainObject(updates)) {
                 console.warn('[IPC][save-editor:write-data] Invalid updates payload type:', {
                     gameKey: sanitizeUserPaths(gameKey),
                     fileName: sanitizeUserPaths(fileName),
@@ -795,8 +525,7 @@ export class SaveEditorIpcController {
         });
 
         ipcRegistrar.handle('save-editor:rename-file', async (_event, payload: unknown) => {
-            const { gameKey, oldFileName, newFileName, overwrite } =
-                isPlainRecord(payload) ? payload : {};
+            const { gameKey, oldFileName, newFileName, overwrite } = isPlainObject(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(oldFileName) || !isValidFileName(newFileName)) {
                 console.warn('[IPC][save-editor:rename-file] Invalid payload:', {
                     gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
@@ -822,8 +551,7 @@ export class SaveEditorIpcController {
         });
 
         ipcRegistrar.handle('save-editor:delete-file', async (_event, payload: unknown) => {
-            const { gameKey, fileName } =
-                isPlainRecord(payload) ? payload : {};
+            const { gameKey, fileName } = isPlainObject(payload) ? payload : {};
             if (!isValidGameKey(gameKey) || !isValidFileName(fileName)) {
                 console.warn('[IPC][save-editor:delete-file] Invalid payload:', {
                     gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
@@ -845,502 +573,5 @@ export class SaveEditorIpcController {
                 return { ok: false, error: serialized.message, code: serialized.code };
             }
         });
-
-        ipcRegistrar.handle('save-editor:translate-batch', async (event, texts, ...extraArgs: unknown[]) => {
-            const [targetLang, opts] = extraArgs as [
-                unknown,
-                { timeoutMs?: number; maxBatchSize?: number; jobId?: string } | undefined
-            ];
-            const [rawTexts, rawTargetLang, rawOpts] = (
-                texts !== null &&
-                typeof texts === 'object' &&
-                !Array.isArray(texts) &&
-                'texts' in (texts as Record<string, unknown>)
-            )
-                ? [
-                    (texts as Record<string, unknown>).texts,
-                    (texts as Record<string, unknown>).targetLang,
-                    ((texts as Record<string, unknown>).options ?? (texts as Record<string, unknown>).opts) as { timeoutMs?: number; maxBatchSize?: number; jobId?: string } | undefined
-                ]
-                : [texts, targetLang, opts];
-
-            let jobId: string | undefined;
-            if (rawOpts?.jobId !== undefined) {
-                if (typeof rawOpts.jobId !== 'string') {
-                    throw new Error('invalid-job-id');
-                }
-                const trimmedJobId = rawOpts.jobId.trim();
-                if (trimmedJobId.length === 0 || trimmedJobId.length > 128) {
-                    throw new Error('invalid-job-id');
-                }
-                jobId = trimmedJobId;
-            }
-
-            if (!Array.isArray(rawTexts) || !rawTexts.every((t) => typeof t === 'string')) {
-                console.warn('[save-editor:translate-batch] Ingress validation failed: texts must be an array of strings');
-                throw new Error('invalid-texts-array');
-            }
-
-            if (rawTexts.length === 0) {
-                return {};
-            }
-
-            if (typeof rawTargetLang !== 'string' || !BCP47_REGEX.test(rawTargetLang.trim())) {
-                throw new Error('invalid-target-lang');
-            }
-            const cleanTargetLang = rawTargetLang.trim();
-
-            const maxBatch =
-                typeof rawOpts?.maxBatchSize === 'number' &&
-                Number.isFinite(rawOpts.maxBatchSize) &&
-                rawOpts.maxBatchSize > 0
-                    ? Math.min(Math.floor(rawOpts.maxBatchSize), 10_000)
-                    : 10_000;
-            if (rawTexts.length > maxBatch || rawTexts.some((t: string) => t.length > 500)) {
-                throw new Error('batch-query-too-large');
-            }
-
-            const timeoutMs =
-                typeof rawOpts?.timeoutMs === 'number' &&
-                Number.isFinite(rawOpts.timeoutMs) &&
-                rawOpts.timeoutMs > 0
-                    ? Math.min(Math.max(1, Math.floor(rawOpts.timeoutMs)), 600_000)
-                    : 600_000;
-
-            if (!saveEditorTranslationOrchestrator) {
-                throw new Error('translation-orchestrator-unavailable');
-            }
-
-            const controller = new AbortController();
-            if (jobId) {
-                const existing = this.activeTranslations.get(jobId);
-                if (existing) {
-                    existing.abort();
-                }
-                this.activeTranslations.set(jobId, controller);
-            }
-
-            const onDestroyed = () => controller.abort();
-            if (event?.sender?.isDestroyed?.()) {
-                controller.abort();
-            } else {
-                try {
-                    event?.sender?.once?.('destroyed', onDestroyed);
-                } catch {
-                    controller.abort();
-                }
-            }
-
-            try {
-                const translated = await saveEditorTranslationOrchestrator.translateBatch(rawTexts, cleanTargetLang, {
-                    signal: controller.signal,
-                    timeoutMs,
-                    onProgress: (progress) => {
-                        if (!event?.sender?.isDestroyed?.()) {
-                            const safePartial = progress.partialTranslations
-                                ? stripDangerousTranslationKeys(progress.partialTranslations)
-                                : undefined;
-                            event?.sender?.send?.('save-editor:translate-progress', {
-                                jobId: jobId ?? '',
-                                completed: progress.completed,
-                                total: progress.total,
-                                status: progress.status,
-                                ...(safePartial !== undefined ? { partialTranslations: safePartial } : {}),
-                                ...(progress.retryAfterMs !== undefined ? { retryAfterMs: progress.retryAfterMs } : {}),
-                            });
-                        }
-                    },
-                });
-                return stripDangerousTranslationKeys(translated);
-            } catch (err: unknown) {
-                if (controller.signal.aborted) {
-                    console.log('[save-editor:translate-batch] Translation job cancelled:', {
-                        jobId: jobId ?? 'unassigned',
-                        reason: event?.sender?.isDestroyed?.() ? 'window-destroyed' : 'client-cancelled',
-                    });
-                    throw new DOMException('Translation batch cancelled by client', 'AbortError');
-                }
-                if (err instanceof TranslationError) {
-                    throw new TranslationError(
-                        err.code,
-                        sanitizeAndRedactText(err.message),
-                        {
-                            statusCode: err.statusCode,
-                            retryAfterMs: err.retryAfterMs,
-                            bisectCandidate: err.bisectCandidate,
-                            missingPairs: err.missingPairs,
-                        }
-                    );
-                }
-                throw err;
-            } finally {
-                try {
-                    if (!event?.sender?.isDestroyed?.()) {
-                        event?.sender?.removeListener?.('destroyed', onDestroyed);
-                    }
-                } catch {
-                    // Ignore destroyed WebContents object error during cleanup
-                }
-                if (jobId && this.activeTranslations.get(jobId) === controller) {
-                    this.activeTranslations.delete(jobId);
-                }
-            }
-        });
-
-        ipcRegistrar.handle('save-editor:cancel-translate', async (_event, payload) => {
-            const rawJobId = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>).jobId : undefined;
-            const jobId = typeof rawJobId === 'string' ? rawJobId.trim() : '';
-            if (jobId && jobId.length <= 128 && this.activeTranslations.has(jobId)) {
-                this.activeTranslations.get(jobId)?.abort();
-                this.activeTranslations.delete(jobId);
-                return { cancelled: true };
-            }
-            return { cancelled: false };
-        });
-
-        ipcRegistrar.handle('save-editor:get-translation-config', async () => {
-            if (!saveEditorTranslationOrchestrator) {
-                throw new Error('translation-orchestrator-unavailable');
-            }
-            const status = await saveEditorTranslationOrchestrator.getConfigStatus();
-            return toConfigStatusDto(status);
-        });
-
-        ipcRegistrar.handle('save-editor:update-translation-config', async (_event, payload: unknown) => {
-            if (!saveEditorTranslationOrchestrator) {
-                throw new Error('translation-orchestrator-unavailable');
-            }
-            const rawSecrets = collectRawDraftSecrets(payload);
-            let parsedSecrets = rawSecrets;
-            try {
-                const { patch, secrets } = parseTranslationConfigPatch(payload, false);
-                parsedSecrets = secrets.length > 0 ? secrets : rawSecrets;
-                const status = await saveEditorTranslationOrchestrator.updateConfig(patch!);
-                return toConfigStatusDto(status);
-            } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
-                const safeMsg = sanitizeAndRedactText(rawMsg, parsedSecrets);
-                const causeChain =
-                    err instanceof Error && err.cause
-                        ? extractRedactedSanitizedCauseChain(err.cause, parsedSecrets)
-                        : undefined;
-                console.error('[IPC][save-editor:update-translation-config] Failed to update translation config:', {
-                    error: safeMsg,
-                    ...(causeChain ? { causeChain } : {}),
-                });
-                if (err instanceof TranslationError) {
-                    throw new TranslationError(err.code, safeMsg, { secrets: parsedSecrets });
-                }
-                if (err instanceof Error && err.name === 'AbortError') {
-                    throw new DOMException(safeMsg, 'AbortError');
-                }
-                throw new Error(safeMsg);
-            }
-        });
-
-        ipcRegistrar.handle('save-editor:test-translation-provider', async (_event, payload: unknown) => {
-            if (!saveEditorTranslationOrchestrator) {
-                return {
-                    ok: false,
-                    errorCode: 'UPSTREAM_ERROR' as TranslationErrorCode,
-                    message: 'translation-orchestrator-unavailable',
-                };
-            }
-            const rawSecrets = collectRawDraftSecrets(payload);
-            let parsedSecrets = rawSecrets;
-            try {
-                const { patch, secrets } = parseTranslationConfigPatch(payload, true);
-                parsedSecrets = secrets.length > 0 ? secrets : rawSecrets;
-                const result = await saveEditorTranslationOrchestrator.testProvider(patch);
-                if (result.ok) {
-                    return { ok: true, latencyMs: result.latencyMs };
-                }
-                const safeError = redactSecrets(sanitizeUserPaths(result.error), parsedSecrets);
-                const resolvedCode =
-                    typeof result.code === 'string' && VALID_TRANSLATION_ERROR_CODES.has(result.code as TranslationErrorCode)
-                        ? (result.code as TranslationErrorCode)
-                        : 'UPSTREAM_ERROR';
-                return {
-                    ok: false,
-                    errorCode: resolvedCode,
-                    message: safeError,
-                };
-            } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
-                const safeMsg = redactSecrets(sanitizeUserPaths(rawMsg), parsedSecrets);
-                const causeChain =
-                    err instanceof Error && err.cause
-                        ? redactSecrets(JSON.stringify(extractSanitizedCauseChain(err.cause)), parsedSecrets)
-                        : undefined;
-                console.error('[IPC][save-editor:test-translation-provider] Provider test failed:', {
-                    error: safeMsg,
-                    ...(causeChain ? { causeChain } : {}),
-                });
-                return {
-                    ok: false,
-                    errorCode: extractTranslationErrorCode(err),
-                    message: safeMsg,
-                };
-            }
-        });
-
-        ipcRegistrar.handle('save-editor:get-translation-cache-stats', async (_event, lang?: unknown) => {
-            if (lang !== undefined && (typeof lang !== 'string' || !BCP47_REGEX.test(lang))) {
-                throw new Error('invalid-target-lang');
-            }
-            if (!saveEditorTranslationOrchestrator) {
-                return { totalEntries: 0, totalBytes: 0, languages: {} };
-            }
-            return await saveEditorTranslationOrchestrator.getCacheStats(lang);
-        });
-
-        ipcRegistrar.handle('save-editor:clear-translation-cache', async (_event, lang?: unknown) => {
-            if (lang !== undefined && (typeof lang !== 'string' || !BCP47_REGEX.test(lang))) {
-                return { ok: false, error: 'invalid-target-lang' };
-            }
-            if (!saveEditorTranslationOrchestrator) {
-                return { ok: false, error: 'translation-orchestrator-unavailable' };
-            }
-            try {
-                const before = await saveEditorTranslationOrchestrator.getCacheStats(lang);
-                await saveEditorTranslationOrchestrator.clearCache(lang);
-                return { ok: true, clearedEntries: before.totalEntries };
-            } catch (err: unknown) {
-                const serialized = serializeIpcError(err, 'save-editor:clear-translation-cache');
-                console.error('[IPC][save-editor:clear-translation-cache] Failed to clear translation cache:', {
-                    lang: typeof lang === 'string' ? sanitizeUserPaths(lang) : 'all',
-                    error: serialized.message,
-                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
-                });
-                return { ok: false, error: serialized.message };
-            }
-        });
-
-        ipcRegistrar.handle('save-editor:load-translations', async (_event, lang: unknown) => {
-            if (typeof lang !== 'string' || !BCP47_REGEX.test(lang)) {
-                console.warn('[IPC][save-editor:load-translations] Invalid BCP-47 language tag:', {
-                    lang: typeof lang === 'string' ? sanitizeUserPaths(lang) : typeof lang,
-                });
-                return {};
-            }
-            if (!saveEditorService?.loadTranslations) {
-                return {};
-            }
-            try {
-                return await saveEditorService.loadTranslations(lang);
-            } catch (err: unknown) {
-                const rawMsg = err instanceof Error ? err.message : String(err);
-                console.error('[IPC][save-editor:load-translations] Load translations failed:', {
-                    lang: sanitizeUserPaths(lang),
-                    error: sanitizeAndRedactText(rawMsg),
-                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
-                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
-                });
-                return {};
-            }
-        });
-
-        ipcRegistrar.handle('save-editor:save-translations', async (_event, payload: unknown) => {
-            const { lang, translations } =
-                isPlainRecord(payload) ? payload : {};
-            if (typeof lang !== 'string' || !BCP47_REGEX.test(lang)) {
-                console.warn('[IPC][save-editor:save-translations] Invalid BCP-47 language tag:', {
-                    lang: typeof lang === 'string' ? sanitizeUserPaths(lang) : typeof lang,
-                });
-                return { ok: false, error: 'invalid-payload' };
-            }
-            if (translations === null || typeof translations !== 'object' || Array.isArray(translations)) {
-                console.warn('[IPC][save-editor:save-translations] Invalid translations payload:', {
-                    lang: sanitizeUserPaths(lang),
-                });
-                return { ok: false, error: 'invalid-payload' };
-            }
-            const entries = Object.entries(translations);
-            if (entries.length > 10000) {
-                console.warn('[IPC][save-editor:save-translations] Translations entry limit exceeded:', {
-                    lang: sanitizeUserPaths(lang),
-                    count: entries.length,
-                });
-                return { ok: false, error: 'invalid-payload' };
-            }
-            if (entries.length === 0) {
-                return { ok: true };
-            }
-            const sanitizedTranslations: Record<string, string> = Object.create(null);
-            for (const [k, v] of entries) {
-                if (typeof k !== 'string' || DANGEROUS_KEYS.has(k) || k.length === 0 || k.length > 300) {
-                    continue;
-                }
-                if (typeof v !== 'string' || v.length > 4096) {
-                    continue;
-                }
-                sanitizedTranslations[k] = v;
-            }
-            if (Object.keys(sanitizedTranslations).length === 0) {
-                console.warn('[IPC][save-editor:save-translations] All translation entries stripped:', {
-                    abort_reason: 'ALL_KEYS_STRIPPED',
-                    lang: sanitizeUserPaths(lang),
-                });
-                return { ok: false, error: 'invalid-payload' };
-            }
-            if (!saveEditorService?.saveTranslations) {
-                return { ok: false, error: 'service-unavailable' };
-            }
-            try {
-                return await saveEditorService.saveTranslations(lang, sanitizedTranslations);
-            } catch (err: unknown) {
-                const serialized = serializeIpcError(err, 'save-editor:save-translations');
-                console.error('[IPC][save-editor:save-translations] Save translations failed:', {
-                    lang: sanitizeUserPaths(lang),
-                    error: serialized.message,
-                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
-                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
-                });
-                return { ok: false, error: serialized.message };
-            }
-        });
-
-        ipcRegistrar.on('save-editor:open-window', (_event, gameKey) => {
-            this.openSaveEditorWindow(gameKey);
-        });
-    }
-
-    private openSaveEditorWindow(gameKey: unknown): void {
-        if (!isValidGameKey(gameKey)) {
-            console.warn(
-                '[IPC][save-editor:open-window] Invalid gameKey received:',
-                typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey
-            );
-            return;
-        }
-        const normalizedGameKey = gameKey;
-
-        const existingWin = this.openWindows.get(normalizedGameKey);
-        if (existingWin && !existingWin.isDestroyed()) {
-            if (existingWin.isMinimized?.()) {
-                existingWin.restore?.();
-            }
-            existingWin.focus?.();
-            return;
-        }
-
-        const BrowserWindowConstructor = this.options.browserWindow || electronBrowserWindow;
-        if (typeof BrowserWindowConstructor !== 'function') {
-            console.warn('[IPC][save-editor:open-window] BrowserWindowConstructor is not available in headless runtime');
-            return;
-        }
-
-        const { paths } = this.options;
-        const shell = this.options.shell || electronShell;
-
-        const saveEditorWin = new BrowserWindowConstructor({
-            width: 1000,
-            height: 700,
-            backgroundColor: '#121212',
-            autoHideMenuBar: true,
-            icon: paths ? paths.mainWindowIconPath : undefined,
-            webPreferences: {
-                preload: paths ? paths.preloadPath : undefined,
-                contextIsolation: true,
-                nodeIntegration: false,
-                sandbox: true
-            }
-        });
-
-        this.openWindows.set(normalizedGameKey, saveEditorWin);
-
-        saveEditorWin.on?.('closed', () => {
-            if (this.openWindows.get(normalizedGameKey) === saveEditorWin) {
-                this.openWindows.delete(normalizedGameKey);
-            }
-        });
-
-        saveEditorWin.webContents?.on?.('render-process-gone', async (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
-            const reason = details?.reason ?? 'unknown';
-            const exitCode = details?.exitCode ?? -1;
-            const sanitizedKey = sanitizeUserPaths(normalizedGameKey);
-            const message = `Render process gone for gameKey "${sanitizedKey}": reason=${reason}, exitCode=${exitCode}`;
-            console.error(`[save-editor] ${message}`);
-            this.logBuffer.push(`[${new Date().toISOString()}][ERROR][${sanitizedKey}] ${message}`);
-            if (this.openWindows.get(normalizedGameKey) === saveEditorWin) {
-                this.openWindows.delete(normalizedGameKey);
-            }
-            try {
-                if (!saveEditorWin.isDestroyed()) {
-                    saveEditorWin.destroy();
-                }
-            } catch (destroyErr) {
-                console.warn('[save-editor] Non-fatal error destroying window after render-process-gone:', {
-                    gameKey: sanitizedKey,
-                    error: sanitizeUserPaths(destroyErr instanceof Error ? destroyErr.message : destroyErr),
-                    stack: destroyErr instanceof Error && destroyErr.stack ? sanitizeUserPaths(destroyErr.stack) : undefined,
-                });
-            }
-
-            if (reason === 'clean-exit' || this.isQuitting) {
-                return;
-            }
-
-            const dialog = this.options.dialog || electronDialog;
-            if (typeof dialog?.showMessageBox === 'function') {
-                try {
-                    const res = await dialog.showMessageBox({
-                        type: 'error',
-                        title: 'Save Editor Crashed',
-                        message: 'The Save Editor window terminated unexpectedly.',
-                        detail: `Reason: ${reason} (Exit Code: ${exitCode})\n\nAny unsaved edits in that window could not be preserved.`,
-                        buttons: ['Reopen Save Editor', 'Close'],
-                        defaultId: 0,
-                        cancelId: 1,
-                        noLink: true,
-                    });
-                    if (this.isQuitting) {
-                        return;
-                    }
-                    if (res?.response === 0) {
-                        this.openSaveEditorWindow(normalizedGameKey);
-                    }
-                } catch (dialogErr) {
-                    console.warn('[save-editor] Failed to display crash recovery dialog:', {
-                        gameKey: sanitizedKey,
-                        error: sanitizeUserPaths(dialogErr instanceof Error ? dialogErr.message : dialogErr),
-                        stack: dialogErr instanceof Error && dialogErr.stack ? sanitizeUserPaths(dialogErr.stack) : undefined,
-                    });
-                }
-            }
-        });
-
-        const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-        attachWindowNavigationGuard(saveEditorWin.webContents, {
-            devServerUrl,
-            allowedHtmlPath: paths?.saveEditorHtmlPath,
-            platform: this.options?.platform,
-            shell,
-            logTag: '[save-editor]',
-        });
-
-        saveEditorWin.removeMenu?.();
-        saveEditorWin.setMenuBarVisibility?.(false);
-
-        saveEditorWin.webContents?.on?.('console-message', (event, legacyLevel, legacyMessage) => {
-            const eventRecord = event as unknown as { sender?: { isDestroyed?: () => boolean }; level?: unknown; message?: unknown };
-            if (saveEditorWin.isDestroyed() || eventRecord?.sender?.isDestroyed?.()) return;
-            const level = eventRecord?.level ?? legacyLevel;
-            const message = typeof eventRecord?.message === 'string' ? eventRecord.message : legacyMessage;
-            const sanitized = sanitizeUserPaths(message);
-            const sanitizedKey = sanitizeUserPaths(normalizedGameKey);
-            const entry = `[${new Date().toISOString()}][level:${level}][${sanitizedKey}] ${sanitized}`;
-            this.logBuffer.push(entry);
-        });
-
-        if (paths) {
-            if (process.env.VITE_DEV_SERVER_URL) {
-                saveEditorWin.loadURL?.(`${process.env.VITE_DEV_SERVER_URL}/save-editor.html?gameKey=${encodeURIComponent(normalizedGameKey)}`);
-            } else {
-                saveEditorWin.loadFile?.(paths.saveEditorHtmlPath, {
-                    search: `gameKey=${encodeURIComponent(normalizedGameKey)}`
-                });
-            }
-        }
     }
 }

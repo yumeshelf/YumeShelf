@@ -5,7 +5,9 @@ import { AppIpcController } from './controllers/app.controller';
 import { BergamotIpcController } from './controllers/bergamot.controller';
 import { LibraryIpcController } from './controllers/library.controller';
 import { SaveEditorIpcController } from './controllers/save-editor.controller';
+import { SaveTranslationIpcController } from './controllers/save-translation.controller';
 import { TranslationIpcController } from './controllers/translation.controller';
+import { createSaveEditorWindowManager, type SaveEditorWindowManager } from '../window/save-editor-window-manager';
 import { extractRedactedSanitizedCauseChain, serializeIpcError } from './error-serializer';
 import { assertAllowedSenderFrame, IpcIngressError, type SenderGuardOptions } from './sender-guard';
 import type { ControllerIpcOptions, IpcRegistrar, RegisterIpcOptions } from './types';
@@ -88,6 +90,8 @@ export class IpcRouter {
     private readonly libraryController: LibraryIpcController;
     private readonly translationController: TranslationIpcController;
     private readonly saveEditorController: SaveEditorIpcController;
+    private readonly saveTranslationController: SaveTranslationIpcController;
+    private readonly saveEditorWindowManager: SaveEditorWindowManager;
 
     constructor(options: RegisterIpcOptions) {
         const isPackaged = resolveIsPackaged(options.app);
@@ -106,7 +110,12 @@ export class IpcRouter {
         this.bergamotController = new BergamotIpcController(controllerOptions);
         this.libraryController = new LibraryIpcController(controllerOptions);
         this.translationController = new TranslationIpcController(controllerOptions);
-        this.saveEditorController = new SaveEditorIpcController(controllerOptions);
+        this.saveEditorWindowManager = createSaveEditorWindowManager(controllerOptions);
+        this.saveEditorController = new SaveEditorIpcController({
+            ...controllerOptions,
+            getWindow: (gameKey) => this.saveEditorWindowManager.getWindow(gameKey),
+        });
+        this.saveTranslationController = new SaveTranslationIpcController(controllerOptions);
     }
 
     public registerAll(): void {
@@ -116,5 +125,7 @@ export class IpcRouter {
         this.libraryController.registerHandlers();
         this.translationController.registerHandlers();
         this.saveEditorController.registerHandlers();
+        this.saveTranslationController.registerHandlers();
+        this.saveEditorWindowManager.registerHandlers();
     }
 }

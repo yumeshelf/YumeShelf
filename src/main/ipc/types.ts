@@ -51,7 +51,6 @@ export interface RegisterIpcOptions {
     startupServices: StartupServices;
     defaultGamesDir: string;
     paths: AppPathsInstance;
-    diagnosticBufferCapacity?: number;
     platform?: NodeJS.Platform;
     fetchFn?: typeof fetch;
     now?: () => number;
