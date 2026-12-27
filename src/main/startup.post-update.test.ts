@@ -300,7 +300,7 @@ describe('startupServices persisted update modes & deferred install gate', () =>
     });
     expect(okDownloadHarness.startAppUpdateDownload).toHaveBeenCalledTimes(1);
     expect(
-      okDownloadHarness.logAppUpdateDebug.mock.calls.some((call) =>
+      okDownloadHarness.logAppUpdateDebug.mock.calls.some((call: unknown[]) =>
         String(call[0]).includes('download-failed')
       )
     ).toBe(false);
@@ -327,7 +327,7 @@ describe('startupServices persisted update modes & deferred install gate', () =>
     expect(harness.startAppUpdateDownload).toHaveBeenCalledTimes(1);
     expect(
       harness.logAppUpdateDebug.mock.calls.some(
-        (call) => call[0] === 'triggerBackgroundChecks app-update download-failed reason=disk-full'
+        (call: unknown[]) => call[0] === 'triggerBackgroundChecks app-update download-failed reason=disk-full'
       )
     ).toBe(true);
   });
@@ -367,7 +367,7 @@ describe('startupServices persisted update modes & deferred install gate', () =>
       languagePackUpdatesMode: 'automatic',
     });
 
-    const combined = harness.logAppUpdateDebug.mock.calls.map((c) => String(c[0])).join('\n');
+    const combined = harness.logAppUpdateDebug.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
     expect(combined).toContain('<USER_DIR>');
     expect(combined).toContain('[REDACTED]');
     expect(combined).not.toContain('alice');
