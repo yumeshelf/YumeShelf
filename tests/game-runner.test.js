@@ -1,68 +1,96 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const fs = require('node:fs');
 
 const {
     detectInstalledRunners,
     resolveGameLaunch,
     determineRunnerMode,
     GameRunnerService,
-    ensureLinuxExecutablePermissions
-} = require('../dist/main/game-runner');
+    ensurePosixExecutablePermissions
+} = require('@yumeshelf/library');
 
 const {
     normalizeSessionJournal
 } = require('@yumeshelf/playtime');
 
+function createEnvPaths(homeDir, overrides = {}) {
+    return {
+        getHomeDir: () => homeDir,
+        getAppSupportDir: () => overrides.appSupportDir ?? path.posix.join(homeDir, 'Library', 'Application Support'),
+        getXdgDataHome: () => overrides.xdgDataHome,
+        getXdgConfigHome: () => overrides.xdgConfigHome,
+        getMacApplicationSupportHome: () => overrides.macAppSupportHome,
+    };
+}
+
 test('Game Runner Detection: Discovers system runners and compatibility tools', async (t) => {
-    await t.test('detects native execution on Windows and Linux', async () => {
-        const mockWinEnv = {
-            platform: 'win32',
-            env: {},
-            existsSync: () => false,
-            readdirSync: () => []
+    await t.test('detects native execution on Windows, Linux, and macOS', async () => {
+        const emptyFs = {
+            exists: async () => false,
+            readdir: async () => [],
         };
-        const winRunners = await detectInstalledRunners(mockWinEnv);
+
+        const winRunners = await detectInstalledRunners({
+            targetPlatform: 'win32',
+            env: {},
+            fs: emptyFs,
+            envPaths: createEnvPaths(''),
+        });
         assert.equal(winRunners.length, 1);
         assert.equal(winRunners[0].mode, 'native');
         assert.equal(winRunners[0].id, 'native-windows');
 
-        const mockLinuxEnv = {
-            platform: 'linux',
+        const linuxRunners = await detectInstalledRunners({
+            targetPlatform: 'linux',
             env: { HOME: '/home/gamer', PATH: '/usr/bin' },
-            existsSync: () => false,
-            readdirSync: () => []
-        };
-        const linuxRunners = await detectInstalledRunners(mockLinuxEnv);
+            fs: emptyFs,
+            envPaths: createEnvPaths('/home/gamer'),
+        });
         assert.ok(linuxRunners.some((r) => r.mode === 'native' && r.id === 'native-linux'));
+
+        const macRunners = await detectInstalledRunners({
+            targetPlatform: 'darwin',
+            env: { HOME: '/Users/gamer', PATH: '/usr/bin' },
+            fs: emptyFs,
+            envPaths: createEnvPaths('/Users/gamer'),
+        });
+        assert.ok(macRunners.some((r) => r.mode === 'native' && r.id === 'native-macos'));
+        assert.ok(!macRunners.some((r) => r.path === '/usr/bin/wine'));
     });
 
     await t.test('detects System Wine, Steam Proton, and UMU Launcher on Linux', async () => {
-        const mockFs = new Set([
+        const mockPaths = new Set([
             '/usr/bin/wine',
             '/home/gamer/.local/bin/umu-run',
             '/home/gamer/.steam/root/compatibilitytools.d/GE-Proton8-25/proton',
             '/home/gamer/.local/share/Steam/steamapps/common/Proton 8.0/proton',
-            '/home/gamer/.local/share/bottles/runners/soda-7.0-9/bin/wine'
+            '/home/gamer/.local/share/bottles/runners/soda-7.0-9/bin/wine',
         ]);
 
-        const mockLinuxEnv = {
-            platform: 'linux',
-            env: {
-                HOME: '/home/gamer',
-                PATH: '/usr/bin:/home/gamer/.local/bin'
-            },
-            existsSync: (p) => mockFs.has(p) || p === '/home/gamer/.steam/root/compatibilitytools.d' || p === '/home/gamer/.local/share/Steam/steamapps/common' || p === '/home/gamer/.local/share/bottles/runners',
-            readdirSync: (p) => {
+        const mockFs = {
+            exists: async (p) =>
+                mockPaths.has(p) ||
+                p === '/home/gamer/.steam/root/compatibilitytools.d' ||
+                p === '/home/gamer/.local/share/Steam/steamapps/common' ||
+                p === '/home/gamer/.local/share/bottles/runners',
+            readdir: async (p) => {
                 if (p === '/home/gamer/.steam/root/compatibilitytools.d') return ['GE-Proton8-25'];
                 if (p === '/home/gamer/.local/share/Steam/steamapps/common') return ['Proton 8.0'];
                 if (p === '/home/gamer/.local/share/bottles/runners') return ['soda-7.0-9'];
                 return [];
-            }
+            },
         };
 
-        const runners = await detectInstalledRunners(mockLinuxEnv);
+        const runners = await detectInstalledRunners({
+            targetPlatform: 'linux',
+            env: {
+                HOME: '/home/gamer',
+                PATH: '/usr/bin:/home/gamer/.local/bin',
+            },
+            fs: mockFs,
+            envPaths: createEnvPaths('/home/gamer'),
+        });
         assert.ok(runners.some((r) => r.mode === 'wine' && r.path === '/usr/bin/wine'));
         assert.ok(runners.some((r) => r.mode === 'umu' && r.path === '/home/gamer/.local/bin/umu-run'));
         assert.ok(runners.some((r) => r.mode === 'proton' && r.path === '/home/gamer/.steam/root/compatibilitytools.d/GE-Proton8-25/proton'));
@@ -75,58 +103,64 @@ test('Game Runner Launch Resolver: Resolves parameter matrix across platforms an
     const chmodCalls = [];
     const accessCalls = [];
 
-    const mockResolverEnv = {
-        platform: 'linux',
-        env: { HOME: '/home/gamer' },
-        chmodSync: (p, mode) => {
+    const mockFs = {
+        chmod: async (p, mode) => {
             chmodCalls.push({ path: p, mode });
         },
-        accessSync: (p, mode) => {
+        access: async (p, mode) => {
             accessCalls.push({ path: p, mode });
             if (p.includes('unexecutable')) {
                 throw new Error('Permission denied');
             }
         },
-        existsSync: () => true
+        exists: async () => true,
+    };
+
+    const mockOptions = {
+        targetPlatform: 'linux',
+        env: { HOME: '/home/gamer' },
+        fs: mockFs,
+        envPaths: createEnvPaths('/home/gamer'),
     };
 
     await t.test('resolves Native Linux launch and applies chmod +x if missing', async () => {
         const game = {
             platform: 'linux',
             exePath: '/games/SuperGame/unexecutable_game.x86_64',
-            gameKey: 'super-game'
+            gameKey: 'super-game',
         };
 
-        const launch = await resolveGameLaunch(game, {}, {}, [], mockResolverEnv);
+        const launch = await resolveGameLaunch(game, {}, undefined, [], mockOptions);
         assert.equal(launch.runnerMode, 'native');
         assert.equal(launch.targetPlatform, 'linux');
         assert.equal(launch.command, '/games/SuperGame/unexecutable_game.x86_64');
         assert.deepEqual(launch.args, []);
 
-        // Verify chmod 0o755 was triggered
+        // Verify chmod 0o755 fallback when stat is omitted
         assert.ok(chmodCalls.some((c) => c.path === '/games/SuperGame/unexecutable_game.x86_64' && c.mode === 0o755));
+        assert.equal(typeof ensurePosixExecutablePermissions, 'function');
     });
 
     await t.test('resolves Windows .exe launch on Linux with Wine and custom WINEPREFIX', async () => {
         const game = {
             platform: 'windows',
             exePath: '/games/VisualNovel/game.exe',
-            gameKey: 'vn-game'
+            gameKey: 'vn-game',
         };
 
         const runnerConfig = {
             mode: 'wine',
             winePrefixPath: '/home/gamer/.custom-wine-prefix',
             customArgs: ['--debug'],
-            customEnv: { DXVK_HUD: '1' }
+            customEnv: { DXVK_HUD: '1' },
         };
 
         const launch = await resolveGameLaunch(
             game,
             runnerConfig,
-            {},
+            undefined,
             [{ id: 'wine-usr', name: 'Wine', mode: 'wine', path: '/usr/bin/wine' }],
-            mockResolverEnv
+            mockOptions
         );
 
         assert.equal(launch.runnerMode, 'wine');
@@ -141,15 +175,15 @@ test('Game Runner Launch Resolver: Resolves parameter matrix across platforms an
         const game = {
             platform: 'windows',
             exePath: '/games/RPG/rpg.exe',
-            gameKey: 'rpg-game'
+            gameKey: 'rpg-game',
         };
 
         const runnerConfig = {
             mode: 'proton',
-            protonPath: '/home/gamer/.steam/root/compatibilitytools.d/GE-Proton/proton'
+            protonPath: '/home/gamer/.steam/root/compatibilitytools.d/GE-Proton/proton',
         };
 
-        const launch = await resolveGameLaunch(game, runnerConfig, {}, [], mockResolverEnv);
+        const launch = await resolveGameLaunch(game, runnerConfig, undefined, [], mockOptions);
         assert.equal(launch.runnerMode, 'proton');
         assert.equal(launch.targetPlatform, 'windows');
         assert.equal(launch.command, '/home/gamer/.steam/root/compatibilitytools.d/GE-Proton/proton');
@@ -162,20 +196,20 @@ test('Game Runner Launch Resolver: Resolves parameter matrix across platforms an
         const game = {
             platform: 'windows',
             exePath: '/games/Indie/indie.exe',
-            gameKey: 'indie-game'
+            gameKey: 'indie-game',
         };
 
         const runnerConfig = {
             mode: 'umu',
-            customArgs: ['-w']
+            customArgs: ['-w'],
         };
 
         const launch = await resolveGameLaunch(
             game,
             runnerConfig,
-            {},
+            undefined,
             [{ id: 'umu', name: 'UMU', mode: 'umu', path: '/usr/bin/umu-run' }],
-            mockResolverEnv
+            mockOptions
         );
 
         assert.equal(launch.runnerMode, 'umu');
@@ -187,57 +221,141 @@ test('Game Runner Launch Resolver: Resolves parameter matrix across platforms an
         const game = {
             platform: 'windows',
             exePath: '/games/Custom/game.exe',
-            gameKey: 'custom-game'
+            gameKey: 'custom-game',
         };
 
         const runnerConfig = {
             mode: 'custom',
             customRunnerPath: '/opt/special-launcher/run',
-            customArgs: ['--profile', 'fast']
+            customArgs: ['--profile', 'fast'],
         };
 
-        const launch = await resolveGameLaunch(game, runnerConfig, {}, [], mockResolverEnv);
+        const launch = await resolveGameLaunch(game, runnerConfig, undefined, [], mockOptions);
         assert.equal(launch.runnerMode, 'custom');
         assert.equal(launch.command, '/opt/special-launcher/run');
         assert.deepEqual(launch.args, ['--profile', 'fast', '/games/Custom/game.exe']);
+    });
+
+    await t.test('resolves macOS .app bundle and standalone Mach-O binary natively', async () => {
+        const appBundleRoot = '/Applications/MyGame.app';
+        const appInnerExe = '/Applications/MyGame.app/Contents/MacOS/MyGame';
+        const appPlist = '/Applications/MyGame.app/Contents/Info.plist';
+        const machoBin = '/games/MacStandalone/my_macho';
+        const machoHeader = Buffer.alloc(32);
+        machoHeader.writeUInt32BE(0xcffaedfe, 0);
+        machoHeader.writeInt32LE(0x0100000c, 4);
+
+        const macFs = {
+            exists: async (p) =>
+                p === appBundleRoot ||
+                p === appInnerExe ||
+                p === appPlist ||
+                p === machoBin,
+            stat: async (p) => ({
+                size: p === machoBin ? machoHeader.length : 1024,
+                isDirectory: () => p === appBundleRoot,
+                isFile: () => p === appInnerExe || p === appPlist || p === machoBin,
+                mode: 0o755,
+            }),
+            readdir: async (p) => {
+                if (p === '/Applications/MyGame.app/Contents/MacOS') return ['MyGame'];
+                return [];
+            },
+            readFile: async (p) => {
+                if (p === appPlist) {
+                    return '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleExecutable</key><string>MyGame</string></dict></plist>';
+                }
+                return Buffer.alloc(0);
+            },
+            access: async () => {},
+            open: async (p) => {
+                assert.equal(p, machoBin);
+                return {
+                    read: async (target, offset, length, position) => {
+                        const start = Number.isFinite(position) ? Math.max(0, position) : 0;
+                        const slice = machoHeader.subarray(start, start + length);
+                        slice.copy(target, offset);
+                        return { bytesRead: slice.length, buffer: target };
+                    },
+                    close: async () => {},
+                };
+            },
+        };
+
+        const macOptions = {
+            targetPlatform: 'darwin',
+            env: { HOME: '/Users/gamer' },
+            fs: macFs,
+            envPaths: createEnvPaths('/Users/gamer'),
+        };
+
+        assert.equal(
+            determineRunnerMode({ exePath: appBundleRoot }, undefined, undefined, [], { targetPlatform: 'darwin' }),
+            'native'
+        );
+
+        const appLaunch = await resolveGameLaunch(
+            { exePath: appBundleRoot, gameKey: 'mac-app' },
+            {},
+            undefined,
+            [],
+            macOptions
+        );
+        assert.equal(appLaunch.runnerMode, 'native');
+        assert.equal(appLaunch.targetPlatform, 'macos');
+        assert.equal(appLaunch.command, appInnerExe);
+
+        const machoLaunch = await resolveGameLaunch(
+            { exePath: machoBin, gameKey: 'mac-macho' },
+            {},
+            undefined,
+            [],
+            macOptions
+        );
+        assert.equal(machoLaunch.runnerMode, 'native');
+        assert.equal(machoLaunch.targetPlatform, 'macos');
+        assert.equal(machoLaunch.command, machoBin);
     });
 
     await t.test('throws descriptive errors on missing configurations', async () => {
         const game = {
             platform: 'windows',
             exePath: '/games/RPG/rpg.exe',
-            gameKey: 'rpg-game'
+            gameKey: 'rpg-game',
         };
 
         // Missing proton binary
         await assert.rejects(
-            async () => resolveGameLaunch(game, { mode: 'proton' }, {}, [], mockResolverEnv),
+            async () => resolveGameLaunch(game, { mode: 'proton' }, undefined, [], mockOptions),
             /Steam Proton was not found/
         );
 
         // Missing custom runner path
         await assert.rejects(
-            async () => resolveGameLaunch(game, { mode: 'custom' }, {}, [], mockResolverEnv),
+            async () => resolveGameLaunch(game, { mode: 'custom' }, undefined, [], mockOptions),
             /Custom runner path is required/
         );
     });
 
     await t.test('native Windows environment defaults to direct execution', async () => {
-        const winEnv = {
-            platform: 'win32',
+        const winOptions = {
+            targetPlatform: 'win32',
             env: {},
-            chmodSync: () => {},
-            accessSync: () => {},
-            existsSync: () => true
+            fs: {
+                chmod: async () => {},
+                access: async () => {},
+                exists: async () => true,
+            },
+            envPaths: createEnvPaths(''),
         };
 
         const game = {
             platform: 'windows',
             exePath: 'C:\\Games\\Action\\game.exe',
-            gameKey: 'action-game'
+            gameKey: 'action-game',
         };
 
-        const launch = await resolveGameLaunch(game, {}, {}, [], winEnv);
+        const launch = await resolveGameLaunch(game, {}, undefined, [], winOptions);
         assert.equal(launch.runnerMode, 'native');
         assert.equal(launch.targetPlatform, 'windows');
         assert.equal(launch.command, path.win32.resolve('C:\\Games\\Action\\game.exe'));
@@ -247,21 +365,21 @@ test('Game Runner Launch Resolver: Resolves parameter matrix across platforms an
 test('GameRunnerService & SessionJournal Integration', async (t) => {
     await t.test('GameRunnerService stores and updates global runner settings', async () => {
         const service = new GameRunnerService({
-            initialSettings: { defaultWindowsExeMode: 'wine', defaultWinePrefix: '/wine/pfx' }
+            initialSettings: { defaultWindowsExeMode: 'wine', defaultWinePrefix: '/wine/pfx' },
         });
 
         assert.equal(service.getSettings().defaultWindowsExeMode, 'wine');
         assert.equal(service.getSettings().defaultWinePrefix, '/wine/pfx');
 
-        service.updateSettings({ defaultWindowsExeMode: 'proton' });
+        await service.updateSettings({ defaultWindowsExeMode: 'proton' });
         assert.equal(service.getSettings().defaultWindowsExeMode, 'proton');
     });
 
-    await t.test('normalizeSessionJournal preserves runner metadata and backward compatibility', () => {
+    await t.test('normalizeSessionJournal preserves runner metadata, macos targetPlatform, and backward compatibility', () => {
         const legacyRaw = {
             sessionId: 'sess-123',
             gameKey: 'game-1',
-            exePath: '/games/game.exe'
+            exePath: '/games/game.exe',
         };
         const legacyJournal = normalizeSessionJournal(legacyRaw, '/path/to/sess-123.json');
         assert.equal(legacyJournal.runner, undefined);
@@ -275,12 +393,25 @@ test('GameRunnerService & SessionJournal Integration', async (t) => {
             runner: '/usr/bin/wine',
             runnerArgs: ['/games/game.exe', '--opt'],
             env: { WINEPREFIX: '/home/gamer/.wine' },
-            targetPlatform: 'windows'
+            targetPlatform: 'windows',
         };
         const runnerJournal = normalizeSessionJournal(runnerRaw, '/path/to/sess-456.json');
         assert.equal(runnerJournal.runner, '/usr/bin/wine');
         assert.deepEqual(runnerJournal.runnerArgs, ['/games/game.exe', '--opt']);
         assert.equal(runnerJournal.env.WINEPREFIX, '/home/gamer/.wine');
         assert.equal(runnerJournal.targetPlatform, 'windows');
+
+        const macRaw = {
+            sessionId: 'sess-789',
+            gameKey: 'mac-app',
+            exePath: '/Applications/MyGame.app',
+            runner: '/Applications/MyGame.app/Contents/MacOS/MyGame',
+            runnerArgs: ['--windowed'],
+            targetPlatform: 'macos',
+        };
+        const macJournal = normalizeSessionJournal(macRaw, '/path/to/sess-789.json');
+        assert.equal(macJournal.runner, '/Applications/MyGame.app/Contents/MacOS/MyGame');
+        assert.deepEqual(macJournal.runnerArgs, ['--windowed']);
+        assert.equal(macJournal.targetPlatform, 'macos');
     });
 });
