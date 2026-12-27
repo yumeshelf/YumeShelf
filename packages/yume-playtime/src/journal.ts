@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { isSafeRecordKey, writeAtomicJson } from './internal-io.ts';
+import { isSafeArgValue, isSafeEnvKey, isSafeEnvValue, writeAtomicJson } from './internal-io.ts';
 import type { ActiveGameState, SessionJournal } from './types.ts';
 
 export const SESSION_SCHEMA_VERSION = 1;
@@ -40,8 +40,12 @@ export function normalizeSessionJournal(raw: unknown, filePath: string): Session
   const sessionId = resolveSafeSessionId(record.sessionId, filePath);
   const startedAt = toInteger(record.startedAt, Date.now());
   const lastHeartbeatAt = toInteger(record.lastHeartbeatAt, startedAt);
-  let targetPlatform: 'windows' | 'linux' | undefined;
-  if (record.targetPlatform === 'linux' || record.targetPlatform === 'windows') {
+  let targetPlatform: 'windows' | 'linux' | 'macos' | undefined;
+  if (
+    record.targetPlatform === 'linux' ||
+    record.targetPlatform === 'windows' ||
+    record.targetPlatform === 'macos'
+  ) {
     targetPlatform = record.targetPlatform;
   }
 
@@ -49,8 +53,8 @@ export function normalizeSessionJournal(raw: unknown, filePath: string): Session
   if (typeof record.env === 'object' && record.env !== null && !Array.isArray(record.env)) {
     safeEnv = {};
     for (const [k, v] of Object.entries(record.env as Record<string, unknown>)) {
-      if (isSafeRecordKey(k)) {
-        safeEnv[k] = String(v);
+      if (isSafeEnvKey(k) && isSafeEnvValue(v)) {
+        safeEnv[k] = v;
       }
     }
   }
@@ -72,7 +76,9 @@ export function normalizeSessionJournal(raw: unknown, filePath: string): Session
     failureReason: record.failureReason ? String(record.failureReason) : '',
     filePath,
     runner: record.runner ? String(record.runner) : undefined,
-    runnerArgs: Array.isArray(record.runnerArgs) ? record.runnerArgs.map(String) : undefined,
+    runnerArgs: Array.isArray(record.runnerArgs)
+      ? record.runnerArgs.filter((a): a is string => typeof a === 'string' && isSafeArgValue(a))
+      : undefined,
     env: safeEnv,
     targetPlatform
   };

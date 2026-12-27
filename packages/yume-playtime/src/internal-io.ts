@@ -4,9 +4,45 @@ import * as crypto from 'node:crypto';
 
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const RETRYABLE_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const UNSAFE_VALUE_CHAR_RE = /[\0\r\n]/;
+
+export const BLOCKED_INJECTION_ENV_KEYS: ReadonlySet<string> = new Set([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'NODE_OPTIONS',
+  'ELECTRON_RUN_AS_NODE'
+]);
 
 export function isSafeRecordKey(key: string): boolean {
   return typeof key === 'string' && key.length > 0 && !FORBIDDEN_RECORD_KEYS.has(key);
+}
+
+export function isSafeEnvKey(key: unknown): key is string {
+  if (typeof key !== 'string') {
+    return false;
+  }
+  const trimmed = key.trim();
+  if (!trimmed || !isSafeRecordKey(key) || !isSafeRecordKey(trimmed)) {
+    return false;
+  }
+  if (key.includes('=') || CONTROL_CHAR_RE.test(key)) {
+    return false;
+  }
+  return !BLOCKED_INJECTION_ENV_KEYS.has(trimmed.toUpperCase());
+}
+
+export function isSafeEnvValue(value: unknown): value is string {
+  return typeof value === 'string' && !UNSAFE_VALUE_CHAR_RE.test(value);
+}
+
+export function isSafeArgValue(value: unknown): value is string {
+  return typeof value === 'string' && !UNSAFE_VALUE_CHAR_RE.test(value);
 }
 
 export function createSerializedQueue(): <T>(task: () => Promise<T>) => Promise<T> {
