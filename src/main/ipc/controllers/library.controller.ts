@@ -1,9 +1,13 @@
 import * as fs from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { isPathWithinLibrary } from '../path-validator';
 import { RegisterIpcOptions } from '../types';
-import { GameRunnerService } from '../../game-runner';
-import type { LibraryConfig } from '@yumeshelf/library';
+import { GameRunnerService, type LibraryConfig, type LibraryLogger } from '@yumeshelf/library';
+import { isSafeRecordKey } from '@yumeshelf/library/identity';
+import { createNodeLibraryFileSystem } from '@yumeshelf/library/node';
+import { createSanitizedLibraryHostLogger } from '../../core/library-host-logger';
+import { resilientRename } from '../../core/resilient-rename';
 
 async function resolveValidatedLibraryPath(libraryState: any, targetPath: unknown): Promise<string | null> {
     if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
@@ -17,10 +21,19 @@ async function resolveValidatedLibraryPath(libraryState: any, targetPath: unknow
 }
 
 export class LibraryIpcController {
+    private readonly logger: LibraryLogger = createSanitizedLibraryHostLogger();
     private readonly gameRunnerService: GameRunnerService;
 
     constructor(private readonly options: RegisterIpcOptions) {
-        this.gameRunnerService = new GameRunnerService();
+        this.gameRunnerService = new GameRunnerService({
+            fs: createNodeLibraryFileSystem(undefined, resilientRename),
+            logger: this.logger,
+            targetPlatform: options.platform,
+            persistence: {
+                loadSettings: async () =>
+                    (await options.libraryState?.resolveLibraryConfig?.())?.runnerSettings,
+            },
+        });
     }
 
     public registerHandlers(): void {
@@ -44,7 +57,14 @@ export class LibraryIpcController {
             if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
                 throw new Error('Invalid config updates payload: expected object');
             }
-            return libraryState?.updateLibraryConfig(updates as Partial<LibraryConfig>);
+            const result = await libraryState?.updateLibraryConfig(updates as Partial<LibraryConfig>);
+            if (
+                result?.runnerSettings !== undefined ||
+                Object.prototype.hasOwnProperty.call(updates, 'runnerSettings')
+            ) {
+                this.gameRunnerService.syncSettings(result?.runnerSettings);
+            }
+            return result;
         });
 
         ipcMain.handle('get-games', async () => {
@@ -64,26 +84,54 @@ export class LibraryIpcController {
         ipcMain.handle('assign-game-categories', async (_event, { gameId, categoryIds }) => categoryState?.assignGameCategories(gameId, categoryIds));
         ipcMain.handle('remove-game-category', async (_event, { gameId, categoryId }) => categoryState?.removeGameFromCategory(gameId, categoryId));
 
-        ipcMain.handle('get-runner-settings', async () => this.gameRunnerService.getSettings());
-        ipcMain.handle('set-runner-settings', async (_event, updates = {}) => this.gameRunnerService.updateSettings(updates));
-        ipcMain.handle('detect-installed-runners', async (_event, forceRefresh = false) => this.gameRunnerService.getDetectedRunners(Boolean(forceRefresh)));
-
-        ipcMain.on('launch-yume', async (_event, { gameKey, exePath }) => {
+        ipcMain.on('launch-yume', async (_event, payload: unknown) => {
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                return;
+            }
+            const { gameKey, exePath } = payload as { gameKey?: unknown; exePath?: unknown };
+            if (
+                typeof gameKey !== 'string' ||
+                !isSafeRecordKey(gameKey) ||
+                /[\0\r\n]/.test(gameKey)
+            ) {
+                return;
+            }
             try {
                 const record = await libraryState?.getGameRecord(gameKey);
                 const trustedExe = record?.exePath ?? exePath;
-                if (typeof trustedExe !== 'string' || !trustedExe.trim()) return;
-                const safeExe = path.resolve(trustedExe);
-                if (fs.existsSync(safeExe)) {
-                    const launchParams = await this.gameRunnerService.resolveLaunch(
-                        { platform: record?.platform, exePath: safeExe, gameKey },
-                        record?.runnerConfig
-                    );
-
-                    await playtimeSessionManager?.launchTrackedGame(gameKey, safeExe, launchParams);
+                if (typeof trustedExe !== 'string' || !trustedExe.trim()) {
+                    return;
                 }
+                if (/[\0\r\n]/.test(trustedExe)) {
+                    if (!record?.exePath) {
+                        this.logger.warn?.('[SECURITY] Blocked unauthorized launch-yume fallback path', { gameKey });
+                    }
+                    return;
+                }
+                const safeExe = path.resolve(trustedExe);
+                if (!record?.exePath) {
+                    const config = await libraryState?.resolveLibraryConfig?.();
+                    if (!config?.libraryPaths?.length || !isPathWithinLibrary(safeExe, config.libraryPaths)) {
+                        this.logger.warn?.('[SECURITY] Blocked unauthorized launch-yume fallback path', { gameKey });
+                        return;
+                    }
+                }
+                try {
+                    await fsPromises.access(safeExe);
+                } catch {
+                    return;
+                }
+                const launchParams = await this.gameRunnerService.resolveLaunch(
+                    { platform: record?.platform, exePath: safeExe, gameKey },
+                    record?.runnerConfig
+                );
+
+                await playtimeSessionManager?.launchTrackedGame(gameKey, safeExe, launchParams);
             } catch (error) {
-                console.error(`[PLAYTIME][SESSIONS] failed to launch tracked game ${gameKey}:`, error);
+                this.logger.error?.('[PLAYTIME][SESSIONS] failed to launch tracked game', {
+                    gameKey,
+                    error,
+                });
             }
         });
 

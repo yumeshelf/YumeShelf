@@ -1,5 +1,9 @@
 // @ts-ignore
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { GameRunnerService } from '@yumeshelf/library';
 import { LibraryIpcController } from './library.controller';
 
 describe('LibraryIpcController - update-library-config', () => {
@@ -379,6 +383,355 @@ describe('LibraryIpcController - get-games secret stripping', () => {
         expect('es3Password' in result[0]).toBe(false);
         expect('es3Password' in result[0].primaryInstance).toBe(false);
         expect('es3Password' in result[0].instances[0]).toBe(false);
+    });
+});
+
+describe('LibraryIpcController - GameRunnerService & launch-yume hardening', () => {
+    let tempDirs: string[];
+    let libraryDir: string;
+    let outsideDir: string;
+    let inLibraryExe: string;
+    let outsideExe: string;
+    let fakeRunnerBin: string;
+    let handlers: Map<string, (...args: any[]) => any>;
+    let listeners: Map<string, (...args: any[]) => any>;
+    let mockIpcMain: any;
+    let mockLibraryState: any;
+    let mockPlaytimeSessionManager: any;
+    let controller: LibraryIpcController;
+
+    beforeEach(async () => {
+        tempDirs = [];
+        const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-lib-ctrl-'));
+        tempDirs.push(rootDir);
+        libraryDir = path.join(rootDir, 'library');
+        outsideDir = path.join(rootDir, 'outside');
+        await fs.mkdir(libraryDir, { recursive: true });
+        await fs.mkdir(outsideDir, { recursive: true });
+
+        inLibraryExe = path.join(libraryDir, 'Game.exe');
+        outsideExe = path.join(outsideDir, 'Evil.exe');
+        fakeRunnerBin = path.join(rootDir, 'runner-bin');
+        await fs.writeFile(inLibraryExe, 'MZ');
+        await fs.writeFile(outsideExe, 'MZ');
+        await fs.writeFile(fakeRunnerBin, '#!/bin/sh\n');
+
+        handlers = new Map();
+        listeners = new Map();
+        mockIpcMain = {
+            handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
+                handlers.set(channel, handler);
+            }),
+            on: vi.fn((channel: string, listener: (...args: any[]) => any) => {
+                listeners.set(channel, listener);
+            }),
+        };
+
+        mockLibraryState = {
+            resolveLibraryConfig: vi.fn(async () => ({
+                libraryPaths: [libraryDir],
+                libraryPath: libraryDir,
+                maxDepth: 5,
+                autoLaunch: false,
+                minimizeToTray: false,
+            })),
+            updateLibraryConfig: vi.fn(async (updates: any) => ({
+                libraryPaths: [libraryDir],
+                libraryPath: libraryDir,
+                maxDepth: 5,
+                autoLaunch: false,
+                minimizeToTray: false,
+                ...updates,
+            })),
+            getGameRecord: vi.fn(async () => null),
+        };
+
+        mockPlaytimeSessionManager = {
+            launchTrackedGame: vi.fn(async () => 'session-1'),
+        };
+
+        controller = new LibraryIpcController({
+            ipcMain: mockIpcMain,
+            libraryState: mockLibraryState,
+            playtimeSessionManager: mockPlaytimeSessionManager,
+            platform: 'linux',
+        } as any);
+
+        controller.registerHandlers();
+    });
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        for (const dir of tempDirs) {
+            await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
+    });
+
+    it('does not register dead runner IPC handlers', () => {
+        for (const deadChannel of [
+            'get-runner-settings',
+            'set-runner-settings',
+            'detect-installed-runners',
+        ]) {
+            expect(handlers.has(deadChannel)).toBe(false);
+            expect(listeners.has(deadChannel)).toBe(false);
+        }
+    });
+
+    it('syncs runnerSettings on update-library-config across positive, unrelated/prototype-inherited, and own undefined reset branches', async () => {
+        const updateHandler = handlers.get('update-library-config')!;
+        const launchListener = listeners.get('launch-yume')!;
+
+        mockLibraryState.getGameRecord.mockResolvedValue({
+            platform: 'windows',
+            exePath: inLibraryExe,
+            runnerConfig: {
+                customRunnerPath: fakeRunnerBin,
+            },
+        });
+
+        // (1) Positive update sets proton
+        await updateHandler({}, {
+            runnerSettings: {
+                defaultLinuxNativeMode: 'native',
+                defaultWindowsExeMode: 'proton',
+                defaultWinePrefix: '',
+                customRunners: [],
+            },
+        });
+        await launchListener({}, { gameKey: 'game-proton' });
+        expect(mockPlaytimeSessionManager.launchTrackedGame).toHaveBeenLastCalledWith(
+            'game-proton',
+            path.resolve(inLibraryExe),
+            expect.objectContaining({ runnerMode: 'proton', command: fakeRunnerBin })
+        );
+
+        // (2a) Unrelated config update preserves proton
+        mockLibraryState.updateLibraryConfig.mockResolvedValueOnce({
+            libraryPaths: [libraryDir],
+            libraryPath: libraryDir,
+            maxDepth: 5,
+            autoLaunch: false,
+            minimizeToTray: false,
+        });
+        await updateHandler({}, { libraryPaths: [libraryDir] });
+        await launchListener({}, { gameKey: 'game-unrelated' });
+        expect(mockPlaytimeSessionManager.launchTrackedGame).toHaveBeenLastCalledWith(
+            'game-unrelated',
+            path.resolve(inLibraryExe),
+            expect.objectContaining({ runnerMode: 'proton' })
+        );
+
+        // (2b) Prototype-inherited runnerSettings (no own property) preserves proton
+        const protoPayload = Object.create({ runnerSettings: undefined });
+        protoPayload.maxDepth = 4;
+        mockLibraryState.updateLibraryConfig.mockResolvedValueOnce({
+            libraryPaths: [libraryDir],
+            libraryPath: libraryDir,
+            maxDepth: 4,
+            autoLaunch: false,
+            minimizeToTray: false,
+        });
+        await updateHandler({}, protoPayload);
+        await launchListener({}, { gameKey: 'game-proto' });
+        expect(mockPlaytimeSessionManager.launchTrackedGame).toHaveBeenLastCalledWith(
+            'game-proto',
+            path.resolve(inLibraryExe),
+            expect.objectContaining({ runnerMode: 'proton' })
+        );
+
+        // (3) Explicit own { runnerSettings: undefined } resets to default wine
+        mockLibraryState.updateLibraryConfig.mockResolvedValueOnce({
+            libraryPaths: [libraryDir],
+            libraryPath: libraryDir,
+            maxDepth: 5,
+            autoLaunch: false,
+            minimizeToTray: false,
+            runnerSettings: undefined,
+        });
+        await updateHandler({}, { runnerSettings: undefined });
+        await launchListener({}, { gameKey: 'game-reset' });
+        expect(mockPlaytimeSessionManager.launchTrackedGame).toHaveBeenLastCalledWith(
+            'game-reset',
+            path.resolve(inLibraryExe),
+            expect.objectContaining({ runnerMode: 'wine' })
+        );
+    });
+
+    it('hydrates persisted LibraryConfig.runnerSettings on launch-yume and forwards launchParams', async () => {
+        const launchListener = listeners.get('launch-yume')!;
+        mockLibraryState.resolveLibraryConfig.mockResolvedValue({
+            libraryPaths: [libraryDir],
+            libraryPath: libraryDir,
+            maxDepth: 5,
+            autoLaunch: false,
+            minimizeToTray: false,
+            runnerSettings: {
+                defaultLinuxNativeMode: 'native',
+                defaultWindowsExeMode: 'proton',
+                defaultWinePrefix: path.join(libraryDir, 'proton-pfx'),
+                customRunners: [],
+            },
+        });
+        mockLibraryState.getGameRecord.mockResolvedValue({
+            platform: 'windows',
+            exePath: inLibraryExe,
+            runnerConfig: {
+                protonPath: fakeRunnerBin,
+            },
+        });
+
+        await launchListener({}, { gameKey: 'hydrated-game' });
+
+        expect(mockLibraryState.resolveLibraryConfig).toHaveBeenCalled();
+        expect(mockPlaytimeSessionManager.launchTrackedGame).toHaveBeenCalledWith(
+            'hydrated-game',
+            path.resolve(inLibraryExe),
+            expect.objectContaining({
+                runnerMode: 'proton',
+                targetPlatform: 'windows',
+                command: fakeRunnerBin,
+                env: expect.objectContaining({
+                    STEAM_COMPAT_DATA_PATH: path.join(libraryDir, 'proton-pfx'),
+                }),
+            })
+        );
+    });
+
+    it('ignores malformed launch-yume payloads and invalid gameKeys without calling getGameRecord or launchTrackedGame', async () => {
+        const launchListener = listeners.get('launch-yume')!;
+        const badPayloads = [null, undefined, 'string', 42, ['array']];
+        for (const payload of badPayloads) {
+            await launchListener({}, payload);
+        }
+
+        const badGameKeys: unknown[] = [
+            '__proto__',
+            'constructor',
+            'prototype',
+            '',
+            123,
+            null,
+            undefined,
+            'bad\0key',
+            'bad\rkey',
+            'bad\nkey',
+        ];
+        for (const gameKey of badGameKeys) {
+            await launchListener({}, { gameKey, exePath: inLibraryExe });
+        }
+
+        expect(mockLibraryState.getGameRecord).not.toHaveBeenCalled();
+        expect(mockPlaytimeSessionManager.launchTrackedGame).not.toHaveBeenCalled();
+    });
+
+    it('returns cleanly without warning on empty or whitespace trustedExe', async () => {
+        const launchListener = listeners.get('launch-yume')!;
+        const resolveSpy = vi.spyOn(GameRunnerService.prototype, 'resolveLaunch');
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        mockLibraryState.getGameRecord.mockResolvedValueOnce(null);
+        await launchListener({}, { gameKey: 'empty-fallback', exePath: '' });
+
+        mockLibraryState.getGameRecord.mockResolvedValueOnce(null);
+        await launchListener({}, { gameKey: 'ws-fallback', exePath: '   ' });
+
+        mockLibraryState.getGameRecord.mockResolvedValueOnce({
+            platform: 'windows',
+            exePath: '   ',
+        });
+        await launchListener({}, { gameKey: 'ws-record', exePath: inLibraryExe });
+
+        expect(resolveSpy).not.toHaveBeenCalled();
+        expect(mockPlaytimeSessionManager.launchTrackedGame).not.toHaveBeenCalled();
+        expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it('blocks unauthorized fallback exePath with security warning and allows valid in-library fallback', async () => {
+        const launchListener = listeners.get('launch-yume')!;
+        const resolveSpy = vi.spyOn(GameRunnerService.prototype, 'resolveLaunch');
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        // Outside library (real existing file)
+        mockLibraryState.getGameRecord.mockResolvedValueOnce(null);
+        await launchListener({}, { gameKey: 'out-of-lib', exePath: outsideExe });
+        expect(warnSpy).toHaveBeenLastCalledWith(
+            '[SECURITY] Blocked unauthorized launch-yume fallback path',
+            { gameKey: 'out-of-lib' }
+        );
+
+        // Missing libraryPaths
+        mockLibraryState.getGameRecord.mockResolvedValueOnce(null);
+        mockLibraryState.resolveLibraryConfig.mockResolvedValueOnce({});
+        await launchListener({}, { gameKey: 'missing-lib', exePath: inLibraryExe });
+        expect(warnSpy).toHaveBeenLastCalledWith(
+            '[SECURITY] Blocked unauthorized launch-yume fallback path',
+            { gameKey: 'missing-lib' }
+        );
+
+        // Empty libraryPaths
+        mockLibraryState.getGameRecord.mockResolvedValueOnce(null);
+        mockLibraryState.resolveLibraryConfig.mockResolvedValueOnce({ libraryPaths: [] });
+        await launchListener({}, { gameKey: 'empty-lib', exePath: inLibraryExe });
+        expect(warnSpy).toHaveBeenLastCalledWith(
+            '[SECURITY] Blocked unauthorized launch-yume fallback path',
+            { gameKey: 'empty-lib' }
+        );
+
+        // Control chars in fallback path
+        for (const [label, badPath] of [
+            ['nul-path', `${inLibraryExe}\0bad`],
+            ['cr-path', `${inLibraryExe}\rbad`],
+            ['lf-path', `${inLibraryExe}\nbad`],
+        ] as const) {
+            mockLibraryState.getGameRecord.mockResolvedValueOnce(null);
+            await launchListener({}, { gameKey: label, exePath: badPath });
+            expect(warnSpy).toHaveBeenLastCalledWith(
+                '[SECURITY] Blocked unauthorized launch-yume fallback path',
+                { gameKey: label }
+            );
+        }
+
+        expect(resolveSpy).not.toHaveBeenCalled();
+        expect(mockPlaytimeSessionManager.launchTrackedGame).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledTimes(6);
+
+        // Valid in-library fallback (real existing file) succeeds
+        mockLibraryState.getGameRecord.mockResolvedValueOnce({
+            platform: 'windows',
+            runnerConfig: { customRunnerPath: fakeRunnerBin },
+        });
+        await launchListener({}, { gameKey: 'valid-fallback', exePath: inLibraryExe });
+        expect(resolveSpy).toHaveBeenCalledTimes(1);
+        expect(mockPlaytimeSessionManager.launchTrackedGame).toHaveBeenCalledWith(
+            'valid-fallback',
+            path.resolve(inLibraryExe),
+            expect.objectContaining({ command: fakeRunnerBin })
+        );
+    });
+
+    it('logs launchTrackedGame errors through sanitized host logger with errorChain', async () => {
+        const launchListener = listeners.get('launch-yume')!;
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        mockLibraryState.getGameRecord.mockResolvedValue({
+            platform: 'windows',
+            exePath: inLibraryExe,
+            runnerConfig: { customRunnerPath: fakeRunnerBin },
+        });
+        mockPlaytimeSessionManager.launchTrackedGame.mockRejectedValueOnce(
+            new Error('Spawn C:\\Users\\Alice\\Games\\Secret.exe failed apiKey=sk-1234567890abcdef1234567890')
+        );
+
+        await launchListener({}, { gameKey: 'C:\\Users\\Alice\\Games\\Secret' });
+
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        const [msg, ctx] = errorSpy.mock.calls[0] as [string, Record<string, unknown>];
+        expect(msg).toBe('[PLAYTIME][SESSIONS] failed to launch tracked game');
+        expect(ctx.gameKey).toContain('<USER_DIR>');
+        expect(JSON.stringify(ctx)).not.toContain('Alice');
+        expect(JSON.stringify(ctx)).not.toContain('sk-1234567890abcdef1234567890');
+        expect(Array.isArray(ctx.errorChain)).toBe(true);
     });
 });
 
