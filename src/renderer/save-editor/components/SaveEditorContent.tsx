@@ -44,6 +44,11 @@ export interface SaveEditorContentProps {
   ) => void;
 }
 
+type Es3KeyActionState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'unlocking' }
+  | { readonly kind: 'clearing' };
+
 const EMPTY_VIRTUAL_ROWS: readonly SaveVirtualRow[] = [];
 const EMPTY_SECTION_TAB_IDS: readonly string[] = [];
 
@@ -85,8 +90,7 @@ export function SaveEditorContent({
   const [autoAllowLargeSavesChecked, setAutoAllowLargeSavesChecked] = useState(false);
   const [isProceedingLargeSave, setIsProceedingLargeSave] = useState(false);
   const [es3Password, setEs3Password] = useState('');
-  const [isSubmittingEs3Key, setIsSubmittingEs3Key] = useState(false);
-  const [isClearingEs3Key, setIsClearingEs3Key] = useState(false);
+  const [es3Action, setEs3Action] = useState<Es3KeyActionState>({ kind: 'idle' });
   const [expandingTabs, setExpandingTabs] = useState<ReadonlySet<string>>(() => new Set());
   const [prevCollapsed, setPrevCollapsed] = useState<ReadonlySet<string>>(collapsedSections);
   const expandTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -253,7 +257,7 @@ export function SaveEditorContent({
 
   useEffect(() => {
     if (fileStatus.state !== 'loading') {
-      setIsSubmittingEs3Key(false);
+      setEs3Action((prev) => (prev.kind === 'unlocking' ? { kind: 'idle' } : prev));
     }
   }, [fileStatus]);
 
@@ -517,7 +521,11 @@ export function SaveEditorContent({
         try {
           if (autoAllowLargeSavesChecked && typeof contextApi?.updateLibraryConfig === 'function') {
             await contextApi.updateLibraryConfig({ autoAllowLargeSaves: true }).catch((err) => {
-              console.warn('[SaveEditorContent] Failed to persist autoAllowLargeSaves setting:', err);
+              console.warn('[SaveEditorContent] Failed to persist autoAllowLargeSaves setting:', {
+                gameKey: sanitizeUserPaths(gameKey),
+                error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+                stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+              });
             });
           }
           allowLargeSavesForFileRef.current = fileStatus.fileName;
@@ -595,8 +603,8 @@ export function SaveEditorContent({
             : null;
       if (es3KeyError) {
         const handleUnlockSubmit = () => {
-          if (isSubmittingEs3Key || isClearingEs3Key) return;
-          setIsSubmittingEs3Key(true);
+          if (es3Action.kind !== 'idle') return;
+          setEs3Action({ kind: 'unlocking' });
           es3UnlockPendingRef.current = fileStatus.fileName;
           const shouldAllowLarge = allowLargeSavesForFileRef.current === fileStatus.fileName;
           onRetryLoad?.(fileStatus.fileName, {
@@ -606,9 +614,9 @@ export function SaveEditorContent({
         };
 
         const handleClearSavedKey = async () => {
-          if (isSubmittingEs3Key || isClearingEs3Key) return;
+          if (es3Action.kind !== 'idle') return;
           const targetFileName = fileStatus.fileName;
-          setIsClearingEs3Key(true);
+          setEs3Action({ kind: 'clearing' });
           try {
             if (typeof contextApi?.clearSaveEs3Password === 'function') {
               const res = await contextApi.clearSaveEs3Password(gameKey);
@@ -625,7 +633,7 @@ export function SaveEditorContent({
               error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
             });
           } finally {
-            setIsClearingEs3Key(false);
+            setEs3Action({ kind: 'idle' });
             if (
               passwordInputRef.current?.isConnected &&
               latestFileStatusRef.current.state === 'error' &&
@@ -679,7 +687,7 @@ export function SaveEditorContent({
               <button
                 type="button"
                 className="primary-btn"
-                aria-disabled={isSubmittingEs3Key || isClearingEs3Key}
+                aria-disabled={es3Action.kind !== 'idle'}
                 onClick={handleUnlockSubmit}
               >
                 {strings.save_editor_es3_key_unlock || 'Unlock'}
@@ -688,7 +696,7 @@ export function SaveEditorContent({
                 <button
                   type="button"
                   className="secondary-btn"
-                  aria-disabled={isClearingEs3Key}
+                  aria-disabled={es3Action.kind === 'clearing'}
                   onClick={() => void handleClearSavedKey()}
                 >
                   {strings.save_editor_es3_key_clear || 'Clear saved key'}

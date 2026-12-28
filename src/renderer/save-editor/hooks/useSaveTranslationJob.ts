@@ -70,11 +70,15 @@ export interface UseSaveTranslationJobOptions {
   retryAfterMaxMs?: number;
 }
 
+export type TranslationJobState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'translating'; readonly current: number; readonly total: number }
+  | { readonly status: 'rate-limited'; readonly current: number; readonly total: number }
+  | { readonly status: 'notice'; readonly message: string }
+  | { readonly status: 'error'; readonly message: string };
+
 export interface UseSaveTranslationJobResult {
-  translationProgress: { current: number; total: number } | null;
-  isRateLimited: boolean;
-  translationError: string | null;
-  statusNotice: string | null;
+  jobState: TranslationJobState;
   translateBtnRef: React.RefObject<HTMLButtonElement | null>;
   cancelBtnRef: React.RefObject<HTMLButtonElement | null>;
   handleTranslate: () => Promise<void>;
@@ -100,13 +104,7 @@ export function useSaveTranslationJob({
   const apiRef = useRef(api);
   apiRef.current = api;
 
-  const [translationProgress, setTranslationProgress] = useState<{
-    current: number;
-    total: number;
-  } | null>(null);
-  const [isRateLimited, setIsRateLimited] = useState(false);
-  const [translationError, setTranslationError] = useState<string | null>(null);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [jobState, setJobState] = useState<TranslationJobState>({ status: 'idle' });
 
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const translateAbortRef = useRef<AbortController | null>(null);
@@ -146,8 +144,11 @@ export function useSaveTranslationJob({
       cancelActiveTranslationJob();
       translateAbortRef.current?.abort();
       translateAbortRef.current = null;
-      setIsRateLimited(false);
-      setTranslationProgress(null);
+      setJobState((prev) =>
+        prev.status === 'translating' || prev.status === 'rate-limited'
+          ? { status: 'idle' }
+          : prev
+      );
     };
   }, [activeFileName]);
 
@@ -171,9 +172,9 @@ export function useSaveTranslationJob({
 
   const showStatusNotice = (msg: string) => {
     if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
-    setStatusNotice(msg);
+    setJobState({ status: 'notice', message: msg });
     statusTimerRef.current = setTimeout(() => {
-      setStatusNotice(null);
+      setJobState((prev) => (prev.status === 'notice' ? { status: 'idle' } : prev));
       statusTimerRef.current = null;
     }, 2500);
   };
@@ -203,8 +204,7 @@ export function useSaveTranslationJob({
     translateAbortRef.current?.abort();
     translateAbortRef.current = null;
     dispatch.setTranslating(false);
-    setIsRateLimited(false);
-    setTranslationProgress(null);
+    setJobState({ status: 'idle' });
   };
 
   const handleTranslate = async () => {
@@ -225,8 +225,7 @@ export function useSaveTranslationJob({
     const jobId = `${truncatedFileName}_${Date.now()}_${++jobCounterRef.current}`;
     activeJobIdRef.current = jobId;
     dispatch.setTranslating(true);
-    setTranslationError(null);
-    setStatusNotice(null);
+    setJobState({ status: 'idle' });
 
     const targetFileName = initialStatus.dto.fileName;
     const loadedFields = initialStatus.dto.fields;
@@ -278,8 +277,7 @@ export function useSaveTranslationJob({
         throw new Error('translateBatch API unavailable');
       }
 
-      setIsRateLimited(false);
-      setTranslationProgress({ current: 0, total: translatableLabels.length });
+      setJobState({ status: 'translating', current: 0, total: translatableLabels.length });
       isWatchdogTimeoutRef.current = false;
 
       const armWatchdog = (timeoutWindowMs: number) => {
@@ -315,8 +313,11 @@ export function useSaveTranslationJob({
           if (payload.partialTranslations && Object.keys(payload.partialTranslations).length > 0) {
             dispatch.setTranslations(payload.partialTranslations);
           }
-          setTranslationProgress({ current: payload.completed, total: payload.total });
-          setIsRateLimited(payload.status === 'rate-limited');
+          setJobState({
+            status: payload.status === 'rate-limited' ? 'rate-limited' : 'translating',
+            current: payload.completed,
+            total: payload.total,
+          });
 
           const clampedRetryAfterMs =
             payload.status === 'rate-limited' && Number.isFinite(payload.retryAfterMs)
@@ -364,9 +365,11 @@ export function useSaveTranslationJob({
             targetLang: liveLang,
             timeoutMs: lastArmedWatchdogMs,
           });
-          setTranslationError(
-            'Translation timed out: inactivity threshold exceeded. Please check your network connection and retry.'
-          );
+          setJobState({
+            status: 'error',
+            message:
+              'Translation timed out: inactivity threshold exceeded. Please check your network connection and retry.',
+          });
         } else if (!isCancellationError(err)) {
           console.error('[useSaveTranslationJob] Translation batch failed:', {
             gameKey: sanitizeUserPaths(gameKey),
@@ -379,34 +382,40 @@ export function useSaveTranslationJob({
             if (err.code === 'MODEL_MISSING') {
               const missingPairs = err.meta?.missingPairs;
               if (missingPairs && missingPairs.length > 0) {
-                setTranslationError(
-                  (
+                setJobState({
+                  status: 'error',
+                  message: (
                     strings.save_editor_bergamot_model_missing ||
                     'Offline translation models missing ({pairs}). Open Settings > Save Editor to download them.'
-                  ).replace('{pairs}', missingPairs.join(', '))
-                );
+                  ).replace('{pairs}', missingPairs.join(', ')),
+                });
               } else {
-                setTranslationError(
-                  strings.save_editor_bergamot_model_missing_generic ||
-                    'Required offline translation model is not installed. Open Settings > Save Editor to download it.'
-                );
+                setJobState({
+                  status: 'error',
+                  message:
+                    strings.save_editor_bergamot_model_missing_generic ||
+                    'Required offline translation model is not installed. Open Settings > Save Editor to download it.',
+                });
               }
             } else if (err.code === 'WORKER_CRASHED') {
-              setTranslationError(
-                strings.save_editor_bergamot_worker_crashed ||
-                  'Offline translation worker crashed unexpectedly. Please retry.'
-              );
+              setJobState({
+                status: 'error',
+                message:
+                  strings.save_editor_bergamot_worker_crashed ||
+                  'Offline translation worker crashed unexpectedly. Please retry.',
+              });
             } else {
-              setTranslationError(sanitizeUserPaths(err.message));
+              setJobState({ status: 'error', message: sanitizeUserPaths(err.message) });
             }
           } else {
-            setTranslationError(
-              sanitizeUserPaths(
+            setJobState({
+              status: 'error',
+              message: sanitizeUserPaths(
                 err instanceof Error
                   ? err.message
                   : 'Batch translation failed. Please check network connection and retry.'
-              )
-            );
+              ),
+            });
           }
         }
       }
@@ -422,8 +431,11 @@ export function useSaveTranslationJob({
         isWatchdogTimeoutRef.current = false;
         restoreFocusToTranslateTriggerIfOwned();
         dispatch.setTranslating(false);
-        setIsRateLimited(false);
-        setTranslationProgress(null);
+        setJobState((prev) =>
+          prev.status === 'translating' || prev.status === 'rate-limited'
+            ? { status: 'idle' }
+            : prev
+        );
         translateAbortRef.current = null;
         activeJobIdRef.current = null;
       }
@@ -431,10 +443,7 @@ export function useSaveTranslationJob({
   };
 
   return {
-    translationProgress,
-    isRateLimited,
-    translationError,
-    statusNotice,
+    jobState,
     translateBtnRef,
     cancelBtnRef,
     handleTranslate,

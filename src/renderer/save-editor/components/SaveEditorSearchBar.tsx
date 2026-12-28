@@ -83,10 +83,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     fileStatus.state === 'loaded' ? fileStatus.dto.fileName : null;
 
   const {
-    translationProgress,
-    isRateLimited,
-    translationError,
-    statusNotice,
+    jobState,
     translateBtnRef,
     cancelBtnRef,
     handleTranslate,
@@ -542,32 +539,33 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           role="status"
           aria-live="polite"
         >
-          {isTranslating && translationProgress && (
-            <>
-              <span className="translation-progress-text">
-                {isRateLimited
-                  ? strings.save_editor_rate_limited || 'Rate limited, retrying...'
-                  : (strings.save_editor_translate_progress || '{current} / {total}')
-                      .replace('{current}', String(translationProgress.current))
-                      .replace('{total}', String(translationProgress.total))}
-              </span>
-              <button
-                ref={cancelBtnRef}
-                type="button"
-                className="translate-cancel-btn"
-                aria-label={strings.save_editor_cancel_translate_aria || 'Cancel translation'}
-                onClick={handleCancel}
-              >
-                {strings.save_editor_cancel || 'Cancel'}
-              </button>
-            </>
+          {isTranslating &&
+            (jobState.status === 'translating' || jobState.status === 'rate-limited') && (
+              <>
+                <span className="translation-progress-text">
+                  {jobState.status === 'rate-limited'
+                    ? strings.save_editor_rate_limited || 'Rate limited, retrying...'
+                    : (strings.save_editor_translate_progress || '{current} / {total}')
+                        .replace('{current}', String(jobState.current))
+                        .replace('{total}', String(jobState.total))}
+                </span>
+                <button
+                  ref={cancelBtnRef}
+                  type="button"
+                  className="translate-cancel-btn"
+                  aria-label={strings.save_editor_cancel_translate_aria || 'Cancel translation'}
+                  onClick={handleCancel}
+                >
+                  {strings.save_editor_cancel || 'Cancel'}
+                </button>
+              </>
+            )}
+          {!isTranslating && jobState.status === 'notice' && (
+            <span className="translation-status-text">{jobState.message}</span>
           )}
-          {!isTranslating && statusNotice && (
-            <span className="translation-status-text">{statusNotice}</span>
-          )}
-          {!isTranslating && translationError && (
+          {!isTranslating && jobState.status === 'error' && (
             <span className="translation-error-text" role="alert">
-              {translationError}
+              {jobState.message}
             </span>
           )}
         </div>

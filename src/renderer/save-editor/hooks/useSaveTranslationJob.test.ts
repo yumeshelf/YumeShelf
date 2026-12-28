@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { NormalizedSaveDto } from '@yumeshelf/engine/types';
+import { IpcDomainError } from '../../../shared/ipc-error';
 import type {
   ElectronAPI,
   SaveEditorTranslateProgressPayload,
@@ -155,7 +156,10 @@ describe('useSaveTranslationJob', () => {
     });
 
     expect(api.cancelTranslateBatch).toHaveBeenCalledTimes(1);
-    expect(result.current.translationError).toMatch(/translation timed out/i);
+    expect(result.current.jobState).toEqual({
+      status: 'error',
+      message: expect.stringMatching(/translation timed out/i),
+    });
     expect(warnSpy).toHaveBeenCalledWith(
       '[useSaveTranslationJob] Translation watchdog timeout:',
       expect.objectContaining({
@@ -280,5 +284,177 @@ describe('useSaveTranslationJob', () => {
       '[useSaveTranslationJob] Translation watchdog timeout:',
       expect.objectContaining({ timeoutMs: 0 })
     );
+  });
+
+  it('covers exhaustive TranslationJobState lifecycle transitions (idle, translating, rate-limited, notice, error, cancel, retry, file-switch)', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const store = createSaveEditorStore('game-1');
+    store.setFileLoaded(createDto('slot1.rpgsave'));
+
+    let capturedJobId = '';
+    let resolveBatch!: (val: Record<string, string>) => void;
+    let rejectBatch!: (err: unknown) => void;
+    const translateBatch = vi.fn((_texts: string[], _lang: string, opts?: { jobId?: string }) => {
+      capturedJobId = opts?.jobId ?? '';
+      return new Promise<Record<string, string>>((res, rej) => {
+        resolveBatch = res;
+        rejectBatch = rej;
+      });
+    });
+
+    const { api, emitProgress } = createApi({ translateBatch });
+
+    const { result, rerender } = renderHook(
+      ({ activeFileName }) =>
+        useSaveTranslationJob({
+          gameKey: 'game-1',
+          activeFileName,
+          store,
+          dispatch: store,
+          isTranslating: store.getSnapshot().isTranslating,
+          translations: store.getSnapshot().translations,
+          strings: EMPTY_STRINGS,
+          currentLang: 'en',
+          api,
+        }),
+      { initialProps: { activeFileName: 'slot1.rpgsave' } }
+    );
+
+    // 1. Initial idle
+    expect(result.current.jobState).toEqual({ status: 'idle' });
+
+    // 2. idle -> translating -> rate-limited -> translating -> notice -> idle (after 2500ms)
+    act(() => {
+      void result.current.handleTranslate();
+    });
+    expect(result.current.jobState).toEqual({ status: 'translating', current: 0, total: 1 });
+    expect(store.getSnapshot().isTranslating).toBe(true);
+
+    act(() => {
+      emitProgress({
+        jobId: capturedJobId,
+        completed: 0,
+        total: 1,
+        status: 'rate-limited',
+        retryAfterMs: 1000,
+      });
+    });
+    expect(result.current.jobState).toEqual({ status: 'rate-limited', current: 0, total: 1 });
+
+    act(() => {
+      emitProgress({
+        jobId: capturedJobId,
+        completed: 1,
+        total: 1,
+        status: 'translating',
+      });
+    });
+    expect(result.current.jobState).toEqual({ status: 'translating', current: 1, total: 1 });
+
+    await act(async () => {
+      resolveBatch({ Gold: 'ゴールド' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(store.getSnapshot().isTranslating).toBe(false);
+    expect(result.current.jobState).toEqual({
+      status: 'notice',
+      message: 'All labels translated',
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(result.current.jobState).toEqual({ status: 'idle' });
+
+    // 3. Already translated -> immediate notice -> idle after 2500ms
+    await act(async () => {
+      await result.current.handleTranslate();
+    });
+    expect(result.current.jobState).toEqual({
+      status: 'notice',
+      message: 'All labels translated',
+    });
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(result.current.jobState).toEqual({ status: 'idle' });
+
+    // 4. Error settlement keeps error payload mounted; retry clears to translating; cancel resets to idle
+    act(() => {
+      store.setFileLoaded({
+        ...createDto('slot2.rpgsave'),
+        fields: [
+          { id: 'v:2', tabId: 'variables', key: '2', label: 'Silver', value: 50, type: 'number' },
+        ],
+      });
+    });
+    rerender({ activeFileName: 'slot2.rpgsave' });
+
+    act(() => {
+      void result.current.handleTranslate();
+    });
+    expect(result.current.jobState).toEqual({ status: 'translating', current: 0, total: 1 });
+
+    await act(async () => {
+      rejectBatch(
+        new IpcDomainError({
+          code: 'MODEL_MISSING',
+          domain: 'translator',
+          name: 'TranslationError',
+          message: 'Missing models',
+          meta: { missingPairs: ['ja-en'] },
+        })
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(store.getSnapshot().isTranslating).toBe(false);
+    expect(result.current.jobState.status).toBe('error');
+    if (result.current.jobState.status === 'error') {
+      expect(result.current.jobState.message).toContain('ja-en');
+    }
+
+    // Retry from error transitions cleanly to translating, then user cancel returns to idle
+    act(() => {
+      void result.current.handleTranslate();
+    });
+    expect(result.current.jobState).toEqual({ status: 'translating', current: 0, total: 1 });
+
+    act(() => {
+      result.current.handleCancel();
+    });
+    expect(store.getSnapshot().isTranslating).toBe(false);
+    expect(result.current.jobState).toEqual({ status: 'idle' });
+
+    // 5. AbortError rejection settles silently to idle without error payload
+    act(() => {
+      void result.current.handleTranslate();
+    });
+    await act(async () => {
+      const abortErr = new Error('Cancelled');
+      abortErr.name = 'AbortError';
+      rejectBatch(abortErr);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.jobState).toEqual({ status: 'idle' });
+
+    // 6. Active translating/rate-limited resets to idle on file switch
+    act(() => {
+      void result.current.handleTranslate();
+      emitProgress({
+        jobId: capturedJobId,
+        completed: 0,
+        total: 1,
+        status: 'rate-limited',
+      });
+    });
+    expect(result.current.jobState.status).toBe('rate-limited');
+    rerender({ activeFileName: 'slot3.rpgsave' });
+    expect(result.current.jobState).toEqual({ status: 'idle' });
+
+    errorSpy.mockRestore();
   });
 });
