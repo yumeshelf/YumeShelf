@@ -196,6 +196,101 @@ export function recalculateAfterGameDeletion({
   };
 }
 
+export type FavoriteToggleResult = 'committed' | 'skipped' | 'failed';
+
+export interface ExecuteOptimisticFavoriteToggleOptions {
+  readonly store: ObservableUiRuntimeStore;
+  readonly updateGame: (key: string, patch: Partial<GameEntry>) => void;
+  readonly inFlightKeys: Set<string>;
+  readonly api: ElectronAPI | undefined;
+  readonly storeTargetKey: string;
+  readonly ipcTargetKey: string;
+  readonly prevFavorite: boolean | undefined;
+  readonly targetFavorite: boolean;
+  readonly logTag: string;
+  readonly logContext?: Record<string, unknown>;
+  readonly requireApi?: boolean;
+  readonly desyncMessage?: (requested: boolean, backendState: boolean) => string;
+  readonly beforeDispatch?: () => void;
+  readonly onError?: (err: Error, ipcTargetKey: string) => void;
+}
+
+export async function executeOptimisticFavoriteToggle({
+  store,
+  updateGame,
+  inFlightKeys,
+  api,
+  storeTargetKey,
+  ipcTargetKey,
+  prevFavorite,
+  targetFavorite,
+  logTag,
+  logContext,
+  requireApi = false,
+  desyncMessage,
+  beforeDispatch,
+  onError,
+}: ExecuteOptimisticFavoriteToggleOptions): Promise<FavoriteToggleResult> {
+  if (!storeTargetKey || !ipcTargetKey) return 'failed';
+  if (Boolean(prevFavorite) === targetFavorite) return 'committed';
+
+  const currentGames = store.getSnapshot().allGames;
+  const lockKey = resolveFavoriteLockKey(storeTargetKey, currentGames) ?? storeTargetKey;
+  if (!lockKey || inFlightKeys.has(lockKey)) return 'skipped';
+  inFlightKeys.add(lockKey);
+
+  beforeDispatch?.();
+  updateGame(storeTargetKey, { favorite: targetFavorite });
+  try {
+    if (!api?.toggleFavorite) {
+      if (requireApi) {
+        throw new Error('Electron API toggleFavorite is unavailable');
+      }
+      return 'committed';
+    }
+    const res = await api.toggleFavorite(ipcTargetKey, targetFavorite);
+    if (typeof res === 'boolean' && res !== targetFavorite) {
+      console.warn(`${logTag} Backend rejected favorite toggle; rolling back optimistic state:`, {
+        storeTargetKey: sanitizeUserPaths(storeTargetKey),
+        ipcTargetKey: sanitizeUserPaths(ipcTargetKey),
+        ...logContext,
+        requested: targetFavorite,
+        backendState: res,
+      });
+      const latestEntry = store.getGameByKey(storeTargetKey);
+      if (latestEntry && latestEntry.favorite !== res) {
+        beforeDispatch?.();
+        updateGame(storeTargetKey, { favorite: res });
+      }
+      onError?.(
+        new Error(
+          desyncMessage
+            ? desyncMessage(targetFavorite, res)
+            : `Backend desynchronization: requested favorite=${targetFavorite}, backend returned ${res}`
+        ),
+        ipcTargetKey
+      );
+      return 'failed';
+    }
+    return 'committed';
+  } catch (err) {
+    beforeDispatch?.();
+    updateGame(storeTargetKey, { favorite: prevFavorite });
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    console.error(`${logTag} Failed to toggle favorite:`, {
+      storeTargetKey: sanitizeUserPaths(storeTargetKey),
+      ipcTargetKey: sanitizeUserPaths(ipcTargetKey),
+      ...logContext,
+      error: sanitizeUserPaths(rawMsg),
+      stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+    });
+    onError?.(err instanceof Error ? err : new Error(rawMsg), ipcTargetKey);
+    return 'failed';
+  } finally {
+    inFlightKeys.delete(lockKey);
+  }
+}
+
 export function useLibraryActions({
   store,
   electronAPI,
@@ -238,44 +333,22 @@ export function useLibraryActions({
       if (!game) return;
       const key = getGameKey(game);
       if (!key) return;
-      const currentGames = store.getSnapshot().allGames;
-      const lockKey = resolveFavoriteLockKey(key, currentGames) ?? key;
-      if (inFlightFavoriteKeysRef.current.has(lockKey)) return;
-      inFlightFavoriteKeysRef.current.add(lockKey);
-
-      const nextFav = !game.favorite;
-      store.updateGame(key, { favorite: nextFav });
-      try {
-        if (!api?.toggleFavorite) {
-          throw new Error('Electron API toggleFavorite is unavailable');
-        }
-        const res = await api.toggleFavorite(key, nextFav);
-        if (typeof res === 'boolean' && res !== nextFav) {
-          console.warn(
-            '[AppShell] toggleFavorite backend rejected state change; reverting optimistic state:',
-            {
-              gameKey: sanitizeUserPaths(key),
-              requested: nextFav,
-              backendState: res,
-            }
-          );
-          const latestEntry = store.getGameByKey(key);
-          if (latestEntry && latestEntry.favorite !== res) {
-            store.updateGame(key, { favorite: res });
-          }
+      await executeOptimisticFavoriteToggle({
+        store,
+        updateGame: (targetKey, patch) => store.updateGame(targetKey, patch),
+        inFlightKeys: inFlightFavoriteKeysRef.current,
+        api,
+        storeTargetKey: key,
+        ipcTargetKey: key,
+        prevFavorite: game.favorite,
+        targetFavorite: !game.favorite,
+        logTag: '[AppShell]',
+        logContext: { gameKey: sanitizeUserPaths(key) },
+        requireApi: true,
+        onError: () => {
           showToast('Failed to update favorite status');
-        }
-      } catch (err) {
-        store.updateGame(key, { favorite: !nextFav });
-        console.error('[AppShell] Failed to toggle favorite:', {
-          gameKey: sanitizeUserPaths(key),
-          error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-        });
-        showToast('Failed to update favorite status');
-      } finally {
-        inFlightFavoriteKeysRef.current.delete(lockKey);
-      }
+        },
+      });
     },
     [api, store, showToast]
   );

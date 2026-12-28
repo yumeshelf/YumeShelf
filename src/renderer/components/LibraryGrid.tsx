@@ -28,11 +28,13 @@ import {
 } from '../library-order';
 import {
   buildLibraryViewItems,
-  findGameEntryByKey,
   patchRunningGameViewItem,
-  resolveFavoriteLockKey,
   type LibraryViewItem,
 } from '../library-stacks';
+import {
+  executeOptimisticFavoriteToggle,
+  type FavoriteToggleResult,
+} from '../hooks/useLibraryActions';
 import type { UiStorageAdapter } from '../state/ui-runtime-state';
 import type { GameEntry } from '../types/game';
 import type { CategoryNode } from '../domain/category-tree';
@@ -475,52 +477,24 @@ export function LibraryGrid({
     async (game: GameEntry) => {
       const key = game.gameKey || game.gameId;
       if (!key) return;
-      const currentGames = store.getSnapshot().allGames;
-      const lockKey = resolveFavoriteLockKey(key, currentGames) ?? key;
-      if (inFlightRef.current.has(lockKey)) return;
-      inFlightRef.current.add(lockKey);
-
-      const prevFav = game.favorite;
-      const nextFav = !prevFav;
-      activeToggledKeyRef.current = key;
-      // 1. Optimistic Local Store Toggle (moves card between #unfav-grid and #fav-grid)
-      dispatch.updateGame(key, { favorite: nextFav });
-      try {
-        if (api?.toggleFavorite) {
-          const res = await api.toggleFavorite(key, nextFav);
-          if (typeof res === 'boolean' && res !== nextFav) {
-            console.warn('[LibraryGrid] Backend rejected favorite toggle; rolling back optimistic state:', {
-              gameKey: sanitizeUserPaths(key),
-              requested: nextFav,
-              backendState: res,
-            });
-            const latestEntry = findGameEntryByKey(store.getSnapshot().allGames, key);
-            if (latestEntry && latestEntry.favorite !== res) {
-              activeToggledKeyRef.current = key;
-              dispatch.updateGame(key, { favorite: res });
-            }
-            onFavoriteError?.(
-              new Error(`Backend desynchronization: requested favorite=${nextFav}, backend returned ${res}`),
-              key
-            );
-          }
-        }
-      } catch (err) {
-        // 2. Transactional Rollback on Rejection
-        activeToggledKeyRef.current = key;
-        dispatch.updateGame(key, { favorite: prevFav });
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        console.error('[LibraryGrid] Failed to toggle favorite:', {
-          gameKey: sanitizeUserPaths(key),
-          error: sanitizeUserPaths(rawMsg),
-          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-        });
-        onFavoriteError?.(err instanceof Error ? err : new Error(String(err)), key);
-      } finally {
-        inFlightRef.current.delete(lockKey);
-      }
+      await executeOptimisticFavoriteToggle({
+        store,
+        updateGame: dispatch.updateGame,
+        inFlightKeys: inFlightRef.current,
+        api,
+        storeTargetKey: key,
+        ipcTargetKey: key,
+        prevFavorite: game.favorite,
+        targetFavorite: !game.favorite,
+        logTag: '[LibraryGrid]',
+        logContext: { gameKey: sanitizeUserPaths(key) },
+        beforeDispatch: () => {
+          activeToggledKeyRef.current = key;
+        },
+        onError: onFavoriteError,
+      });
     },
-    [api, dispatch, store, inFlightFavoriteKeysRef, onFavoriteError]
+    [api, dispatch, store, inFlightRef, onFavoriteError]
   );
 
   const handleToggleFavoriteStack = useCallback(
@@ -529,108 +503,46 @@ export function LibraryGrid({
       // IPC membrane requires authentic storage key (representativeKey) for main process DB resolution.
       const storeTargetKey = stack.groupKey || stack.representativeKey || stack.primaryGame.gameKey;
       const ipcTargetKey = stack.representativeKey || stack.primaryGame.gameKey;
-      const currentGames = store.getSnapshot().allGames;
-      const lockKey = resolveFavoriteLockKey(storeTargetKey, currentGames) ?? storeTargetKey;
-      if (!lockKey || inFlightRef.current.has(lockKey)) return;
-      inFlightRef.current.add(lockKey);
-
-      const prevFav = stack.favorite;
-      const nextFav = !prevFav;
-      activeToggledKeyRef.current = stack.groupKey;
-
-      // 1. Optimistic Local Store Toggle (targeting groupKey updates all instances in stack)
-      dispatch.updateGame(storeTargetKey, { favorite: nextFav });
-      try {
-        if (api?.toggleFavorite) {
-          const res = await api.toggleFavorite(ipcTargetKey, nextFav);
-          if (typeof res === 'boolean' && res !== nextFav) {
-            console.warn('[LibraryGrid] Backend rejected stack favorite toggle; rolling back optimistic state:', {
-              ipcTargetKey: sanitizeUserPaths(ipcTargetKey),
-              storeTargetKey: sanitizeUserPaths(storeTargetKey),
-              groupKey: sanitizeUserPaths(stack.groupKey),
-              requested: nextFav,
-              backendState: res,
-            });
-            const latestEntry = findGameEntryByKey(store.getSnapshot().allGames, storeTargetKey);
-            if (latestEntry && latestEntry.favorite !== res) {
-              activeToggledKeyRef.current = stack.groupKey;
-              dispatch.updateGame(storeTargetKey, { favorite: res });
-            }
-            onFavoriteError?.(
-              new Error(`Backend desynchronization on stack: requested favorite=${nextFav}, backend returned ${res}`),
-              ipcTargetKey
-            );
-          }
-        }
-      } catch (err) {
-        // 2. Transactional Rollback on Rejection
-        activeToggledKeyRef.current = stack.groupKey;
-        dispatch.updateGame(storeTargetKey, { favorite: prevFav });
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        console.error('[LibraryGrid] Failed to toggle favorite on stack:', {
-          storeTargetKey: sanitizeUserPaths(storeTargetKey),
-          ipcTargetKey: sanitizeUserPaths(ipcTargetKey),
-          groupKey: sanitizeUserPaths(stack.groupKey),
-          error: sanitizeUserPaths(rawMsg),
-          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-        });
-        onFavoriteError?.(err instanceof Error ? err : new Error(String(err)), ipcTargetKey);
-      } finally {
-        inFlightRef.current.delete(lockKey);
-      }
+      await executeOptimisticFavoriteToggle({
+        store,
+        updateGame: dispatch.updateGame,
+        inFlightKeys: inFlightRef.current,
+        api,
+        storeTargetKey,
+        ipcTargetKey,
+        prevFavorite: stack.favorite,
+        targetFavorite: !stack.favorite,
+        logTag: '[LibraryGrid]',
+        logContext: { groupKey: sanitizeUserPaths(stack.groupKey) },
+        desyncMessage: (requested, backendState) =>
+          `Backend desynchronization on stack: requested favorite=${requested}, backend returned ${backendState}`,
+        beforeDispatch: () => {
+          activeToggledKeyRef.current = stack.groupKey;
+        },
+        onError: onFavoriteError,
+      });
     },
-    [api, dispatch, store, inFlightFavoriteKeysRef, onFavoriteError]
+    [api, dispatch, store, inFlightRef, onFavoriteError]
   );
 
   const handleCommitFavoriteToggle = useCallback(
-    async (
-      item: LibraryViewItem,
-      targetFavorite: boolean
-    ): Promise<'committed' | 'skipped' | 'failed'> => {
+    async (item: LibraryViewItem, targetFavorite: boolean): Promise<FavoriteToggleResult> => {
       const storeTargetKey = item.isStack
         ? item.groupKey || item.representativeKey
         : item.representativeKey || item.primaryGame.gameKey;
       const ipcTargetKey = item.representativeKey || item.primaryGame.gameKey;
-      if (!storeTargetKey || !ipcTargetKey) return 'failed';
-      if (item.favorite === targetFavorite) return 'committed';
-
-      const currentGames = store.getSnapshot().allGames;
-      const lockKey = resolveFavoriteLockKey(storeTargetKey, currentGames) ?? storeTargetKey;
-      if (inFlightRef.current.has(lockKey)) return 'skipped';
-      inFlightRef.current.add(lockKey);
-
-      const prevFav = item.favorite;
-      dispatch.updateGame(storeTargetKey, { favorite: targetFavorite });
-      try {
-        if (api?.toggleFavorite) {
-          const res = await api.toggleFavorite(ipcTargetKey, targetFavorite);
-          if (typeof res === 'boolean' && res !== targetFavorite) {
-            console.warn('[LibraryGrid] Backend rejected drag favorite toggle; rolling back:', {
-              storeTargetKey: sanitizeUserPaths(storeTargetKey),
-              ipcTargetKey: sanitizeUserPaths(ipcTargetKey),
-              requested: targetFavorite,
-              backendState: res,
-            });
-            const latestEntry = findGameEntryByKey(store.getSnapshot().allGames, storeTargetKey);
-            if (latestEntry && latestEntry.favorite !== res) {
-              dispatch.updateGame(storeTargetKey, { favorite: res });
-            }
-            return 'failed';
-          }
-        }
-        return 'committed';
-      } catch (err) {
-        console.error('[LibraryGrid] Failed to commit drag favorite toggle:', {
-          storeTargetKey: sanitizeUserPaths(storeTargetKey),
-          ipcTargetKey: sanitizeUserPaths(ipcTargetKey),
-          error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-        });
-        dispatch.updateGame(storeTargetKey, { favorite: prevFav });
-        return 'failed';
-      } finally {
-        inFlightRef.current.delete(lockKey);
-      }
+      return executeOptimisticFavoriteToggle({
+        store,
+        updateGame: dispatch.updateGame,
+        inFlightKeys: inFlightRef.current,
+        api,
+        storeTargetKey,
+        ipcTargetKey,
+        prevFavorite: item.favorite,
+        targetFavorite,
+        logTag: '[LibraryGrid]',
+        logContext: { action: 'drag-favorite' },
+      });
     },
     [api, dispatch, store, inFlightRef]
   );
