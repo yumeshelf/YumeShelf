@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ElectronAPI } from '../../shared/types/ipc';
 import { AppErrorBoundary } from '../components/AppErrorBoundary';
 import {
@@ -125,6 +125,16 @@ export function SaveEditorShell({
     });
   };
 
+  const handleConsumeRetryPassword = useCallback((requestId: number) => {
+    setRetryRequest((prev) => {
+      if (!prev || prev.requestId !== requestId || prev.password === undefined) {
+        return prev;
+      }
+      const { password: _password, ...rest } = prev;
+      return rest;
+    });
+  }, []);
+
   return (
     <div className="save-editor-overlay">
       <div className="save-editor-panel">
@@ -132,6 +142,7 @@ export function SaveEditorShell({
           <SaveEditorSidebar
             initialFile={initialFile}
             retryRequest={retryRequest}
+            onConsumeRetryPassword={handleConsumeRetryPassword}
             listFocusRef={sidebarListFocusRef}
           />
           <main className="save-editor-main">
@@ -146,7 +157,10 @@ export function SaveEditorShell({
               <SaveEditorTabs />
               <div className="save-editor-actions">
                 <div className="save-editor-search-row">
-                  <SaveEditorSearchBar searchInputRef={searchInputRef} />
+                  <SaveEditorSearchBar
+                    searchInputRef={searchInputRef}
+                    onRetryLoad={handleRetryLoad}
+                  />
                 </div>
                 <SaveEditorFilterBar />
               </div>

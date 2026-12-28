@@ -34,6 +34,10 @@ export interface SaveEditorSearchBarProps {
   storage?: UiStorageAdapter;
   electronAPI?: ElectronAPI;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  onRetryLoad?: (
+    fileName: string,
+    options?: { allowLargeSaves?: boolean; password?: string }
+  ) => void;
 }
 
 export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
@@ -44,6 +48,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
   storage,
   electronAPI,
   searchInputRef,
+  onRetryLoad,
 }) => {
   const gameKey = useSaveGameKey();
   const store = useSaveEditorStore();
@@ -240,9 +245,16 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
 
   const handleReload = async () => {
     if (isReloadDisabled || fileStatus.state !== 'loaded') return;
+    const targetFileName = fileStatus.dto.fileName;
+    if (onRetryLoad) {
+      onRetryLoad(
+        targetFileName,
+        fileStatus.allowLargeSaves ? { allowLargeSaves: true } : undefined
+      );
+      return;
+    }
     const currentApi = apiRef.current ?? api;
     if (typeof currentApi?.loadSaveData !== 'function') return;
-    const targetFileName = fileStatus.dto.fileName;
     const targetGameKey = gameKey || fileStatus.dto.gameKey;
     dispatch.setFileLoading(targetFileName);
     try {

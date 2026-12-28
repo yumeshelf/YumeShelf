@@ -21,7 +21,12 @@ import { bootstrapStandaloneSaveEditor, mountStandaloneSaveEditor } from '../../
 import { resetLocaleCacheForTests } from '../../i18n/locale-strings';
 import { IpcDomainError } from '../../../shared/ipc-error';
 import { SaveEditorApp } from '../SaveEditorApp';
-import { createSaveEditorStore, type ObservableSaveEditorStore } from '../store/save-editor-store';
+import { SaveFileList } from '../components/sidebar/SaveFileList';
+import {
+  createSaveEditorStore,
+  SaveEditorStoreProvider,
+  type ObservableSaveEditorStore,
+} from '../store/save-editor-store';
 
 const flushPromises = async () => {
   for (let i = 0; i < 8; i++) {
@@ -1026,5 +1031,217 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
         updates: { 'variables:1': 9999 },
       });
     });
+  });
+
+  it('restarts same-slot in-flight reload cleanly, cancels stale response, consumes retryRequest.password, and strips forceRestart/forceDiscard', async () => {
+    let resolveFirst!: (dto: NormalizedSaveDto) => void;
+    let resolveSecond!: (dto: NormalizedSaveDto) => void;
+    const cancelLoadSaveData = vi.fn().mockResolvedValue(undefined);
+    const loadSaveData = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<NormalizedSaveDto>((r) => {
+            resolveFirst = r;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<NormalizedSaveDto>((r) => {
+            resolveSecond = r;
+          })
+      );
+
+    const mockApi = createMockElectronAPI({
+      listSaveFiles: vi.fn().mockResolvedValue(['save01.sav']),
+      loadSaveData,
+      cancelLoadSaveData,
+    });
+    const store = createSaveEditorStore('test-game');
+    const onConsumeRetryPassword = vi.fn();
+
+    const { rerender } = render(
+      <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+        <SaveFileList
+          gameKey="test-game"
+          electronAPI={mockApi}
+          retryRequest={{ fileName: 'save01.sav', requestId: 1, allowLargeSaves: true }}
+          onConsumeRetryPassword={onConsumeRetryPassword}
+        />
+      </SaveEditorStoreProvider>
+    );
+
+    await waitFor(() => {
+      expect(loadSaveData).toHaveBeenCalledTimes(1);
+    });
+    expect(onConsumeRetryPassword).not.toHaveBeenCalled();
+
+    // Restart same slot while request 1 is still in-flight, supplying transient password
+    rerender(
+      <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+        <SaveFileList
+          gameKey="test-game"
+          electronAPI={mockApi}
+          retryRequest={{
+            fileName: 'save01.sav',
+            requestId: 2,
+            allowLargeSaves: true,
+            password: 'secret-es3-password',
+          }}
+          onConsumeRetryPassword={onConsumeRetryPassword}
+        />
+      </SaveEditorStoreProvider>
+    );
+
+    await waitFor(() => {
+      expect(loadSaveData).toHaveBeenCalledTimes(2);
+    });
+    expect(cancelLoadSaveData).toHaveBeenCalledWith({
+      gameKey: 'test-game',
+      fileName: 'save01.sav',
+    });
+    expect(onConsumeRetryPassword).toHaveBeenCalledTimes(1);
+    expect(onConsumeRetryPassword).toHaveBeenCalledWith(2);
+
+    const secondPayload = loadSaveData.mock.calls[1][0] as Record<string, unknown>;
+    expect(secondPayload).toEqual({
+      gameKey: 'test-game',
+      fileName: 'save01.sav',
+      options: { allowLargeSaves: true, password: 'secret-es3-password' },
+    });
+    expect('forceRestart' in secondPayload).toBe(false);
+    expect('forceDiscard' in secondPayload).toBe(false);
+
+    // Resolve fresh response first, then stale response -> stale response MUST be ignored
+    const freshDto = createCanonicalSaveDto({
+      fileName: 'save01.sav',
+      fields: [
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 777, type: 'number' },
+      ],
+    });
+    const staleDto = createCanonicalSaveDto({
+      fileName: 'save01.sav',
+      fields: [
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 111, type: 'number' },
+      ],
+    });
+
+    await act(async () => {
+      resolveSecond(freshDto);
+      await flushPromises();
+    });
+    await act(async () => {
+      resolveFirst(staleDto);
+      await flushPromises();
+    });
+
+    expect(store.getSnapshot().pristineFieldsById.get('variables:1')?.value).toBe(777);
+  });
+
+  it('opens Unsaved Changes modal on dirty reload, consumes password immediately when deferred, and forwards allowLargeSaves & password on discard confirm', async () => {
+    const initialDto = createCanonicalSaveDto({ fileName: 'save01.sav' });
+    const freshDto = createCanonicalSaveDto({
+      fileName: 'save01.sav',
+      fields: [
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 2500, type: 'number' },
+      ],
+    });
+    const loadSaveData = vi.fn().mockResolvedValue(freshDto);
+    const mockApi = createMockElectronAPI({
+      listSaveFiles: vi.fn().mockResolvedValue(['save01.sav']),
+      loadSaveData,
+    });
+    const store = createSaveEditorStore('test-game');
+    store.setFileLoaded(initialDto, { allowLargeSaves: true });
+    store.updateField('variables:1', 999);
+    expect(store.getSnapshot().dirtyKeys.has('variables:1')).toBe(true);
+
+    const onConsumeRetryPassword = vi.fn();
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+        <SaveFileList
+          gameKey="test-game"
+          electronAPI={mockApi}
+          retryRequest={{
+            fileName: 'save01.sav',
+            requestId: 5,
+            allowLargeSaves: true,
+            password: 'deferred-password',
+          }}
+          onConsumeRetryPassword={onConsumeRetryPassword}
+        />
+      </SaveEditorStoreProvider>
+    );
+
+    // Password is consumed immediately even though dirtyKeys.size > 0 defers retry into pendingSwitchSlot
+    expect(onConsumeRetryPassword).toHaveBeenCalledTimes(1);
+    expect(onConsumeRetryPassword).toHaveBeenCalledWith(5);
+    expect(loadSaveData).not.toHaveBeenCalled();
+
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getByText(/save01\.sav/)).toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByRole('button', { name: /Discard Changes/i }));
+
+    await waitFor(() => {
+      expect(loadSaveData).toHaveBeenCalledTimes(1);
+    });
+    const payload = loadSaveData.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload).toEqual({
+      gameKey: 'test-game',
+      fileName: 'save01.sav',
+      options: { allowLargeSaves: true, password: 'deferred-password' },
+    });
+    expect('forceRestart' in payload).toBe(false);
+    expect('forceDiscard' in payload).toBe(false);
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+    expect(store.getSnapshot().pristineFieldsById.get('variables:1')?.value).toBe(2500);
+  });
+
+  it('routes SaveEditorSearchBar reload through SaveEditorApp.handleRetryLoad and prompts Unsaved Changes when dirty', async () => {
+    const initialDto = createCanonicalSaveDto({ fileName: 'save01.sav' });
+    const reloadedDto = createCanonicalSaveDto({
+      fileName: 'save01.sav',
+      fields: [
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 4242, type: 'number' },
+      ],
+    });
+    const loadSaveData = vi
+      .fn()
+      .mockResolvedValueOnce(initialDto)
+      .mockResolvedValueOnce(reloadedDto);
+    const mockApi = createMockElectronAPI({
+      listSaveFiles: vi.fn().mockResolvedValue(['save01.sav']),
+      loadSaveData,
+    });
+    const store = createSaveEditorStore('test-game');
+
+    render(
+      <SaveEditorApp
+        gameKey="test-game"
+        initialFile="save01.sav"
+        store={store}
+        electronAPI={mockApi}
+      />
+    );
+
+    const goldInput = (await screen.findByRole('textbox', { name: 'Gold' })) as HTMLInputElement;
+    fireEvent.change(goldInput, { target: { value: '1234' } });
+    fireEvent.blur(goldInput);
+    expect(store.getSnapshot().dirtyKeys.has('variables:1')).toBe(true);
+
+    // Click Reload from disk in SaveEditorSearchBar -> routes via handleRetryLoad -> SaveFileList prompts modal
+    fireEvent.click(screen.getByRole('button', { name: /reload from disk/i }));
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getByText(/save01\.sav/)).toBeInTheDocument();
+    expect(loadSaveData).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(modal).getByRole('button', { name: /Discard Changes/i }));
+    await waitFor(() => {
+      expect(loadSaveData).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().pristineFieldsById.get('variables:1')?.value).toBe(4242);
+    });
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
   });
 });

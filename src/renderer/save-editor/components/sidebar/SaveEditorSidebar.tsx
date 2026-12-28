@@ -24,6 +24,7 @@ export interface SaveEditorSidebarProps {
     readonly allowLargeSaves?: boolean;
     readonly password?: string;
   } | null;
+  onConsumeRetryPassword?: (requestId: number) => void;
   listFocusRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -232,6 +233,7 @@ export function SaveEditorSidebar(props: SaveEditorSidebarProps) {
         folderRevision={folderRevision}
         initialFile={props.initialFile}
         retryRequest={props.retryRequest}
+        onConsumeRetryPassword={props.onConsumeRetryPassword}
         listFocusRef={props.listFocusRef}
       />
       <Modal

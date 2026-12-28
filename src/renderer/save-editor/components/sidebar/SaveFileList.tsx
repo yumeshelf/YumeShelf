@@ -35,6 +35,7 @@ export interface SaveFileListProps {
     readonly allowLargeSaves?: boolean;
     readonly password?: string;
   } | null;
+  onConsumeRetryPassword?: (requestId: number) => void;
   listFocusRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -512,14 +513,18 @@ export function SaveFileList(props: SaveFileListProps) {
     props.electronAPI ?? contextApi ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
 
   const [fetchedFiles, setFetchedFiles] = useState<string[]>([]);
+  const [openPopoverFileName, setOpenPopoverFileName] = useState<string | null>(null);
+  const [pendingSwitchSlot, setPendingSwitchSlot] = useState<{
+    fileName: string;
+    allowLargeSaves?: boolean;
+    password?: string;
+  } | null>(null);
   const [prevGameKey, setPrevGameKey] = useState<string>(gameKey);
   if (gameKey !== prevGameKey) {
     setPrevGameKey(gameKey);
     setFetchedFiles([]);
+    setPendingSwitchSlot(null);
   }
-
-  const [openPopoverFileName, setOpenPopoverFileName] = useState<string | null>(null);
-  const [pendingSwitchSlot, setPendingSwitchSlot] = useState<string | null>(null);
   const listFallbackRef = useRef<HTMLDivElement | null>(null);
 
   const activeUnsubscribeRef = useRef<(() => void) | null>(null);
@@ -616,13 +621,22 @@ export function SaveFileList(props: SaveFileListProps) {
 
   const handleSelectSlot = async (
     fileName: string,
-    options?: { forceDiscard?: boolean; allowLargeSaves?: boolean; password?: string }
+    options?: {
+      forceDiscard?: boolean;
+      forceRestart?: boolean;
+      allowLargeSaves?: boolean;
+      password?: string;
+    }
   ) => {
-    if (fileName === activeLoadingSlotRef.current) return;
+    if (fileName === activeLoadingSlotRef.current && !options?.forceRestart) return;
 
     // Intercept slot switch if active session has uncommitted modifications
     if (dirtyKeys.size > 0 && !options?.forceDiscard) {
-      setPendingSwitchSlot(fileName);
+      setPendingSwitchSlot({
+        fileName,
+        ...(options?.allowLargeSaves ? { allowLargeSaves: true } : {}),
+        ...(options?.password !== undefined ? { password: options.password } : {}),
+      });
       return;
     }
 
@@ -656,7 +670,13 @@ export function SaveFileList(props: SaveFileListProps) {
     }
 
     try {
-      const { forceDiscard: _forceDiscard, allowLargeSaves, password, ...loadOptions } = options ?? {};
+      const {
+        forceDiscard: _forceDiscard,
+        forceRestart: _forceRestart,
+        allowLargeSaves,
+        password,
+        ...loadOptions
+      } = options ?? {};
       const nestedOptions = {
         ...(allowLargeSaves ? { allowLargeSaves: true } : {}),
         ...(password !== undefined ? { password } : {}),
@@ -699,14 +719,15 @@ export function SaveFileList(props: SaveFileListProps) {
 
   useEffect(() => {
     if (props.retryRequest && props.retryRequest.requestId > 0) {
-      const { fileName, allowLargeSaves, password } = props.retryRequest;
-      const retryOptions =
-        allowLargeSaves || password !== undefined
-          ? {
-              ...(allowLargeSaves ? { allowLargeSaves: true } : {}),
-              ...(password !== undefined ? { password } : {}),
-            }
-          : undefined;
+      const { requestId, fileName, allowLargeSaves, password } = props.retryRequest;
+      if (password !== undefined) {
+        props.onConsumeRetryPassword?.(requestId);
+      }
+      const retryOptions = {
+        forceRestart: true,
+        ...(allowLargeSaves ? { allowLargeSaves: true } : {}),
+        ...(password !== undefined ? { password } : {}),
+      };
       void handleSelectSlot(fileName, retryOptions);
     }
   }, [props.retryRequest?.requestId]);
@@ -729,10 +750,15 @@ export function SaveFileList(props: SaveFileListProps) {
   };
 
   const handleConfirmDiscardSwitch = () => {
-    const targetFileName = pendingSwitchSlot;
+    const pending = pendingSwitchSlot;
     setPendingSwitchSlot(null);
-    if (targetFileName) {
-      void handleSelectSlot(targetFileName, { forceDiscard: true });
+    if (pending) {
+      void handleSelectSlot(pending.fileName, {
+        forceDiscard: true,
+        forceRestart: true,
+        ...(pending.allowLargeSaves ? { allowLargeSaves: true } : {}),
+        ...(pending.password !== undefined ? { password: pending.password } : {}),
+      });
     }
   };
 
@@ -832,7 +858,7 @@ export function SaveFileList(props: SaveFileListProps) {
         <Modal.Body>
           <p>
             {(strings.save_editor_unsaved_switch_desc || 'You have unsaved changes. Discard them and load {file}?')
-              .replace('{file}', pendingSwitchSlot ?? '')}
+              .replace('{file}', pendingSwitchSlot?.fileName ?? '')}
           </p>
         </Modal.Body>
         <Modal.Footer>
