@@ -157,4 +157,82 @@ describe('migrateUiPreferences', () => {
     migrateUiPreferences(storage);
     expect(storage.getItem('yumeshelf_sort_pref')).toBe('rj');
   });
+
+  it('leaves missing custom order untouched without writing an empty v1 envelope', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storage = createMemoryStorage();
+
+    migrateUiPreferences(storage);
+
+    expect(storage.getItem('yumeshelf_custom_order')).toBeNull();
+    expect(storage.getItem('yumeshelf_storage_version')).toBe(String(CURRENT_UI_STORAGE_VERSION));
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('leaves future custom order schema untouched without emitting FUTURE_SCHEMA_VERSION warning', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const v2Payload = JSON.stringify({ schemaVersion: 2, order: ['a'] });
+    const storage = createMemoryStorage({ yumeshelf_custom_order: v2Payload });
+
+    migrateUiPreferences(storage);
+
+    expect(storage.getItem('yumeshelf_custom_order')).toBe(v2Payload);
+    expect(storage.getItem('yumeshelf_storage_version')).toBe(String(CURRENT_UI_STORAGE_VERSION));
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not stamp yumeshelf_storage_version when reading yumeshelf_custom_order throws', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storage = createMemoryStorage();
+    const originalGetItem = storage.getItem.bind(storage);
+    vi.spyOn(storage, 'getItem').mockImplementation((key: string) => {
+      if (key === 'yumeshelf_custom_order') {
+        throw new Error('Access denied at C:\\Users\\alice\\storage');
+      }
+      return originalGetItem(key);
+    });
+
+    migrateUiPreferences(storage);
+
+    expect(storage.getItem('yumeshelf_storage_version')).toBeNull();
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[UI-STORAGE-MIGRATIONS] Failed to read custom order from storage:',
+      expect.objectContaining({
+        key: 'yumeshelf_custom_order',
+        error: expect.stringContaining('<USER_DIR>'),
+      })
+    );
+  });
+
+  it('does not stamp yumeshelf_storage_version when legacy custom order write-back fails', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storage = createMemoryStorage({
+      yumeshelf_custom_order: JSON.stringify(['g1']),
+    });
+    const originalSetItem = storage.setItem.bind(storage);
+    vi.spyOn(storage, 'setItem').mockImplementation((key: string, value: string) => {
+      if (key === 'yumeshelf_custom_order') {
+        throw new Error('QuotaExceededError at C:\\Users\\alice\\storage');
+      }
+      originalSetItem(key, value);
+    });
+
+    migrateUiPreferences(storage);
+
+    expect(storage.getItem('yumeshelf_storage_version')).toBeNull();
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('is idempotent when re-executed after reaching CURRENT_UI_STORAGE_VERSION = 1', () => {
+    const storage = createMemoryStorage({
+      yumeshelf_custom_order: JSON.stringify(['g1', 'g2']),
+    });
+
+    migrateUiPreferences(storage);
+    const snapshotAfterFirst = new Map(storage.data);
+
+    migrateUiPreferences(storage);
+    expect(storage.data).toEqual(snapshotAfterFirst);
+    expect(storage.getItem('yumeshelf_storage_version')).toBe('1');
+  });
 });

@@ -12,7 +12,7 @@ None — can start immediately
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Shared Versioned String-List Helper & Quarantine Reuse**:
+- [x] 1. **Shared Versioned String-List Helper & Quarantine Reuse**:
   - **Files:**
     - **[NEW]** [`src/renderer/state/versioned-string-list.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/state/versioned-string-list.ts)
     - **[MODIFY]** [`src/renderer/state/ui-storage-migrations.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/state/ui-storage-migrations.ts)
@@ -110,9 +110,9 @@ None — can start immediately
   - Move all 6 `describe('createMascotAudioPlayer', ...)` test cases from `src/renderer/mascot/mascot-domain.test.ts:361-579` into `[NEW] src/renderer/mascot/mascot-audio.test.ts` (replacing the real `setTimeout(resolve, 0)` warmup flush at line 561 with `vi.waitFor(...)` or microtask flushing where clean), leaving `mascot-domain.test.ts` with zero test-local WebAudio/`Audio` mocks (note that `vitest.setup.renderer.ts:14-24` installs the global `window.Audio` stub across all `renderer` tests).
 
 ## Acceptance Criteria
-- [ ] Envelope validation, integer `schemaVersion` future-version write protection, and `*_corrupt_*` quarantine share `src/renderer/state/versioned-string-list.ts` with discriminated `VersionedStringListReadResult`, sanitized `console.warn` on `storage.getItem` throw (preserving exact caller read-failure templates), `readVersionedStringList` wrapper, and `boolean`-returning `writeVersionedStringList`, preserving exact `console.warn` wording expected by existing tests.
-- [ ] `ui-storage-migrations.ts` step 5 upgrades only `status === 'legacy'` and returns early without bumping `yumeshelf_storage_version` when `status === 'error'` or legacy write-back returns `false`.
-- [ ] `CURRENT_UI_STORAGE_VERSION` remains `1` with zero schema drift and existing `'1'` assertions passing untouched.
+- [x] Envelope validation, integer `schemaVersion` future-version write protection, and `*_corrupt_*` quarantine share `src/renderer/state/versioned-string-list.ts` with discriminated `VersionedStringListReadResult`, sanitized `console.warn` on `storage.getItem` throw (preserving exact caller read-failure templates), `readVersionedStringList` wrapper, and `boolean`-returning `writeVersionedStringList`, preserving exact `console.warn` wording expected by existing tests.
+- [x] `ui-storage-migrations.ts` step 5 upgrades only `status === 'legacy'` and returns early without bumping `yumeshelf_storage_version` when `status === 'error'` or legacy write-back returns `false`.
+- [x] `CURRENT_UI_STORAGE_VERSION` remains `1` with zero schema drift and existing `'1'` assertions passing untouched.
 - [ ] `src/save-editor.tsx` runs `migrateUiPreferences` before `applyTheme`, dead `controllerFactory` is removed, and `vitest.config.ts:16` discovers and executes `src/save-editor.test.tsx` under `renderer` (`happy-dom`).
 - [ ] `mascot-domain.ts` retains `export interface MascotAudioPlayer` and contains zero static `.mp3` imports and zero `AudioContext` / `HTMLAudioElement` code (moved to `mascot-audio.ts`); `vite.config.ts` disables `.mp3` `data:` URI inlining via `build.assetsInlineLimit` so emitted `.mp3` files exist under `dist/renderer/assets/` with zero `data:audio/` URIs in built renderer JS chunks; all 6 audio tests run in `src/renderer/mascot/mascot-audio.test.ts`.
 - [ ] Backend-owned `35.1` update-mode keys remain untouched in `LibraryConfig`.

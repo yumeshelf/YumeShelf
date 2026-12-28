@@ -1,5 +1,9 @@
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { UiStorageAdapter } from './ui-runtime-state';
+import {
+  readVersionedStringListWithStatus,
+  writeVersionedStringList,
+} from './versioned-string-list';
 
 export const CURRENT_UI_STORAGE_VERSION = 1;
 
@@ -50,64 +54,24 @@ export function migrateUiPreferences(
       storage.removeItem('yumeshelf_translation_cache');
 
       // 5. Migrate yumeshelf_custom_order to versioned envelope
-      const rawCustomOrder = storage.getItem('yumeshelf_custom_order');
-      if (rawCustomOrder !== null) {
-        const purgeCorruptCustomOrder = (raw: string) => {
-          try {
-            const quarantineKey = `yumeshelf_custom_order_corrupt_${nowProvider()}`;
-            storage.setItem(quarantineKey, raw);
-            console.warn(
-              '[UI-STORAGE-MIGRATIONS] Quarantined corrupted custom order payload to',
-              quarantineKey
-            );
-          } catch (quarantineErr) {
-            console.warn(
-              '[UI-STORAGE-MIGRATIONS] Failed to quarantine corrupt custom order payload (storage quota exceeded):',
-              {
-                error: sanitizeUserPaths(
-                  quarantineErr instanceof Error ? quarantineErr.message : quarantineErr
-                ),
-                stack:
-                  quarantineErr instanceof Error && quarantineErr.stack
-                    ? sanitizeUserPaths(quarantineErr.stack)
-                    : undefined,
-              }
-            );
-          } finally {
-            storage.removeItem('yumeshelf_custom_order');
-          }
-        };
-
-        try {
-          const parsed = JSON.parse(rawCustomOrder);
-          if (Array.isArray(parsed)) {
-            // Legacy raw string[]: wrap in versioned envelope
-            const sanitized = parsed.filter(
-              (id): id is string => typeof id === 'string' && id.trim().length > 0
-            );
-            storage.setItem(
-              'yumeshelf_custom_order',
-              JSON.stringify({ schemaVersion: 1, order: sanitized })
-            );
-          } else if (parsed && typeof parsed === 'object') {
-            const obj = parsed as { schemaVersion?: unknown; order?: unknown };
-            if (typeof obj.schemaVersion === 'number' && obj.schemaVersion >= 1) {
-              if (obj.schemaVersion === 1 && !Array.isArray(obj.order)) {
-                // Malformed v1 payload: quarantine and purge key to prevent render flooding
-                purgeCorruptCustomOrder(rawCustomOrder);
-              }
-              // Valid v1 or forward schema (schemaVersion > 1): preserve intact
-            } else {
-              // Non-versioned object: quarantine and purge key
-              purgeCorruptCustomOrder(rawCustomOrder);
-            }
-          } else {
-            // Primitive non-array (e.g. number, boolean, null string): quarantine and purge key
-            purgeCorruptCustomOrder(rawCustomOrder);
-          }
-        } catch {
-          // SyntaxError on JSON parse: quarantine and purge key immediately to halt storage flooding
-          purgeCorruptCustomOrder(rawCustomOrder);
+      const customOrderResult = readVersionedStringListWithStatus(
+        storage,
+        'yumeshelf_custom_order',
+        { payloadField: 'order', allowLegacyArray: true, logPrefix: '[UI-STORAGE-MIGRATIONS]' },
+        nowProvider
+      );
+      if (customOrderResult.status === 'error') {
+        return;
+      }
+      if (customOrderResult.status === 'legacy') {
+        const upgraded = writeVersionedStringList(
+          storage,
+          'yumeshelf_custom_order',
+          customOrderResult.items,
+          { payloadField: 'order', logPrefix: '[UI-STORAGE-MIGRATIONS]' }
+        );
+        if (!upgraded) {
+          return;
         }
       }
 

@@ -1,5 +1,4 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type {
   FolderSection as FolderSectionModel,
   LibrarySectionsProjection,
@@ -7,10 +6,15 @@ import type {
 import type { LibraryViewItem } from '../library-stacks';
 import { useStableItemIds } from '../hooks/useStableItemIds';
 import type { UiStorageAdapter } from '../state/ui-runtime-state';
+import {
+  readVersionedStringList,
+  writeVersionedStringList,
+} from '../state/versioned-string-list';
 import { FolderAccordionToolbar } from './FolderAccordionToolbar';
 import { FolderSection } from './FolderSection';
 
 const COLLAPSED_FOLDERS_STORAGE_KEY = 'yumeshelf_collapsed_folders';
+const LOG_PREFIX = '[FolderAccordion]';
 
 const defaultStorage: UiStorageAdapter =
   typeof localStorage !== 'undefined'
@@ -21,107 +25,30 @@ const defaultStorage: UiStorageAdapter =
         removeItem: () => {},
       };
 
-const formatSanitizedError = (err: unknown) => ({
-  error: sanitizeUserPaths(err instanceof Error ? err.message : err),
-  stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-});
-
 function readCollapsedFolders(
   storage: UiStorageAdapter,
   nowProvider: () => number = Date.now
 ): Set<string> {
-  let raw: string | null = null;
-  try {
-    raw = storage.getItem(COLLAPSED_FOLDERS_STORAGE_KEY);
-    if (!raw) return new Set<string>();
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const envelope = parsed as Record<string, unknown>;
-      if (typeof envelope.schemaVersion === 'number' && envelope.schemaVersion > 1) {
-        console.warn('[FolderAccordion] Ignoring collapsed folders with newer schemaVersion:', {
-          schemaVersion: envelope.schemaVersion,
-        });
-        return new Set<string>();
-      }
-      if (envelope.schemaVersion === 1 && Array.isArray(envelope.collapsed)) {
-        return new Set(
-          envelope.collapsed.filter(
-            (item): item is string => typeof item === 'string' && item.trim().length > 0
-          )
-        );
-      }
-    }
-    throw new SyntaxError('Stored collapsed folders payload is malformed or invalid schema structure');
-  } catch (err) {
-    if (err instanceof SyntaxError && raw !== null) {
-      console.warn(
-        '[FolderAccordion] Corrupt collapsed folders payload encountered; quarantining:',
-        formatSanitizedError(err)
-      );
-      const corruptKey = `yumeshelf_collapsed_folders_corrupt_${nowProvider()}`;
-      try {
-        storage.setItem(corruptKey, raw);
-      } catch (storageErr) {
-        console.warn(
-          '[FolderAccordion] Failed during corrupt collapsed folders recovery:',
-          formatSanitizedError(storageErr)
-        );
-      } finally {
-        try {
-          storage.removeItem(COLLAPSED_FOLDERS_STORAGE_KEY);
-        } catch (removeErr) {
-          console.warn(
-            '[FolderAccordion] Failed during corrupt collapsed folders recovery:',
-            formatSanitizedError(removeErr)
-          );
-        }
-      }
-    } else {
-      console.warn(
-        '[FolderAccordion] Failed to read collapsed folders from storage:',
-        formatSanitizedError(err)
-      );
-    }
-    return new Set<string>();
-  }
+  return new Set(
+    readVersionedStringList(
+      storage,
+      COLLAPSED_FOLDERS_STORAGE_KEY,
+      {
+        payloadField: 'collapsed',
+        allowLegacyArray: false,
+        warnOnNewerVersion: true,
+        logPrefix: LOG_PREFIX,
+      },
+      nowProvider
+    )
+  );
 }
 
 function writeCollapsedFolders(nextSet: ReadonlySet<string>, storage: UiStorageAdapter): void {
-  try {
-    const existingRaw = storage.getItem(COLLAPSED_FOLDERS_STORAGE_KEY);
-    if (existingRaw) {
-      try {
-        const existing: unknown = JSON.parse(existingRaw);
-        if (
-          existing &&
-          typeof existing === 'object' &&
-          !Array.isArray(existing) &&
-          typeof (existing as Record<string, unknown>).schemaVersion === 'number' &&
-          ((existing as Record<string, unknown>).schemaVersion as number) > 1
-        ) {
-          const existingVersion = (existing as Record<string, unknown>).schemaVersion;
-          console.warn(
-            '[FolderAccordion] Aborting write: collapsed folders schema version is newer than supported version:',
-            {
-              existingVersion,
-              maxSupportedVersion: 1,
-              internal_outcome: 'ABORTED',
-              abort_reason: 'FUTURE_SCHEMA_VERSION',
-            }
-          );
-          return;
-        }
-      } catch {
-        // Ignore SyntaxError so corrupt non-JSON value in storage never aborts the write
-      }
-    }
-    storage.setItem(
-      COLLAPSED_FOLDERS_STORAGE_KEY,
-      JSON.stringify({ schemaVersion: 1, collapsed: Array.from(nextSet) })
-    );
-  } catch (err) {
-    console.warn('[FolderAccordion] Failed to persist collapsed folders:', formatSanitizedError(err));
-  }
+  writeVersionedStringList(storage, COLLAPSED_FOLDERS_STORAGE_KEY, Array.from(nextSet), {
+    payloadField: 'collapsed',
+    logPrefix: LOG_PREFIX,
+  });
 }
 
 export interface MascotGridSlot {

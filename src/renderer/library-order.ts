@@ -1,13 +1,12 @@
 import type { GameEntry } from './types/game';
 import type { UiStorageAdapter } from './state/ui-runtime-state';
-import { sanitizeUserPaths } from '../shared/path-sanitizer';
+import {
+  readVersionedStringList,
+  writeVersionedStringList,
+} from './state/versioned-string-list';
 
 const CUSTOM_ORDER_STORAGE_KEY = 'yumeshelf_custom_order';
-
-const formatSanitizedError = (err: unknown) => ({
-  error: sanitizeUserPaths(err instanceof Error ? err.message : err),
-  stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-});
+const LOG_PREFIX = '[LIBRARY-ORDER]';
 
 const defaultStorage: UiStorageAdapter =
   typeof localStorage !== 'undefined'
@@ -30,47 +29,12 @@ export function readStoredCustomOrder(
   storage: UiStorageAdapter = defaultStorage,
   nowProvider: () => number = Date.now
 ): string[] {
-  let raw: string | null = null;
-  try {
-    raw = storage.getItem(CUSTOM_ORDER_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      if (Array.isArray(parsed)) {
-        // Defense-in-depth: support legacy raw string array if accessed outside startup migrateUiPreferences
-        return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-      }
-      const envelope = parsed as Record<string, unknown>;
-      if (typeof envelope.schemaVersion === 'number' && envelope.schemaVersion > 1) {
-        // Forward schema version: return empty array to avoid mutating unknown structure
-        return [];
-      }
-      if (envelope.schemaVersion === 1 && Array.isArray(envelope.order)) {
-        return envelope.order.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-      }
-    }
-    // Non-object or unrecognized malformed structure triggers quarantine recovery
-    throw new SyntaxError('Stored custom order payload is malformed or invalid schema structure');
-  } catch (err) {
-    if (err instanceof SyntaxError && raw !== null) {
-      console.warn('[LIBRARY-ORDER] Corrupt custom order payload encountered; quarantining:', formatSanitizedError(err));
-      const corruptKey = `yumeshelf_custom_order_corrupt_${nowProvider()}`;
-      try {
-        storage.setItem(corruptKey, raw);
-      } catch (storageErr) {
-        console.warn('[LIBRARY-ORDER] Failed during corrupt custom order recovery:', formatSanitizedError(storageErr));
-      } finally {
-        try {
-          storage.removeItem(CUSTOM_ORDER_STORAGE_KEY);
-        } catch (removeErr) {
-          console.warn('[LIBRARY-ORDER] Failed to remove corrupt custom order key:', formatSanitizedError(removeErr));
-        }
-      }
-    } else {
-      console.warn('[LIBRARY-ORDER] Failed to read custom order from storage:', formatSanitizedError(err));
-    }
-    return [];
-  }
+  return readVersionedStringList(
+    storage,
+    CUSTOM_ORDER_STORAGE_KEY,
+    { payloadField: 'order', allowLegacyArray: true, logPrefix: LOG_PREFIX },
+    nowProvider
+  );
 }
 
 export function resolveCustomOrder(
@@ -158,39 +122,10 @@ export function writeCustomOrder(
   order: readonly string[],
   storage: UiStorageAdapter = defaultStorage
 ): void {
-  try {
-    // Forward schema defense: probe existing storage before writing
-    const existingRaw = storage.getItem(CUSTOM_ORDER_STORAGE_KEY);
-    if (existingRaw) {
-      try {
-        const existing: unknown = JSON.parse(existingRaw);
-        if (
-          existing &&
-          typeof existing === 'object' &&
-          !Array.isArray(existing) &&
-          typeof (existing as Record<string, unknown>).schemaVersion === 'number' &&
-          ((existing as Record<string, unknown>).schemaVersion as number) > 1
-        ) {
-          const existingVersion = (existing as Record<string, unknown>).schemaVersion;
-          console.warn('[LIBRARY-ORDER] Aborting write: custom order schema version is newer than supported version:', {
-            existingVersion,
-            maxSupportedVersion: 1,
-            internal_outcome: 'ABORTED',
-            abort_reason: 'FUTURE_SCHEMA_VERSION',
-          });
-          return;
-        }
-      } catch {
-        // SyntaxError in existing value is ignored here (readStoredCustomOrder handles quarantine)
-      }
-    }
-    const sanitized = Array.isArray(order)
-      ? order.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : [];
-    storage.setItem(CUSTOM_ORDER_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, order: sanitized }));
-  } catch (err) {
-    console.warn('[LIBRARY-ORDER] Failed to persist custom order:', formatSanitizedError(err));
-  }
+  writeVersionedStringList(storage, CUSTOM_ORDER_STORAGE_KEY, order, {
+    payloadField: 'order',
+    logPrefix: LOG_PREFIX,
+  });
 }
 
 export function migrateStoredCustomOrderAliases(
