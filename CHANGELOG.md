@@ -6,6 +6,18 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.10.1] - 2026-12-28 — released
+
+### What Changed
+- Save Editor Save button stays disabled until you make changes.
+- Closing Settings now warns before discarding unsaved Save Editor changes.
+
+### For the Nerds
+- [settings] Extracted an exhaustive `computeSaveEditorDirtyState` helper in `SettingsSaveEditorTab` splitting `isActiveProviderDirty` (gating `Save` via `aria-disabled` to preserve `base.css` styling and focus retention) from `hasUnsavedChanges` (including inactive-provider `apiKeyDrafts`), reported via optional `onDirtyChange`.
+- [settings] Added a nested confirmation `<Modal>` (without `modalType`) in `SettingsModal` to intercept close requests when dirty, isolating `Escape` and focus trapping from `OverlayProvider` and resetting dirty/prompt state when `isOpen` becomes `false`.
+
+---
+
 ## [3.10.0] - 2026-12-28 — released
 
 ### What Changed
