@@ -47,6 +47,7 @@ export interface SettingsSaveEditorTabProps {
   ) => Promise<TestSaveEditorTranslationResult>;
   onClearTranslationCache: () => Promise<{ ok: boolean; clearedEntries?: number; error?: string }>;
   onShowToast: (message: string) => void;
+  onDirtyChange?: (hasUnsavedChanges: boolean) => void;
 }
 
 type SaveStatus = 'idle' | 'submitting' | 'success' | 'error';
@@ -60,6 +61,79 @@ const EMPTY_API_KEY_DRAFTS: Record<ByokProviderId, string> = {
   deepl: '',
   openai: '',
 };
+
+export interface SaveEditorDraftState {
+  provider: TranslationProviderId;
+  azureRegion: string;
+  azureEndpoint: string;
+  deeplTier: 'auto' | 'free' | 'pro';
+  openaiBaseUrl: string;
+  openaiModel: string;
+  bergamotConcurrency: number;
+  apiKeyDrafts: Record<ByokProviderId, string>;
+}
+
+export interface SaveEditorDirtyState {
+  isActiveProviderDirty: boolean;
+  hasUnsavedChanges: boolean;
+}
+
+function isActiveProviderFieldsDirty(
+  draft: SaveEditorDraftState,
+  status: SaveEditorTranslationConfigStatus
+): boolean {
+  const cfg = status.config;
+  if (draft.provider !== cfg.provider) {
+    return true;
+  }
+
+  switch (draft.provider) {
+    case 'google-v2':
+    case 'google-gtx':
+      return false;
+    case 'azure':
+      return (
+        draft.azureRegion.trim() !== (cfg.azure?.region ?? '').trim() ||
+        draft.azureEndpoint.trim() !== (cfg.azure?.endpoint ?? '').trim() ||
+        draft.apiKeyDrafts.azure.trim().length > 0
+      );
+    case 'deepl':
+      return (
+        draft.deeplTier !== (cfg.deepl?.tier ?? 'auto') ||
+        draft.apiKeyDrafts.deepl.trim().length > 0
+      );
+    case 'openai':
+      return (
+        draft.openaiBaseUrl.trim() !== (cfg.openai?.baseUrl ?? '').trim() ||
+        draft.openaiModel.trim() !== (cfg.openai?.model ?? '').trim() ||
+        draft.apiKeyDrafts.openai.trim().length > 0
+      );
+    case 'bergamot':
+      return (
+        normalizeBergamotConcurrency(draft.bergamotConcurrency) !==
+        normalizeBergamotConcurrency(cfg.bergamot?.concurrency)
+      );
+    default: {
+      const _exhaustive: never = draft.provider;
+      return _exhaustive;
+    }
+  }
+}
+
+export function computeSaveEditorDirtyState(
+  draft: SaveEditorDraftState,
+  status: SaveEditorTranslationConfigStatus | null
+): SaveEditorDirtyState {
+  const isActiveProviderDirty =
+    status !== null && isActiveProviderFieldsDirty(draft, status);
+  const hasAnyApiKeyDraft = Object.values(draft.apiKeyDrafts).some(
+    (k) => k.trim().length > 0
+  );
+  return {
+    isActiveProviderDirty,
+    hasUnsavedChanges: isActiveProviderDirty || hasAnyApiKeyDraft,
+  };
+}
 
 type TestResultState =
   | { ok: true; latencyMs: number }
@@ -86,6 +160,7 @@ export function SettingsSaveEditorTab({
   onTestTranslationProvider,
   onClearTranslationCache,
   onShowToast,
+  onDirtyChange,
 }: SettingsSaveEditorTabProps): React.JSX.Element {
   const internalBergamotModels = useBergamotModels({
     electronAPI,
@@ -169,6 +244,24 @@ export function SettingsSaveEditorTab({
     }
   }, [isOpen]);
 
+  const { isActiveProviderDirty, hasUnsavedChanges } = computeSaveEditorDirtyState(
+    {
+      provider,
+      azureRegion,
+      azureEndpoint,
+      deeplTier,
+      openaiBaseUrl,
+      openaiModel,
+      bergamotConcurrency,
+      apiKeyDrafts,
+    },
+    translationConfigStatus
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedChanges);
+  }, [hasUnsavedChanges, onDirtyChange]);
+
   const isByokProvider = isByokProviderId(provider);
   const isKeyConfigured =
     isByokProvider && Boolean(translationConfigStatus?.configured?.[provider]);
@@ -226,7 +319,7 @@ export function SettingsSaveEditorTab({
   };
 
   const handleSave = async () => {
-    if (isSaving) return;
+    if (isSaving || !isActiveProviderDirty) return;
     setSaveStatus('submitting');
     setSaveError(null);
     try {
@@ -847,7 +940,7 @@ export function SettingsSaveEditorTab({
           <button
             type="button"
             className="primary-btn"
-            aria-disabled={isSaving}
+            aria-disabled={!isActiveProviderDirty || isSaving}
             onClick={() => void handleSave()}
           >
             {isSaving
