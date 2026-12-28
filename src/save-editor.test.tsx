@@ -35,6 +35,7 @@ describe('mountStandaloneSaveEditor', () => {
     });
     const themeSpy = vi.spyOn(theme, 'applyTheme').mockImplementation(() => {
       callOrder.push('applyTheme');
+      return 'system';
     });
 
     let dispose: (() => void) | undefined;
