@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ElectronAPI, HiddenGameIpcItem } from '../../../shared/types/ipc';
 import { LibraryStateProvider } from '../../context/LibraryStateContext';
 import { createUiRuntimeState } from '../../state/ui-runtime-state';
-import type { LocaleStrings } from '../../i18n/locale-strings';
+import { resolveStringsFromState, type LocaleStrings } from '../../i18n/locale-strings';
 import { HiddenItemsModal } from './HiddenItemsModal';
 
 const TEST_STRINGS: LocaleStrings = {
+  ...resolveStringsFromState('en', null),
   hidden_items_label: 'Hidden Items',
   hidden_items_empty: 'No hidden items.',
   hidden_items_remove: 'Show in Library',
@@ -19,6 +20,7 @@ const SAMPLE_ITEM: HiddenGameIpcItem = {
   name: 'Secret Game',
   folderPath: 'C:\\Users\\alice\\Games\\SecretGame',
   exePath: 'C:\\Users\\alice\\Games\\SecretGame\\Game.exe',
+  hiddenAt: 1700000000000,
   hiddenReason: 'manual',
 };
 

@@ -32,6 +32,7 @@ describe('GameIcon LRU cache and generation guard', () => {
       dataUrl: `data:image/png;base64,async-${encodeURIComponent(exePath)}`,
       fit: 'contain',
       source: 'ipc',
+      debug: null,
     }));
     window.electronAPI = { ...originalApi, getIcon } as typeof window.electronAPI;
 
@@ -188,6 +189,7 @@ describe('GameIcon LRU cache and generation guard', () => {
         dataUrl: 'data:image/png;base64,stale-payload',
         fit: 'contain',
         source: 'ipc',
+        debug: null,
       });
       rejectDeferred.reject(new Error('Stale error for C:\\Users\\alice\\stale.exe'));
       await Promise.resolve();
