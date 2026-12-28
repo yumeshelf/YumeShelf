@@ -82,7 +82,7 @@ None — can start immediately
   - **Files:**
     - **[MODIFY]** [`src/save-editor.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/save-editor.tsx)
   - Call `migrateUiPreferences(window.localStorage)` before `applyTheme(...)` during `mountStandaloneSaveEditor` (guarded when `window` / `localStorage` is defined), and remove dead `StandaloneMountOptions.controllerFactory`. Do NOT mount `MascotProvider` in `src/save-editor.tsx`.
-- [ ] 3. **Split Static `.mp3` Imports & WebAudio Playback Out of `mascot-domain.ts` and Prevent `.mp3` Data-URI Inlining**:
+- [x] 3. **Split Static `.mp3` Imports & WebAudio Playback Out of `mascot-domain.ts` and Prevent `.mp3` Data-URI Inlining**:
   - **Files:**
     - **[NEW]** [`src/renderer/mascot/mascot-audio.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/mascot/mascot-audio.ts)
     - **[MODIFY]** [`src/renderer/mascot/mascot-domain.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/mascot/mascot-domain.ts)
@@ -95,7 +95,7 @@ None — can start immediately
     assetsInlineLimit: (filePath: string) =>
       filePath.split('?', 1)[0].toLowerCase().endsWith('.mp3') ? false : undefined,
     ```
-- [ ] 4. **Storage Helper, Vitest Discovery, Standalone Migration & Pure Mascot / Audio Tests**:
+- [x] 4. **Storage Helper, Vitest Discovery, Standalone Migration & Pure Mascot / Audio Tests**:
   - **Files:**
     - **[MODIFY]** [`vitest.config.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/vitest.config.ts)
     - **[NEW]** [`src/renderer/state/versioned-string-list.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/state/versioned-string-list.test.ts)
@@ -114,9 +114,9 @@ None — can start immediately
 - [x] `ui-storage-migrations.ts` step 5 upgrades only `status === 'legacy'` and returns early without bumping `yumeshelf_storage_version` when `status === 'error'` or legacy write-back returns `false`.
 - [x] `CURRENT_UI_STORAGE_VERSION` remains `1` with zero schema drift and existing `'1'` assertions passing untouched.
 - [x] `src/save-editor.tsx` runs `migrateUiPreferences` before `applyTheme`, dead `controllerFactory` is removed, and `vitest.config.ts:16` discovers and executes `src/save-editor.test.tsx` under `renderer` (`happy-dom`).
-- [ ] `mascot-domain.ts` retains `export interface MascotAudioPlayer` and contains zero static `.mp3` imports and zero `AudioContext` / `HTMLAudioElement` code (moved to `mascot-audio.ts`); `vite.config.ts` disables `.mp3` `data:` URI inlining via `build.assetsInlineLimit` so emitted `.mp3` files exist under `dist/renderer/assets/` with zero `data:audio/` URIs in built renderer JS chunks; all 6 audio tests run in `src/renderer/mascot/mascot-audio.test.ts`.
-- [ ] Backend-owned `35.1` update-mode keys remain untouched in `LibraryConfig`.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest && npx vitest run --project renderer src/save-editor.test.tsx`.
+- [x] `mascot-domain.ts` retains `export interface MascotAudioPlayer` and contains zero static `.mp3` imports and zero `AudioContext` / `HTMLAudioElement` code (moved to `mascot-audio.ts`); `vite.config.ts` disables `.mp3` `data:` URI inlining via `build.assetsInlineLimit` so emitted `.mp3` files exist under `dist/renderer/assets/` with zero `data:audio/` URIs in built renderer JS chunks; all 6 audio tests run in `src/renderer/mascot/mascot-audio.test.ts`.
+- [x] Backend-owned `35.1` update-mode keys remain untouched in `LibraryConfig`.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest && npx vitest run --project renderer src/save-editor.test.tsx`.
 
 ## Verification Command
 ```bash

@@ -86,6 +86,8 @@ export default defineConfig({
         outDir: '../dist/renderer',
         emptyOutDir: true,
         target: 'esnext',
+        assetsInlineLimit: (filePath: string) =>
+            filePath.split('?', 1)[0].toLowerCase().endsWith('.mp3') ? false : undefined,
         rollupOptions: {
             input: {
                 main: resolve(__dirname, 'src/index.html'),
