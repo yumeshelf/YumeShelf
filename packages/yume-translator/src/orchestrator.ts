@@ -1,3 +1,4 @@
+import { normalizeBergamotConcurrency } from './config-normalizer.js';
 import { TranslationError, redactSecrets } from './errors.js';
 import { createTranslationProvider } from './factory.js';
 import { TranslationPipeline } from './pipeline.js';
@@ -29,8 +30,11 @@ export interface SaveEditorTranslationOrchestratorOptions {
   readonly libraryState: SaveEditorTranslationOrchestratorLibraryPort;
   readonly secretStore: TranslationSecretStorePort;
   readonly translationCache: TranslationCacheWithStatsPort;
-  readonly bergamotProvider?: TranslationProvider;
-  readonly bergamotWorkerHost?: { setIdleTimeoutMs(idleTimeoutMs: number): void };
+  readonly bergamotProvider?: TranslationProvider & { setMaxConcurrency?(concurrency: number): void };
+  readonly bergamotWorkerHost?: {
+    setIdleTimeoutMs(idleTimeoutMs: number): void;
+    setConcurrency?(concurrency: number): void;
+  };
   readonly logger?: TranslationLogger;
   readonly fetchFn?: typeof fetch;
   readonly now?: () => number;
@@ -95,7 +99,18 @@ function mergeConfig(
   const azure = patch.azure !== undefined ? patch.azure : current.azure;
   const deepl = patch.deepl !== undefined ? patch.deepl : current.deepl;
   const openai = patch.openai !== undefined ? patch.openai : current.openai;
-  const bergamot = patch.bergamot !== undefined ? patch.bergamot : current.bergamot;
+  const bergamot =
+    patch.bergamot !== undefined
+      ? {
+          ...current.bergamot,
+          ...(patch.bergamot.idleTimeoutMs !== undefined
+            ? { idleTimeoutMs: patch.bergamot.idleTimeoutMs }
+            : {}),
+          ...(patch.bergamot.concurrency !== undefined
+            ? { concurrency: patch.bergamot.concurrency }
+            : {}),
+        }
+      : current.bergamot;
   return {
     provider,
     ...(azure !== undefined ? { azure } : {}),
@@ -109,8 +124,11 @@ export class SaveEditorTranslationOrchestrator {
   private readonly libraryState: SaveEditorTranslationOrchestratorLibraryPort;
   private readonly secretStore: TranslationSecretStorePort;
   private readonly translationCache: TranslationCacheWithStatsPort;
-  private readonly bergamotProvider?: TranslationProvider;
-  private readonly bergamotWorkerHost?: { setIdleTimeoutMs(idleTimeoutMs: number): void };
+  private readonly bergamotProvider?: TranslationProvider & { setMaxConcurrency?(concurrency: number): void };
+  private readonly bergamotWorkerHost?: {
+    setIdleTimeoutMs(idleTimeoutMs: number): void;
+    setConcurrency?(concurrency: number): void;
+  };
   private readonly logger?: TranslationLogger;
   private readonly fetchFn?: typeof fetch;
   private readonly now: () => number;
@@ -165,7 +183,20 @@ export class SaveEditorTranslationOrchestrator {
     };
   }
 
-  private buildProvider(config: SaveEditorTranslationConfig, secrets: TranslationProviderSecrets) {
+  private applyBergamotRuntimeConfig(config: SaveEditorTranslationConfig): void {
+    if (config.bergamot?.idleTimeoutMs !== undefined) {
+      this.bergamotWorkerHost?.setIdleTimeoutMs(config.bergamot.idleTimeoutMs);
+    }
+    const concurrency = normalizeBergamotConcurrency(config.bergamot?.concurrency);
+    this.bergamotWorkerHost?.setConcurrency?.(concurrency);
+    this.bergamotProvider?.setMaxConcurrency?.(concurrency);
+  }
+
+  private buildProvider(
+    config: SaveEditorTranslationConfig,
+    secrets: TranslationProviderSecrets,
+    applyRuntimeConfig = true
+  ) {
     if (config.provider === 'bergamot') {
       if (!this.bergamotProvider) {
         throw new TranslationError(
@@ -173,8 +204,8 @@ export class SaveEditorTranslationOrchestrator {
           'Bergamot offline translation provider is not configured'
         );
       }
-      if (config.bergamot?.idleTimeoutMs !== undefined) {
-        this.bergamotWorkerHost?.setIdleTimeoutMs(config.bergamot.idleTimeoutMs);
+      if (applyRuntimeConfig) {
+        this.applyBergamotRuntimeConfig(config);
       }
       return this.bergamotProvider;
     }
@@ -285,9 +316,7 @@ export class SaveEditorTranslationOrchestrator {
     }
 
     const status = await this.getConfigStatus();
-    if (status.config.bergamot?.idleTimeoutMs !== undefined) {
-      this.bergamotWorkerHost?.setIdleTimeoutMs(status.config.bergamot.idleTimeoutMs);
-    }
+    this.applyBergamotRuntimeConfig(status.config);
     return status;
   }
 
@@ -338,7 +367,7 @@ export class SaveEditorTranslationOrchestrator {
     const signal = options?.signal ?? controller.signal;
 
     try {
-      const provider = this.buildProvider(mergedConfig, mergedSecrets);
+      const provider = this.buildProvider(mergedConfig, mergedSecrets, false);
       return await provider.testConnection({
         signal,
         timeoutMs: options?.timeoutMs ?? this.defaultTestTimeoutMs,
