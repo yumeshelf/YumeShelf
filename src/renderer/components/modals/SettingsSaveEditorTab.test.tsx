@@ -16,7 +16,9 @@ import { SettingsSaveEditorTab, type SettingsSaveEditorTabProps } from './Settin
 
 const DEFAULT_STRINGS = enLocale.strings as unknown as LocaleStrings;
 
-function selectTranslationProvider(value: 'google-gtx' | 'azure' | 'deepl' | 'openai' | 'bergamot') {
+function selectTranslationProvider(
+  value: 'google-v2' | 'google-gtx' | 'azure' | 'deepl' | 'openai' | 'bergamot'
+) {
   const trigger = screen.getByRole('combobox', { name: 'Translation Provider' });
   fireEvent.click(trigger);
   const listbox = screen.getByRole('listbox', { name: 'Translation Provider' });
@@ -1473,6 +1475,72 @@ describe('SettingsSaveEditorTab', () => {
 
       // Queued de-en must never start after actionError triggered stop-on-error
       expect(startedPairs).toEqual(['ja-en', 'zh-en']);
+    });
+
+    it('renders bergamot concurrency selector and RAM/CPU hint only for bergamot, hydrates missing value to 1, and commits on Save', async () => {
+      const { apiOverrides } = createBergamotFixtures();
+      const onSaveTranslationConfig = vi.fn().mockResolvedValue({
+        config: { provider: 'bergamot', bergamot: { idleTimeoutMs: 300_000, concurrency: 3 } },
+        persistenceMode: 'os-keychain',
+        configured: { azure: false, deepl: false, openai: false },
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'google-v2' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+          onSaveTranslationConfig,
+        },
+        apiOverrides
+      );
+
+      const assertHidden = () => {
+        expect(document.getElementById('save-editor-bergamot-concurrency-select')).toBeNull();
+        expect(screen.queryByText(/0\.9\s*GB/i)).toBeNull();
+        expect(screen.queryByText(/physical CPU cores/i)).toBeNull();
+      };
+
+      // Hidden for all non-Bergamot providers
+      assertHidden(); // google-v2
+      for (const provider of ['google-gtx', 'azure', 'deepl', 'openai'] as const) {
+        selectTranslationProvider(provider);
+        assertHidden();
+      }
+
+      // Visible for bergamot; hydrates missing bergamot.concurrency to 1
+      selectTranslationProvider('bergamot');
+      const select = document.getElementById(
+        'save-editor-bergamot-concurrency-select'
+      ) as HTMLSelectElement;
+      expect(select).not.toBeNull();
+      expect(select.value).toBe('1');
+      expect(Array.from(select.options).map((o) => o.value)).toEqual(['1', '2', '3', '4']);
+
+      const hint = screen.getByText(/0\.9\s*GB/i);
+      expect(hint.tagName).toBe('P');
+      expect(hint.classList.contains('settings-save-editor-provider-hint')).toBe(true);
+      expect(hint.parentElement?.classList.contains('settings-tab-panel')).toBe(true);
+      expect(hint.textContent).toMatch(/physical CPU cores/i);
+
+      // Selecting a value stages draft and persists on Save
+      fireEvent.change(select, { target: { value: '3' } });
+      expect(select.value).toBe('3');
+      expect(onSaveTranslationConfig).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => {
+        expect(onSaveTranslationConfig).toHaveBeenCalledWith({
+          provider: 'bergamot',
+          bergamot: { concurrency: 3 },
+        });
+      });
+
+      // Switching away hides selector and hint again
+      selectTranslationProvider('google-v2');
+      assertHidden();
     });
   });
 });

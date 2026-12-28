@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { normalizeBergamotConcurrency } from '@yumeshelf/translator';
 import type { TranslationErrorCode, TranslationProviderId } from '@yumeshelf/translator/types';
 import type {
   ElectronAPI,
@@ -96,6 +97,9 @@ export function SettingsSaveEditorTab({
   const [openaiModel, setOpenaiModel] = useState(
     translationConfigStatus?.config.openai?.model ?? ''
   );
+  const [bergamotConcurrency, setBergamotConcurrency] = useState<number>(() =>
+    normalizeBergamotConcurrency(translationConfigStatus?.config.bergamot?.concurrency)
+  );
   const [apiKeyDrafts, setApiKeyDrafts] =
     useState<Record<ByokProviderId, string>>(EMPTY_API_KEY_DRAFTS);
   const apiKey = !isByokProviderId(provider) ? '' : apiKeyDrafts[provider];
@@ -133,6 +137,7 @@ export function SettingsSaveEditorTab({
     setDeeplTier(cfg.deepl?.tier ?? 'auto');
     setOpenaiBaseUrl(cfg.openai?.baseUrl ?? '');
     setOpenaiModel(cfg.openai?.model ?? '');
+    setBergamotConcurrency(normalizeBergamotConcurrency(cfg.bergamot?.concurrency));
   }, [translationConfigStatus]);
 
   // Clear unsubmitted apiKey draft and transient test/error state when modal closes
@@ -181,6 +186,13 @@ export function SettingsSaveEditorTab({
             openai: {
               baseUrl: openaiBaseUrl.trim(),
               model: openaiModel.trim(),
+            },
+          }
+        : {}),
+      ...(provider === 'bergamot'
+        ? {
+            bergamot: {
+              concurrency: bergamotConcurrency,
             },
           }
         : {}),
@@ -449,6 +461,36 @@ export function SettingsSaveEditorTab({
           onDeleteModel={bergamotModels.deleteModel}
           onUnloadWorker={bergamotModels.unloadWorker}
         />
+      )}
+
+      {provider === 'bergamot' && (
+        <>
+          <div className="setting-item">
+            <label htmlFor="save-editor-bergamot-concurrency-select">
+              {strings.setting_save_editor_bergamot_concurrency_label || 'Worker Concurrency'}
+            </label>
+            <div className="setting-control-zone">
+              <select
+                id="save-editor-bergamot-concurrency-select"
+                value={String(bergamotConcurrency)}
+                onChange={(e) =>
+                  setBergamotConcurrency(normalizeBergamotConcurrency(Number(e.target.value)))
+                }
+              >
+                <option value="1">
+                  {strings.setting_save_editor_bergamot_concurrency_option_1 || '1 (Default)'}
+                </option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </div>
+          </div>
+          <p className="settings-save-editor-provider-hint">
+            {strings.setting_save_editor_bergamot_concurrency_hint ||
+              'Uses ~0.9 GB RAM per worker. Choose a count that leaves spare physical CPU cores available.'}
+          </p>
+        </>
       )}
 
       {(provider === 'azure' || provider === 'deepl') && (
