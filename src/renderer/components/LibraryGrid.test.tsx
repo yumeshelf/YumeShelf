@@ -336,6 +336,53 @@ describe('LibraryGrid', () => {
     expect(document.activeElement).toBe(container.querySelector('#fav-grid .fav-btn'));
   });
 
+  it('rolls back StackCard favorite toggle on rejection and backend desync while preserving activeToggledKeyRef focus and ipcTargetKey', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const store = createUiRuntimeState(createMemoryStorage());
+      store.setAllGames([makeStackGame('dup', false)]);
+
+      const toggleFavorite = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('DB write failed'))
+        .mockResolvedValueOnce(false);
+      const api = createMockElectronAPI({ toggleFavorite });
+      const onFavoriteError = vi.fn();
+
+      const { container } = renderGrid(store, { electronAPI: api, onFavoriteError });
+
+      // 1. Rejection rollback
+      const unfavBtn = container.querySelector('#unfav-grid .fav-btn') as HTMLButtonElement;
+      unfavBtn.focus();
+      await act(async () => {
+        fireEvent.click(unfavBtn);
+      });
+
+      expect(toggleFavorite).toHaveBeenNthCalledWith(1, 'dup-inst-1', true);
+      expect(store.getSnapshot().allGames[0].favorite).toBe(false);
+      expect(container.querySelector('#unfav-grid .stack-card')).toBeTruthy();
+      expect(document.activeElement).toBe(container.querySelector('#unfav-grid .fav-btn'));
+      expect(onFavoriteError).toHaveBeenNthCalledWith(1, expect.any(Error), 'dup-inst-1');
+
+      // 2. Backend desync rollback (requested true, backend returned false)
+      await act(async () => {
+        fireEvent.click(container.querySelector('#unfav-grid .fav-btn') as HTMLButtonElement);
+      });
+
+      expect(toggleFavorite).toHaveBeenNthCalledWith(2, 'dup-inst-1', true);
+      expect(store.getSnapshot().allGames[0].favorite).toBe(false);
+      expect(container.querySelector('#unfav-grid .stack-card')).toBeTruthy();
+      expect(document.activeElement).toBe(container.querySelector('#unfav-grid .fav-btn'));
+      expect(onFavoriteError).toHaveBeenNthCalledWith(2, expect.any(Error), 'dup-inst-1');
+      expect(onFavoriteError.mock.calls[1][0].message).toContain('stack');
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
   it('drops duplicate rapid favorite activations while an IPC request is in-flight', async () => {
     const store = createUiRuntimeState(createMemoryStorage());
     store.setAllGames([makeGame({ gameKey: 'g1', favorite: false })]);

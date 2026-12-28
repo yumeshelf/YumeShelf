@@ -5,15 +5,16 @@ import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 
 export function bindIpcEvents(
   store: ObservableUiRuntimeStore,
-  electronAPI: ElectronAPI = typeof window !== 'undefined' ? window.electronAPI : (undefined as any)
+  electronAPI?: ElectronAPI
 ): () => void {
+  const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
   let isDisposed = false;
   let latestReconciliationSeq = 0;
   const unsubscribes: Array<() => void> = [];
 
-  if (typeof electronAPI?.onGamePlaytimeUpdated === 'function') {
+  if (typeof api?.onGamePlaytimeUpdated === 'function') {
     unsubscribes.push(
-      electronAPI.onGamePlaytimeUpdated((payload: { gameKey?: string; accruedMs?: number } | null | undefined) => {
+      api.onGamePlaytimeUpdated((payload: { gameKey?: string; accruedMs?: number } | null | undefined) => {
         if (isDisposed) return;
         const gameKey = typeof payload?.gameKey === 'string' ? payload.gameKey.trim() : null;
         const rawAccrued = payload?.accruedMs;
@@ -25,9 +26,9 @@ export function bindIpcEvents(
     );
   }
 
-  if (typeof electronAPI?.onGameStopped === 'function') {
+  if (typeof api?.onGameStopped === 'function') {
     unsubscribes.push(
-      electronAPI.onGameStopped(async (payload: { gameKey?: string } | null | undefined) => {
+      api.onGameStopped(async (payload: { gameKey?: string } | null | undefined) => {
         if (isDisposed) return;
         const gameKey = typeof payload?.gameKey === 'string' ? payload.gameKey.trim() : null;
         if (gameKey) {
@@ -36,7 +37,7 @@ export function bindIpcEvents(
 
         const currentSeq = ++latestReconciliationSeq;
         try {
-          const games = await electronAPI.getGames();
+          const games = await api.getGames();
           if (isDisposed || currentSeq !== latestReconciliationSeq) return;
           const { currentLibraryConfig, locationDisplayMode } = store.getSnapshot();
           const annotated = annotateGamesForDisplay(games, currentLibraryConfig ?? '', locationDisplayMode);

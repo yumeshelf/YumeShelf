@@ -1,8 +1,7 @@
-import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AddonActionSpec, AddonCredentialField } from '@yumeshelf/addons';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
-import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
-import { LibraryStoreContext } from '../context/LibraryStateContext';
+import type { ElectronAPI, GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import { buildDuplicateChipLabel, buildPathSubtitle } from '../game-annotations';
 import { isInteractiveDescendant, useCardMenu } from '../hooks/useCardMenu';
 import { useSubmenuDirection } from '../hooks/useSubmenuDirection';
@@ -41,7 +40,7 @@ export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
   launchMode?: 'single' | 'double';
   showDuplicateChip?: boolean;
   showPath?: boolean;
-  isBetaExposed?: boolean;
+  electronAPI?: ElectronAPI;
   isTaskBlocking?: boolean;
   onTaskLaunchBlocked?: (message: string, game: GameEntry) => void;
   onToggleFavorite?: (game: GameEntry) => void;
@@ -68,7 +67,7 @@ export const GameCard = React.memo(
       launchMode = 'single',
       showDuplicateChip = false,
       showPath = false,
-      isBetaExposed,
+      electronAPI,
       isTaskBlocking = false,
       onTaskLaunchBlocked,
       onToggleFavorite,
@@ -85,7 +84,6 @@ export const GameCard = React.memo(
     },
     forwardedRef
   ) {
-    const store = useContext(LibraryStoreContext);
     const strings = useLocaleStrings();
 
     const displayName = game.name || game.title || game.folderName || '';
@@ -145,7 +143,7 @@ export const GameCard = React.memo(
         return;
       }
 
-      const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+      const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
       let cancelled = false;
 
       if (!gameKey || typeof api?.listAddonsForGame !== 'function') {
@@ -174,7 +172,7 @@ export const GameCard = React.memo(
       return () => {
         cancelled = true;
       };
-    }, [isMenuOpen, gameKey]);
+    }, [isMenuOpen, gameKey, electronAPI]);
 
     const handleToggleFavorite = (e: React.MouseEvent<HTMLButtonElement>) => {
       e.preventDefault();
@@ -655,7 +653,7 @@ export const GameCard = React.memo(
           </div>
         )}
 
-        <GameIcon game={game} />
+        <GameIcon game={game} electronAPI={electronAPI} />
 
         {duplicateChip && <div className="game-duplicate-chip">{duplicateChip}</div>}
 

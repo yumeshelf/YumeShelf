@@ -54,6 +54,7 @@ export type SaveVirtualRow =
 export interface BuildVirtualRowsParams {
   readonly dto: NormalizedSaveDto;
   readonly pristineFieldsByTab: ReadonlyMap<string, readonly SaveFieldDto[]>;
+  readonly pristineFieldsById: ReadonlyMap<string, SaveFieldDto>;
   readonly activeTabId: string;
   readonly query: string;
   readonly filters: SaveEditorFilterState;
@@ -271,6 +272,7 @@ function appendChunkedFieldRows(
 export function buildVirtualRows({
   dto,
   pristineFieldsByTab,
+  pristineFieldsById,
   activeTabId,
   query,
   filters,
@@ -323,7 +325,13 @@ export function buildVirtualRows({
   }
 
   if (activeTabId === 'pinned') {
-    const pinnedSource = (dto.fields || []).filter((f) => pinnedIds.has(f.id));
+    const pinnedSource: SaveFieldDto[] = [];
+    for (const id of pinnedIds) {
+      const field = pristineFieldsById.get(id);
+      if (field) {
+        pinnedSource.push(field);
+      }
+    }
     const filtered = pinnedSource.filter((field) =>
       matchesSaveFieldFilter(
         field,

@@ -4,6 +4,7 @@ import type { ElectronAPI } from '../../shared/types/ipc';
 import type { CategoryNode } from '../domain/category-tree';
 import { createUiRuntimeState, type UiStorageAdapter } from '../state/ui-runtime-state';
 import type { GameEntry, LibraryConfig } from '../types/game';
+import * as GameIconModule from '../components/GameIcon';
 import { useBootstrapLibrary } from './useBootstrapLibrary';
 
 function createMockStorage(initial: Record<string, string> = {}): UiStorageAdapter & { store: Map<string, string> } {
@@ -336,6 +337,8 @@ describe('useBootstrapLibrary', () => {
     });
 
     // Trigger concurrent refresh calls while in-flight
+    const clearIconUrlCacheSpy = vi.spyOn(GameIconModule, 'clearIconUrlCache');
+    const setAllGamesSpy = vi.spyOn(store, 'setAllGames');
     let refreshPromise1!: Promise<void>;
     let refreshPromise2!: Promise<void>;
     act(() => {
@@ -355,6 +358,12 @@ describe('useBootstrapLibrary', () => {
       gamesDeferred.resolve(refreshedGames);
       await Promise.all([refreshPromise1, refreshPromise2]);
     });
+
+    expect(clearIconUrlCacheSpy).toHaveBeenCalledTimes(1);
+    expect(setAllGamesSpy).toHaveBeenCalledTimes(1);
+    expect(clearIconUrlCacheSpy.mock.invocationCallOrder[0]).toBeLessThan(
+      setAllGamesSpy.mock.invocationCallOrder[0]
+    );
 
     expect(result.current.status).toBe('success');
     if (result.current.status === 'success') {

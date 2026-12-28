@@ -424,7 +424,7 @@ export const ShelfTabs: React.FC<ShelfTabsProps> = ({
 
         <DragOverlay
           style={{
-            zIndex: 'var(--zIndex-tab-drag, 500)' as unknown as number,
+            zIndex: 'var(--zIndex-tab-drag, 500)',
             pointerEvents: 'none',
           }}
         >

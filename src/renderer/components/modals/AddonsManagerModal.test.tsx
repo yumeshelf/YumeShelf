@@ -1906,6 +1906,114 @@ describe('AddonsManagerModal', () => {
     expect(screen.queryByText('XUnity AutoTranslator')).not.toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Filter by game engine' })).toHaveValue('RPGM');
   });
+
+  it('unwraps distinct child stack instances via two-step getGameByKey lookup for name, engine, isRunning, and gameAddonConfig', async () => {
+    const store = createUiRuntimeState();
+    store.setCurrentLibraryConfig({
+      libraryPaths: ['D:/Games'],
+      libraryPath: 'D:/Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      addonMarketplaceAutoFilterByEngine: true,
+      addonShowIncompatibleByDefault: true,
+    });
+
+    const parentInst = {
+      gameKey: 'stack-parent-1',
+      instanceId: 'parent-inst-1',
+      gameId: '500',
+      name: 'Parent Stack Name',
+      engine: 'Unity',
+      isRunning: false,
+      addons: [{ addonId: 'addon-alpha', enabled: true, settings: { lang: 'en' } }],
+    };
+    const distinctChild = {
+      gameKey: 'stack-child-2',
+      instanceId: 'child-inst-2',
+      gameId: '500',
+      name: 'Child Instance Distinct',
+      engine: 'RPGM',
+      isRunning: true,
+      addons: [{ addonId: 'addon-alpha', enabled: true, settings: { lang: 'ja' } }],
+    };
+    store.setAllGames([
+      {
+        gameKey: 'stack-root-500',
+        gameId: '500',
+        name: 'Parent Stack Name',
+        engine: 'Unity',
+        isRunning: false,
+        addons: [{ addonId: 'addon-alpha', enabled: true, settings: { lang: 'en' } }],
+        primaryInstance: parentInst,
+        instances: [parentInst, distinctChild],
+      },
+    ]);
+
+    const manifestWithSettings = makeManifest({
+      id: 'addon-alpha',
+      name: 'Alpha Translator',
+      version: '1.0.0',
+      engineCompatibility: ['RPGM'],
+      configSchema: [
+        { key: 'lang', label: 'Language', type: 'string', default: 'en' },
+      ],
+    });
+    const unityManifest = makeManifest({
+      id: 'addon-unity',
+      name: 'Unity Only Pack',
+      version: '1.0.0',
+      engineCompatibility: ['Unity'],
+    });
+
+    const { api } = createMockAddonsApi({
+      listAddonCatalog: vi.fn(async () => ({
+        addons: [manifestWithSettings, unityManifest],
+        lastSyncedAt: '2026-12-20T00:00:00.000Z',
+        offline: false,
+      })),
+      listInstalledAddons: vi.fn(async () => [
+        makeInstalled({ id: 'addon-alpha', version: '1.0.0', manifest: manifestWithSettings }),
+      ]),
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <OverlayProvider>
+          <AddonsManagerModal
+            isOpen
+            onClose={vi.fn()}
+            gameKey="stack-child-2"
+            focusAddonId="addon-alpha"
+            initialDetailSubTab="settings"
+            electronAPI={api}
+          />
+        </OverlayProvider>
+      </LibraryStateProvider>
+    );
+
+    // 1. gameDisplayName resolves from child instance, not parent stack
+    const gameSidebarTab = screen.getByRole('button', { name: 'Child Instance Distinct' });
+    expect(gameSidebarTab).toBeInTheDocument();
+    expect(screen.queryByText('Parent Stack Name')).not.toBeInTheDocument();
+
+    // 2. gameAddonConfig resolves from child instance ('ja', not parent's 'en')
+    const langInput = await screen.findByLabelText('Language');
+    expect(langInput).toHaveValue('ja');
+
+    // 3. isGameRunning resolves from child instance (true disables Save button)
+    const saveBtn = screen.getByRole('button', { name: /Save/i });
+    expect(saveBtn).toHaveAttribute('aria-disabled', 'true');
+
+    // 4. detectedGameEngine resolves from child instance ('RPGM', not parent's 'Unity')
+    fireEvent.click(screen.getByRole('button', { name: /Marketplace/i }));
+    expect(await screen.findByRole('combobox', { name: 'Filter by game engine' })).toHaveValue(
+      'RPGM'
+    );
+    const marketplaceList = screen.getByTestId('addons-marketplace-list');
+    expect(within(marketplaceList).getByText('Alpha Translator')).toBeInTheDocument();
+    expect(within(marketplaceList).queryByText('Unity Only Pack')).not.toBeInTheDocument();
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {

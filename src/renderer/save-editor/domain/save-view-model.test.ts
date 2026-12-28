@@ -392,10 +392,12 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
       ['variables', fields.slice(0, 3)],
       ['switches', fields.slice(3)],
     ]);
+    const byId = new Map<string, SaveFieldDto>(fields.map((f) => [f.id, f]));
 
     const allResult = buildVirtualRows({
       dto,
       pristineFieldsByTab: byTab,
+      pristineFieldsById: byId,
       activeTabId: 'all',
       query: '',
       filters: DEFAULT_SAVE_EDITOR_FILTERS,
@@ -418,6 +420,7 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
     const pinnedResult = buildVirtualRows({
       dto,
       pristineFieldsByTab: byTab,
+      pristineFieldsById: byId,
       activeTabId: 'pinned',
       query: '',
       filters: DEFAULT_SAVE_EDITOR_FILTERS,
@@ -438,6 +441,7 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
     const vars2Col = buildVirtualRows({
       dto,
       pristineFieldsByTab: byTab,
+      pristineFieldsById: byId,
       activeTabId: 'variables',
       query: '',
       filters: DEFAULT_SAVE_EDITOR_FILTERS,
@@ -452,6 +456,64 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
     if (vars2Col.rows[0].kind === 'field-row' && vars2Col.rows[1].kind === 'field-row') {
       expect(vars2Col.rows[0].fields.map((f) => f.id)).toEqual(['variables:1', 'variables:2']);
       expect(vars2Col.rows[1].fields.map((f) => f.id)).toEqual(['variables:3']);
+    }
+  });
+
+  it('resolves Pinned rows via pristineFieldsById in Set insertion order rather than scanning dto.fields', () => {
+    const fields: SaveFieldDto[] = [
+      { id: 'variables:1', tabId: 'variables', key: '1', label: 'First', value: 1, type: 'number' },
+      { id: 'variables:2', tabId: 'variables', key: '2', label: 'Second', value: 2, type: 'number' },
+      { id: 'switches:1', tabId: 'switches', key: '1', label: 'Third', value: true, type: 'boolean' },
+    ];
+    const mapOnlyField: SaveFieldDto = {
+      id: 'variables:99',
+      tabId: 'variables',
+      key: '99',
+      label: 'FromMapOnly',
+      value: 99,
+      type: 'number',
+    };
+    const dtoWithEmptyFields: NormalizedSaveDto = {
+      gameKey: 'game-1',
+      fileName: 'slot1.sav',
+      strategy: 'rpg-maker-mv',
+      tabs: [
+        { id: 'variables', label: 'Variables', count: 2 },
+        { id: 'switches', label: 'Switches', count: 1 },
+      ],
+      fields: [],
+    };
+    const byTab = new Map<string, readonly SaveFieldDto[]>();
+    const byId = new Map<string, SaveFieldDto>([
+      ...fields.map((f) => [f.id, f] as const),
+      [mapOnlyField.id, mapOnlyField],
+    ]);
+
+    const pinnedResult = buildVirtualRows({
+      dto: dtoWithEmptyFields,
+      pristineFieldsByTab: byTab,
+      pristineFieldsById: byId,
+      activeTabId: 'pinned',
+      query: '',
+      filters: DEFAULT_SAVE_EDITOR_FILTERS,
+      pinnedIds: new Set(['switches:1', 'variables:99', 'missing:0', 'variables:1']),
+      collapsedSections: new Set(),
+      translations: {},
+      strings: {},
+      columnCount: 4,
+      getTranslationFn: lookupTranslation,
+    });
+
+    expect(pinnedResult.totalFilteredFields).toBe(3);
+    expect(pinnedResult.rows).toHaveLength(1);
+    if (pinnedResult.rows[0].kind === 'field-row') {
+      expect(pinnedResult.rows[0].fields.map((f) => f.id)).toEqual([
+        'switches:1',
+        'variables:99',
+        'variables:1',
+      ]);
+    } else {
+      expect.unreachable('Expected field-row');
     }
   });
 

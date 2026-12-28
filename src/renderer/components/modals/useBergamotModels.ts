@@ -10,6 +10,12 @@ import { isCancellationError } from '../../utils/errors';
 
 export type BergamotPairPendingAction = 'downloading' | 'cancelling' | 'deleting';
 
+export type BergamotLoadState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'ready' }
+  | { readonly kind: 'error'; readonly error: string };
+
 export interface UseBergamotModelsOptions {
   readonly electronAPI?: ElectronAPI;
   readonly isOpen: boolean;
@@ -19,8 +25,7 @@ export interface UseBergamotModelsResult {
   readonly models: readonly BergamotModelListItem[];
   readonly downloadProgressByPair: Readonly<Record<string, BergamotDownloadProgressEvent>>;
   readonly runtimeStatus: BergamotRuntimeStatus | null;
-  readonly isLoading: boolean;
-  readonly loadError: string | null;
+  readonly loadState: BergamotLoadState;
   readonly actionError: string | null;
   readonly pendingActionByPair: Readonly<Record<string, BergamotPairPendingAction>>;
   readonly isUnloading: boolean;
@@ -43,8 +48,7 @@ export function useBergamotModels({
     Readonly<Record<string, BergamotDownloadProgressEvent>>
   >({});
   const [runtimeStatus, setRuntimeStatus] = useState<BergamotRuntimeStatus | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadState, setLoadState] = useState<BergamotLoadState>({ kind: 'idle' });
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingActionByPair, setPendingActionByPair] = useState<
     Readonly<Record<string, BergamotPairPendingAction>>
@@ -96,8 +100,7 @@ export function useBergamotModels({
       return;
     }
     const seq = ++requestSeqRef.current;
-    setIsLoading(true);
-    setLoadError(null);
+    setLoadState({ kind: 'loading' });
     try {
       const [nextModels, nextStatus] = await Promise.all([
         api.listBergamotModels(),
@@ -108,16 +111,18 @@ export function useBergamotModels({
       }
       setModels(Array.isArray(nextModels) ? nextModels : []);
       setRuntimeStatus(nextStatus ?? null);
+      setLoadState({ kind: 'ready' });
     } catch (err) {
       if (!isMountedRef.current || requestSeqRef.current !== seq) {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      setLoadError(sanitizeUserPaths(msg));
-    } finally {
-      if (isMountedRef.current && requestSeqRef.current === seq) {
-        setIsLoading(false);
-      }
+      const safeError = sanitizeUserPaths(msg);
+      console.error('[useBergamotModels] Failed to refresh models:', {
+        error: safeError,
+        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+      });
+      setLoadState({ kind: 'error', error: safeError });
     }
   }, [api]);
 
@@ -126,9 +131,8 @@ export function useBergamotModels({
       void refresh();
     } else {
       requestSeqRef.current += 1;
-      setIsLoading(false);
+      setLoadState({ kind: 'idle' });
       setActionError(null);
-      setLoadError(null);
     }
   }, [isOpen, refresh]);
 
@@ -184,7 +188,12 @@ export function useBergamotModels({
         clearProgress(ev.pairId);
         clearPendingAction(ev.pairId);
         revertModelToNotInstalled(ev.pairId);
-        setActionError(sanitizeUserPaths(ev.message));
+        const safeError = sanitizeUserPaths(ev.message);
+        console.error('[useBergamotModels] Download progress error:', {
+          pairId: ev.pairId,
+          error: safeError,
+        });
+        setActionError(safeError);
       }
     });
 
@@ -220,7 +229,13 @@ export function useBergamotModels({
         revertModelToNotInstalled(pairId);
         if (!isCancellationError(err)) {
           const msg = err instanceof Error ? err.message : String(err);
-          setActionError(sanitizeUserPaths(msg));
+          const safeError = sanitizeUserPaths(msg);
+          console.error('[useBergamotModels] Failed to download model:', {
+            pairId,
+            error: safeError,
+            stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+          });
+          setActionError(safeError);
         }
       } finally {
         if (isMountedRef.current) {
@@ -241,7 +256,13 @@ export function useBergamotModels({
         if (!isMountedRef.current) return;
         if (!isCancellationError(err)) {
           const msg = err instanceof Error ? err.message : String(err);
-          setActionError(sanitizeUserPaths(msg));
+          const safeError = sanitizeUserPaths(msg);
+          console.warn('[useBergamotModels] Failed to cancel download:', {
+            pairId,
+            error: safeError,
+            stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+          });
+          setActionError(safeError);
         }
       } finally {
         if (isMountedRef.current) {
@@ -271,7 +292,13 @@ export function useBergamotModels({
       } catch (err) {
         if (!isMountedRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
-        setActionError(sanitizeUserPaths(msg));
+        const safeError = sanitizeUserPaths(msg);
+        console.error('[useBergamotModels] Failed to delete model:', {
+          pairId,
+          error: safeError,
+          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+        });
+        setActionError(safeError);
       } finally {
         if (isMountedRef.current) {
           clearPendingAction(pairId);
@@ -294,7 +321,12 @@ export function useBergamotModels({
     } catch (err) {
       if (!isMountedRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setActionError(sanitizeUserPaths(msg));
+      const safeError = sanitizeUserPaths(msg);
+      console.error('[useBergamotModels] Failed to unload worker:', {
+        error: safeError,
+        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+      });
+      setActionError(safeError);
     } finally {
       if (isMountedRef.current) {
         setIsUnloading(false);
@@ -306,8 +338,7 @@ export function useBergamotModels({
     models,
     downloadProgressByPair,
     runtimeStatus,
-    isLoading,
-    loadError,
+    loadState,
     actionError,
     pendingActionByPair,
     isUnloading,

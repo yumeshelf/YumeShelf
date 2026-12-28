@@ -1184,4 +1184,31 @@ describe('SaveEditorSearchBar', () => {
       errorMessage: 'Plain reload failure',
     });
   });
+
+  it('delegates disk reload to onRetryLoad (forwarding allowLargeSaves) without calling loadSaveData directly', async () => {
+    const store = createSaveEditorStore('game-1');
+    store.setFileLoaded(createMockDto('slot1.sav'));
+    const onRetryLoad = vi.fn();
+    const mockApi = createMockElectronAPI({
+      loadSaveData: vi.fn().mockResolvedValue(createMockDto('slot1.sav')),
+    });
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+        <SaveEditorSearchBar electronAPI={mockApi} onRetryLoad={onRetryLoad} />
+      </SaveEditorStoreProvider>
+    );
+
+    const reloadBtn = screen.getByRole('button', { name: 'Reload from disk' });
+    fireEvent.click(reloadBtn);
+    expect(onRetryLoad).toHaveBeenCalledWith('slot1.sav', undefined);
+    expect(mockApi.loadSaveData).not.toHaveBeenCalled();
+
+    act(() => {
+      store.setFileLoaded(createMockDto('slot1.sav'), { allowLargeSaves: true });
+    });
+    fireEvent.click(reloadBtn);
+    expect(onRetryLoad).toHaveBeenLastCalledWith('slot1.sav', { allowLargeSaves: true });
+    expect(mockApi.loadSaveData).not.toHaveBeenCalled();
+  });
 });

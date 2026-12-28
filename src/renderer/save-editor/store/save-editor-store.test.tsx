@@ -828,4 +828,144 @@ describe('SaveEditorStoreProvider & Granular Selectors', () => {
       errorMessage: 'Generic failure',
     });
   });
+
+  it('preserves dirtyKeys/modifiedFields structural sharing across non-edit transitions and no-ops, and keeps prior snapshots immutable across all 7 mutation sites', () => {
+    const store = createSaveEditorStore('game-1');
+    store.setFileLoaded(createMockSaveDto());
+    const cleanSnap = store.getSnapshot();
+
+    // Non-edit transitions preserve dirtyKeys & modifiedFields references
+    store.setSearchQuery('gold');
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanSnap.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanSnap.modifiedFields)).toBe(true);
+
+    store.setActiveTab('variables');
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanSnap.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanSnap.modifiedFields)).toBe(true);
+
+    store.setFilter({ showEmpty: true });
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanSnap.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanSnap.modifiedFields)).toBe(true);
+
+    store.toggleSection('variables');
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanSnap.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanSnap.modifiedFields)).toBe(true);
+
+    store.setTranslations({ Gold: 'Or' });
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanSnap.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanSnap.modifiedFields)).toBe(true);
+
+    store.setFileProgress('slot1.sav', 50);
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanSnap.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanSnap.modifiedFields)).toBe(true);
+
+    // Reload clean state & verify no-op writes return early with same snapshot
+    store.setFileLoaded(createMockSaveDto());
+    const cleanLoaded = store.getSnapshot();
+    expect(Object.is(cleanLoaded.dirtyKeys, cleanSnap.dirtyKeys)).toBe(true);
+    expect(Object.is(cleanLoaded.modifiedFields, cleanSnap.modifiedFields)).toBe(true);
+
+    store.updateField('variables:1', 100); // clean field set to pristine value
+    expect(Object.is(store.getSnapshot(), cleanLoaded)).toBe(true);
+
+    store.resetField('variables:1'); // clean field reset
+    expect(Object.is(store.getSnapshot(), cleanLoaded)).toBe(true);
+
+    store.clearDirty(); // clean clearDirty
+    expect(Object.is(store.getSnapshot(), cleanLoaded)).toBe(true);
+
+    // Clean-to-clean resets reuse empty references
+    store.setFileLoading('slot2.sav');
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanLoaded.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanLoaded.modifiedFields)).toBe(true);
+
+    store.setFileIdle();
+    expect(Object.is(store.getSnapshot().dirtyKeys, cleanLoaded.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, cleanLoaded.modifiedFields)).toBe(true);
+
+    // 1. updateField: add -> same-dirty no-op -> different-dirty (dirtyKeys reused, modifiedFields cloned) -> revert
+    store.setFileLoaded(createMockSaveDto());
+    const beforeAdd = store.getSnapshot();
+    store.updateField('variables:1', 250);
+    const afterAdd = store.getSnapshot();
+    expect(beforeAdd.dirtyKeys.size).toBe(0);
+    expect(beforeAdd.dirtyKeys.has('variables:1')).toBe(false);
+    expect(beforeAdd.modifiedFields['variables:1']).toBeUndefined();
+    expect(afterAdd.dirtyKeys.has('variables:1')).toBe(true);
+    expect(afterAdd.modifiedFields['variables:1']).toBe(250);
+
+    // Same dirty value write is a no-op
+    store.updateField('variables:1', 250);
+    expect(Object.is(store.getSnapshot(), afterAdd)).toBe(true);
+
+    // Different non-pristine value reuses dirtyKeys, clones modifiedFields
+    store.updateField('variables:1', 350);
+    const afterSecondEdit = store.getSnapshot();
+    expect(Object.is(afterSecondEdit.dirtyKeys, afterAdd.dirtyKeys)).toBe(true);
+    expect(afterSecondEdit.modifiedFields).not.toBe(afterAdd.modifiedFields);
+    expect(afterAdd.modifiedFields['variables:1']).toBe(250);
+    expect(afterSecondEdit.modifiedFields['variables:1']).toBe(350);
+
+    // Revert to pristine clones both and preserves prior snapshot
+    store.updateField('variables:1', 100);
+    const afterRevert = store.getSnapshot();
+    expect(afterSecondEdit.dirtyKeys.has('variables:1')).toBe(true);
+    expect(afterSecondEdit.modifiedFields['variables:1']).toBe(350);
+    expect(afterRevert.dirtyKeys.size).toBe(0);
+    expect(afterRevert.modifiedFields['variables:1']).toBeUndefined();
+
+    // 2. resetField: preserves prior snapshot
+    store.updateField('variables:1', 400);
+    const beforeReset = store.getSnapshot();
+    store.resetField('variables:1');
+    expect(beforeReset.dirtyKeys.has('variables:1')).toBe(true);
+    expect(beforeReset.modifiedFields['variables:1']).toBe(400);
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+
+    // 3. clearDirty: preserves prior snapshot
+    store.updateField('variables:1', 450);
+    const beforeClear = store.getSnapshot();
+    store.clearDirty();
+    expect(beforeClear.dirtyKeys.has('variables:1')).toBe(true);
+    expect(beforeClear.modifiedFields['variables:1']).toBe(450);
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+
+    // 4. setSaved: zero-change commit reuses refs; mutating commit preserves prior snapshot
+    const beforeNoopSave = store.getSnapshot();
+    store.setSaved({}, 'slot1.sav');
+    expect(Object.is(store.getSnapshot().dirtyKeys, beforeNoopSave.dirtyKeys)).toBe(true);
+    expect(Object.is(store.getSnapshot().modifiedFields, beforeNoopSave.modifiedFields)).toBe(true);
+
+    store.updateField('variables:1', 500);
+    const beforeCommitSave = store.getSnapshot();
+    store.setSaved({ 'variables:1': 500 }, 'slot1.sav');
+    expect(beforeCommitSave.dirtyKeys.has('variables:1')).toBe(true);
+    expect(beforeCommitSave.modifiedFields['variables:1']).toBe(500);
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+
+    // 5. setFileLoading while dirty: preserves prior snapshot
+    store.updateField('variables:1', 600);
+    const beforeLoading = store.getSnapshot();
+    store.setFileLoading('slot2.sav');
+    expect(beforeLoading.dirtyKeys.has('variables:1')).toBe(true);
+    expect(beforeLoading.modifiedFields['variables:1']).toBe(600);
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+
+    // 6. setFileLoaded while dirty: preserves prior snapshot
+    store.setFileLoaded(createMockSaveDto());
+    store.updateField('variables:1', 700);
+    const beforeLoaded = store.getSnapshot();
+    store.setFileLoaded(createMockSaveDto());
+    expect(beforeLoaded.dirtyKeys.has('variables:1')).toBe(true);
+    expect(beforeLoaded.modifiedFields['variables:1']).toBe(700);
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+
+    // 7. setFileIdle while dirty: preserves prior snapshot
+    store.updateField('variables:1', 800);
+    const beforeIdle = store.getSnapshot();
+    store.setFileIdle();
+    expect(beforeIdle.dirtyKeys.has('variables:1')).toBe(true);
+    expect(beforeIdle.modifiedFields['variables:1']).toBe(800);
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+  });
 });

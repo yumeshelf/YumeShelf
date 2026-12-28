@@ -12,6 +12,7 @@ import type { ElectronAPI } from '../../../shared/types/ipc';
 import type { CategoryNode } from '../../domain/category-tree';
 import type { GameEntry, LibraryConfig } from '../../types/game';
 import { SettingsModal, type MascotPreferences, type SettingsModalProps } from './SettingsModal';
+import * as GameIconModule from '../GameIcon';
 
 function createMemoryStorage(initial: Record<string, string> = {}): UiStorageAdapter & {
   setItem: ReturnType<typeof vi.fn>;
@@ -1733,6 +1734,220 @@ describe('SettingsModal', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('forwards injected electronAPI through SettingsLibraryTab to HiddenItemsModal when window.electronAPI is undefined', async () => {
+    const originalWindowApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const listHiddenGames = vi.fn().mockResolvedValue([
+      {
+        gameKey: 'hidden-1',
+        name: 'Hidden Quest',
+        folderPath: 'D:\\Games\\HiddenQuest',
+        exePath: 'D:\\Games\\HiddenQuest\\Game.exe',
+        hiddenReason: 'manual' as const,
+      },
+    ]);
+    const unhideGame = vi.fn().mockResolvedValue({ ok: true });
+    const mockApi = createMockElectronAPI({ listHiddenGames, unhideGame });
+
+    try {
+      renderSettingsModal({ isOpen: true, electronAPI: mockApi });
+
+      const hiddenBtn = document.getElementById('btn-hidden-items') as HTMLButtonElement;
+      expect(hiddenBtn).toBeTruthy();
+      fireEvent.click(hiddenBtn);
+
+      await waitFor(() => {
+        expect(listHiddenGames).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Hidden Quest')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show in Library' }));
+      await waitFor(() => {
+        expect(unhideGame).toHaveBeenCalledWith('hidden-1');
+      });
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: originalWindowApi,
+      });
+    }
+  });
+
+  it('retains clearIconUrlCache() calls immediately before setAllGames on rescan, path removal, and path change', async () => {
+    const clearCacheSpy = vi.spyOn(GameIconModule, 'clearIconUrlCache');
+    const addedConfig: LibraryConfig = {
+      libraryPaths: ['D:\\Games', 'E:\\VisualNovels'],
+      libraryPath: 'D:\\Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+    };
+    const updatedConfig: LibraryConfig = {
+      libraryPaths: ['E:\\VisualNovels'],
+      libraryPath: 'E:\\VisualNovels',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+    };
+    const updatedGames: GameEntry[] = [
+      { gameKey: 'g2', name: 'VN', folderPath: 'E:\\VisualNovels\\VN' },
+    ];
+    const electronAPI = createMockElectronAPI({
+      addLibraryPath: vi.fn().mockResolvedValue(addedConfig),
+      checkConfig: vi.fn().mockResolvedValue(addedConfig),
+      removeLibraryPath: vi.fn().mockResolvedValue(updatedConfig),
+      changeLibraryPath: vi.fn().mockResolvedValue(updatedConfig),
+      getGames: vi.fn().mockResolvedValue(updatedGames),
+      getCategoryTree: vi.fn().mockResolvedValue([]),
+    });
+
+    const { store } = renderSettingsModal({ electronAPI });
+    const callOrder: string[] = [];
+    clearCacheSpy.mockImplementation(() => {
+      callOrder.push('clearIconUrlCache');
+    });
+    const setGamesSpy = vi.spyOn(store, 'setAllGames').mockImplementation(() => {
+      callOrder.push('setAllGames');
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Library' }));
+
+    // 1. Rescan completion (addLibraryPath)
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Path' }));
+    await waitFor(() => {
+      expect(setGamesSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(callOrder).toEqual(['clearIconUrlCache', 'setAllGames']);
+
+    // 2. Path removal
+    callOrder.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Remove path D:\\Games' }));
+    await waitFor(() => {
+      expect(setGamesSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(callOrder).toEqual(['clearIconUrlCache', 'setAllGames']);
+
+    // 3. Path change
+    callOrder.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Change path E:\\VisualNovels' }));
+    await waitFor(() => {
+      expect(setGamesSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(callOrder).toEqual(['clearIconUrlCache', 'setAllGames']);
+    clearCacheSpy.mockRestore();
+  });
+
+  it('retains post-CRUD categoryListContainerRef focus fallback and 35.2 dual-write calls', async () => {
+    const setAutoLaunch = vi.fn().mockResolvedValue(true);
+    const setMinimizeToTray = vi.fn();
+    const updateLibraryConfig = vi.fn().mockImplementation(async (updates: Partial<LibraryConfig>) => ({
+      libraryPaths: ['D:\\Games'],
+      libraryPath: 'D:\\Games',
+      maxDepth: 2,
+      autoLaunch: false,
+      minimizeToTray: false,
+      exposeBetaOptions: true,
+      ...updates,
+    }));
+    const electronAPI = createMockElectronAPI({
+      setAutoLaunch,
+      setMinimizeToTray,
+      updateLibraryConfig,
+      deleteCategory: vi.fn().mockResolvedValue({ ok: true, tree: [] }),
+    });
+
+    renderSettingsModal(
+      { electronAPI },
+      {
+        categories: [{ id: 'only-cat', name: 'Only' }],
+        config: {
+          libraryPaths: ['D:\\Games', 'E:\\VisualNovels'],
+          libraryPath: 'D:\\Games',
+          maxDepth: 2,
+          autoLaunch: false,
+          minimizeToTray: false,
+          exposeBetaOptions: true,
+        },
+      }
+    );
+
+    // 35.2 dual-write checks
+    const autoLaunchSelect = document.getElementById('auto-launch-select') as HTMLSelectElement;
+    fireEvent.change(autoLaunchSelect, { target: { value: 'minimized' } });
+    await waitFor(() => {
+      expect(setAutoLaunch).toHaveBeenCalledWith('minimized');
+      expect(updateLibraryConfig).toHaveBeenCalledWith({ autoLaunch: 'minimized' });
+    });
+
+    const traySelect = document.getElementById('minimize-tray-select') as HTMLSelectElement;
+    fireEvent.change(traySelect, { target: { value: 'on' } });
+    await waitFor(() => {
+      expect(setMinimizeToTray).toHaveBeenCalledWith(true);
+      expect(updateLibraryConfig).toHaveBeenCalledWith({ minimizeToTray: true });
+    });
+
+    // Category delete of only remaining category -> focuses categoryListContainerRef
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(electronAPI.deleteCategory).toHaveBeenCalledWith('only-cat');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(screen.getByLabelText('Categories list'));
+  });
+
+  it('transitions category create, rename, and delete LibraryAsyncStatus cleanly from error back to idle/submitting', async () => {
+    const electronAPI = createMockElectronAPI({
+      createCategory: vi.fn().mockResolvedValueOnce({ ok: false, error: 'Create failed' }),
+      deleteCategory: vi.fn().mockResolvedValueOnce({ ok: false, reason: 'Delete failed' }),
+    });
+
+    renderSettingsModal(
+      { electronAPI },
+      {
+        categories: [{ id: 'cat-1', name: 'Action' }],
+        config: {
+          libraryPaths: ['D:\\Games'],
+          libraryPath: 'D:\\Games',
+          maxDepth: 2,
+          autoLaunch: false,
+          minimizeToTray: false,
+          exposeBetaOptions: true,
+        },
+      }
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Category' }));
+    const nameInput = screen.getByLabelText('New category name');
+    fireEvent.change(nameInput, { target: { value: 'Puzzle' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe('Create failed');
+    });
+
+    // Editing clears error back to idle
+    fireEvent.change(nameInput, { target: { value: 'Puzzle 2' } });
+    expect(document.getElementById('category-create-error')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Delete error keeps confirmation popover open and renders alert
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Action' }));
+    const popover = screen.getByRole('dialog', { name: 'Confirm deletion of Action' });
+    fireEvent.click(within(popover).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(within(popover).getByRole('alert').textContent).toBe('Delete failed');
     });
   });
 });

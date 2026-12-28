@@ -1,3 +1,4 @@
+import { compareSemver } from '../../shared/version-utils';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
   AddonManifest,
@@ -85,43 +86,11 @@ export interface UseAddonsManagerResult {
   readonly deleteSentRequest: (id: string) => Promise<boolean>;
 }
 
-function parseSemverTuple(raw: string): [number, number, number] | null {
-  const cleaned = raw.trim().replace(/^v/i, '').split('-')[0];
-  const parts = cleaned.split('.');
-  if (parts.length < 2 || parts.length > 3) {
-    return null;
-  }
-  const major = Number(parts[0]);
-  const minor = Number(parts[1]);
-  const patch = parts.length === 3 ? Number(parts[2]) : 0;
-  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
-    return null;
-  }
-  if (major < 0 || minor < 0 || patch < 0) {
-    return null;
-  }
-  return [major, minor, patch];
-}
-
-export function compareSemverLite(a: string, b: string): number {
-  const parsedA = parseSemverTuple(a);
-  const parsedB = parseSemverTuple(b);
-  if (!parsedA || !parsedB) {
-    return a.localeCompare(b);
-  }
-  for (let i = 0; i < 3; i++) {
-    if (parsedA[i] !== parsedB[i]) {
-      return parsedA[i] > parsedB[i] ? 1 : -1;
-    }
-  }
-  return 0;
-}
-
 export function isAppVersionTooOld(minAppVersion: string | undefined, currentAppVersion: string | null): boolean {
   if (!minAppVersion || !currentAppVersion) {
     return false;
   }
-  return compareSemverLite(currentAppVersion, minAppVersion) < 0;
+  return compareSemver(currentAppVersion, minAppVersion) < 0;
 }
 
 export function hasNewerCatalogVersion(
@@ -131,7 +100,7 @@ export function hasNewerCatalogVersion(
   if (!catalogManifest) {
     return false;
   }
-  return compareSemverLite(catalogManifest.version, installedRecord.version) > 0;
+  return compareSemver(catalogManifest.version, installedRecord.version) > 0;
 }
 
 function formatTemplate(template: string | undefined, fallback: string, vars: Record<string, string>): string {

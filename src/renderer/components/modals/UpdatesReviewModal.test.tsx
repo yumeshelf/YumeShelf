@@ -5,6 +5,19 @@ import { NotificationProvider } from '../../providers/NotificationProvider';
 import { OverlayProvider, useOverlay } from '../../providers/OverlayProvider';
 import { UpdatesReviewModal } from './UpdatesReviewModal';
 
+let capturedOnOpenExternalUrl: ((url: string) => void | Promise<unknown>) | undefined;
+
+vi.mock('../MarkdownLite', async () => {
+  const actual = await vi.importActual<typeof import('../MarkdownLite')>('../MarkdownLite');
+  return {
+    ...actual,
+    MarkdownLite: (props: import('../MarkdownLite').MarkdownLiteProps) => {
+      capturedOnOpenExternalUrl = props.onOpenExternalUrl;
+      return actual.MarkdownLite(props);
+    },
+  };
+});
+
 function createMockElectronAPI() {
   let updateListener: ((payload: unknown) => void) | null = null;
   const api = {
@@ -46,6 +59,7 @@ describe('UpdatesReviewModal', () => {
   let portalRoot: HTMLDivElement;
 
   beforeEach(() => {
+    capturedOnOpenExternalUrl = undefined;
     portalRoot = document.createElement('div');
     portalRoot.id = 'portal-root';
     document.body.appendChild(portalRoot);
@@ -53,6 +67,7 @@ describe('UpdatesReviewModal', () => {
 
   afterEach(() => {
     portalRoot.remove();
+    vi.restoreAllMocks();
   });
 
   it('opens from UpdateNotificationCard Review updates and renders Markdown release notes', async () => {
@@ -142,5 +157,54 @@ describe('UpdatesReviewModal', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('allows only http:/https: in window.open fallback branch when electronAPI.openExternalUrl is undefined', () => {
+    const { api, emitUpdate } = createMockElectronAPI();
+    const fallbackApi = { ...api, openExternalUrl: undefined } as unknown as ElectronAPI;
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    render(
+      <OverlayProvider>
+        <NotificationProvider electronAPI={fallbackApi}>
+          <ModalHarness electronAPI={fallbackApi} />
+        </NotificationProvider>
+      </OverlayProvider>
+    );
+
+    act(() => {
+      emitUpdate({
+        phase: 'update-available',
+        update: {
+          releaseName: 'YumeShelf v2.3.2',
+          releaseNotes: 'Notes body',
+          downloadable: true,
+        },
+      });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(capturedOnOpenExternalUrl).toBeTypeOf('function');
+
+    capturedOnOpenExternalUrl!('javascript:alert(1)');
+    capturedOnOpenExternalUrl!('file:///C:/Windows/System32/cmd.exe');
+    capturedOnOpenExternalUrl!('not-a-valid-url');
+    expect(openSpy).not.toHaveBeenCalled();
+
+    capturedOnOpenExternalUrl!('https://example.com/2.3.2');
+    capturedOnOpenExternalUrl!('http://example.com/legacy');
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(openSpy).toHaveBeenNthCalledWith(
+      1,
+      'https://example.com/2.3.2',
+      '_blank',
+      'noopener,noreferrer'
+    );
+    expect(openSpy).toHaveBeenNthCalledWith(
+      2,
+      'http://example.com/legacy',
+      '_blank',
+      'noopener,noreferrer'
+    );
   });
 });

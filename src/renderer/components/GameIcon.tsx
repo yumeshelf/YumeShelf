@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { GameEntry } from '../types/game';
-import type { IpcIconPayload } from '../../shared/types/ipc';
+import type { ElectronAPI, IpcIconPayload } from '../../shared/types/ipc';
 
 interface CachedIconEntry {
   readonly dataUrl: string;
@@ -8,7 +9,25 @@ interface CachedIconEntry {
   readonly source: string;
 }
 
+export const MAX_ICON_CACHE_ENTRIES = 250;
+
 const iconUrlCache = new Map<string, CachedIconEntry>();
+let iconCacheGeneration = 0;
+
+function setCachedIconEntry(key: string, entry: CachedIconEntry): void {
+  iconUrlCache.delete(key);
+  iconUrlCache.set(key, entry);
+  while (iconUrlCache.size > MAX_ICON_CACHE_ENTRIES) {
+    const oldestKey = iconUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    iconUrlCache.delete(oldestKey);
+  }
+}
+
+export function clearIconUrlCache(): void {
+  iconCacheGeneration += 1;
+  iconUrlCache.clear();
+}
 
 export interface GameIconProps {
   readonly game: Pick<GameEntry, 'name' | 'exePath' | 'iconUrl' | 'iconSource'> & {
@@ -16,6 +35,7 @@ export interface GameIconProps {
     readonly iconFit?: 'contain' | 'cover' | string;
   };
   readonly className?: string;
+  readonly electronAPI?: ElectronAPI;
 }
 
 function normalizeFit(fit: unknown): 'contain' | 'cover' {
@@ -40,6 +60,7 @@ function extractIconPayload(
 export const GameIcon = React.memo(function GameIcon({
   game,
   className = 'game-icon',
+  electronAPI,
 }: GameIconProps): React.ReactElement {
   const defaultFit = normalizeFit(game.iconFit);
   const defaultSource = game.iconSource || 'game-icon';
@@ -72,7 +93,7 @@ export const GameIcon = React.memo(function GameIcon({
       setResolvedFit(fit);
       setResolvedSource(source);
       if (game.exePath) {
-        iconUrlCache.set(game.exePath, { dataUrl: direct, fit, source });
+        setCachedIconEntry(game.exePath, { dataUrl: direct, fit, source });
       }
       return;
     }
@@ -84,13 +105,14 @@ export const GameIcon = React.memo(function GameIcon({
 
     const cachedEntry = iconUrlCache.get(game.exePath);
     if (cachedEntry) {
+      setCachedIconEntry(game.exePath, cachedEntry);
       setResolvedUrl(cachedEntry.dataUrl);
       setResolvedFit(game.iconFit ? fit : cachedEntry.fit);
       setResolvedSource(game.iconSource ? source : cachedEntry.source);
       return;
     }
 
-    const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+    const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
     if (!api) {
       setResolvedUrl(null);
       return;
@@ -103,28 +125,34 @@ export const GameIcon = React.memo(function GameIcon({
       return;
     }
 
+    const exePath = game.exePath;
+    const requestGeneration = iconCacheGeneration;
     let cancelled = false;
-    void Promise.resolve(api.getIcon(game.exePath))
+    void Promise.resolve(api.getIcon(exePath))
       .then((result: IpcIconPayload | null) => {
-        if (cancelled) return;
+        if (cancelled || requestGeneration !== iconCacheGeneration) return;
         const payload = extractIconPayload(result, fit, source);
         if (payload) {
-          iconUrlCache.set(game.exePath!, payload);
+          setCachedIconEntry(exePath, payload);
           setResolvedUrl(payload.dataUrl);
           setResolvedFit(payload.fit);
           setResolvedSource(payload.source);
         }
       })
-      .catch(() => {
-        if (!cancelled) {
-          setHasError(true);
-        }
+      .catch((err: unknown) => {
+        if (cancelled || requestGeneration !== iconCacheGeneration) return;
+        console.warn('[GameIcon] Failed to load game icon:', {
+          exePath: sanitizeUserPaths(exePath),
+          error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+        });
+        setHasError(true);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [game.iconUrl, game.iconData, game.iconFit, game.iconSource, game.exePath]);
+  }, [game.iconUrl, game.iconData, game.iconFit, game.iconSource, game.exePath, electronAPI]);
 
   useLayoutEffect(() => {
     const img = imgRef.current;

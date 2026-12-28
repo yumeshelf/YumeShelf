@@ -12,7 +12,7 @@ None — can start immediately
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Expose `getGameByKey` From Existing `allGamesIndexMap` & Remove External Linear Scans**:
+- [x] 1. **Expose `getGameByKey` From Existing `allGamesIndexMap` & Remove External Linear Scans**:
   - **Files:**
     - **[MODIFY]** [`src/renderer/state/ui-runtime-state.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/state/ui-runtime-state.ts)
     - **[MODIFY]** [`src/renderer/library-stacks.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/library-stacks.ts)
@@ -25,7 +25,7 @@ None — can start immediately
     - When `store` is defined, resolve `const entry = store.getGameByKey(gameKey); if (!entry) return null;`. Check parent match first (`entry.gameKey === gameKey || entry.gameId === gameKey || \`game:${entry.gameId}\` === gameKey`); if matched, return `entry`. Otherwise return `entry.instances?.find((i) => i.gameKey === gameKey || i.gameId === gameKey || i.instanceId === gameKey) ?? null`. Keep the existing `allGames` linear fallback when `store` is undefined.
     - Preserve downstream consumers unchanged: `gameDisplayName` (`AddonsManagerModal.tsx:170`), `detectedGameEngine` (`:171`), `isGameRunning` (`:1160`), and `gameAddonConfig` (`:1165`).
   - **`DuplicateStackModal.tsx:114-127` lookup**: obtain `store` via the existing `useLibraryStore()` hook (`src/renderer/hooks/useLibraryState.ts:20`) — without adding a `store` prop to `DuplicateStackModalProps` — iterate `knownInstanceKeysRef.current` with `store.getGameByKey(k)`, and pass `getGameKey(survivingGame)` directly to `onClose(targetKey)` (top-level entry only; child unwrapping is NOT needed here).
-- [ ] 2. **Fix `SaveEditorStore` Reference Structural Sharing & $O(P)$ Pinned Field Lookups**:
+- [x] 2. **Fix `SaveEditorStore` Reference Structural Sharing & $O(P)$ Pinned Field Lookups**:
   - **Files:**
     - **[MODIFY]** [`src/renderer/save-editor/store/save-editor-store.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/store/save-editor-store.ts)
     - **[MODIFY]** [`src/renderer/save-editor/domain/save-view-model.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/domain/save-view-model.ts)
@@ -40,7 +40,7 @@ None — can start immediately
   - In `buildVirtualRows` (`src/renderer/save-editor/domain/save-view-model.ts:325-326`), replace `(dto.fields || []).filter((f) => pinnedIds.has(f.id))` with iteration over `pinnedIds` resolving each entry via `pristineFieldsById.get(id)` (explicitly using `Set` insertion order).
   - In `src/renderer/save-editor/components/SaveEditorContent.tsx:69, 151-175`, select `const pristineFieldsById = useSaveEditorSelector((s) => s.pristineFieldsById);`, pass `pristineFieldsById` into `buildVirtualRows({ ..., pristineFieldsById })`, and include `pristineFieldsById` in the `useMemo` dependency array.
   - Switch `SaveEditorStore.setFileLoaded` (`save-editor-store.ts:310-311`, where `this.pristineFieldsById` is already populated at line 291) and `SaveEditorStore.togglePin` (`save-editor-store.ts:434-436`) from `normalizedFields.some(...)` / `dto.fields.some(...)` to $O(P)$ `this.pristineFieldsById.has(id)` lookups.
-- [ ] 3. **Share Pure Prerelease-Aware Semver Comparator & Remove 5 Renderer `any`/Cast Sites**:
+- [x] 3. **Share Pure Prerelease-Aware Semver Comparator & Remove 5 Renderer `any`/Cast Sites**:
   - **Files:**
     - **[MODIFY]** [`src/shared/version-utils.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/shared/version-utils.ts)
     - **[MODIFY]** [`src/renderer/hooks/useAddonsManager.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/hooks/useAddonsManager.ts)
@@ -55,7 +55,7 @@ None — can start immediately
     - Apply SemVer 2.0.0 §11.4 prerelease precedence: no prerelease > prerelease; numeric identifiers (`/^\d+$/`) < alphanumeric; two numeric identifiers compared numerically (`1.0.0-2 < 1.0.0-10`); two alphanumeric identifiers compared in ASCII code-unit order (`ai < bi ? -1 : 1`); and larger identifier set ranks higher when preceding identifiers match (`1.0.0-alpha < 1.0.0-alpha.1`).
     - For malformed inputs that fail parsing, fall back non-throwingly to `a.localeCompare(b)` (matching `useAddonsManager.ts:109-111`).
   - Remove explicit `any` / `as unknown as number` casts at `ipc-events.ts` (optional `electronAPI?: ElectronAPI` parameter), `SaveFileActions.tsx`, `SaveFileList.tsx` (`catch (err: unknown)`), and `ShelfTabs.tsx`.
-- [ ] 4. **Unit Tests for Store Lookup, Child-Instance Unwrap, Reference Stability, Pinned Map Lookups & Semver Ordering**:
+- [x] 4. **Unit Tests for Store Lookup, Child-Instance Unwrap, Reference Stability, Pinned Map Lookups & Semver Ordering**:
   - **Files:**
     - **[MODIFY]** [`src/renderer/state/ui-runtime-state.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/state/ui-runtime-state.test.ts)
     - **[MODIFY]** [`src/renderer/components/modals/AddonsManagerModal.test.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/AddonsManagerModal.test.tsx)
@@ -69,12 +69,12 @@ None — can start immediately
   - In `src/shared/version-utils.test.ts`: use an `it.each` matrix with literal expected `-1`/`0`/`1` results covering the 5 baseline `packages/yume-addons/tests/manifest-parser.test.ts:119-123` cases, `'1.0.0-2' < '1.0.0-10'`, `'1.0.0-alpha' < '1.0.0-alpha.1'`, `'1.0.0+build.1' === '1.0.0+build.2'`, `'1.0.0+sha-1' === '1.0.0'`, leading `v`/`V` and 2-part versions (`'1.2'` vs `'1.10'`), malformed non-throwing `localeCompare` fallback (`'invalid-a'` vs `'invalid-b'`, `'1..2'`, `'1.2.'`), and a regression `it.each` block for preserved `compareNumericVersions`.
 
 ## Acceptance Criteria
-- [ ] `ObservableUiRuntimeStore` exposes `getGameByKey` backed by `allGamesIndexMap`, store-backed lookup sites (including `DuplicateStackModal.tsx` via `useLibraryStore()`) reuse it while pure-array helpers (`findGameEntryByKey`, `recalculateAfterGameDeletion`) keep their array signatures, and `AddonsManagerModal.tsx` performs two-step child-instance unwrapping verified by a distinct-child component test in `AddonsManagerModal.test.tsx`.
-- [ ] `SaveEditorStore` removes `readonly` from `dirtyKeys`, returns `dirtyKeys` and `modifiedFields` directly from `buildSnapshot()` with copy-on-write reassignment at all 7 mutation sites (lazy clone in `setSaved`, early return on clean `clearDirty`/`resetField` and no-op `updateField`, clean-to-clean reference reuse on resets), verifies both `Object.is` stability and prior-snapshot immutability in `save-editor-store.test.tsx`, and uses `pristineFieldsById.has(id)` in `setFileLoaded` and `togglePin`.
-- [ ] `BuildVirtualRowsParams` requires `pristineFieldsById`, `SaveEditorContent.tsx` selects and passes it (included in `useMemo` deps), `buildVirtualRows` iterates `pinnedIds` via `pristineFieldsById.get(id)`, and all 3 call sites plus a multi-pin anti-tautology test in `save-view-model.test.ts` pass.
-- [ ] `useAddonsManager.ts` imports prerelease-aware `compareSemver` from `src/shared/version-utils.ts` with zero runtime imports from `@yumeshelf/addons` in `src/renderer/**`.
-- [ ] Zero explicit `any` annotations or `as unknown as number` casts remain at the 5 targeted renderer sites.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest`.
+- [x] `ObservableUiRuntimeStore` exposes `getGameByKey` backed by `allGamesIndexMap`, store-backed lookup sites (including `DuplicateStackModal.tsx` via `useLibraryStore()`) reuse it while pure-array helpers (`findGameEntryByKey`, `recalculateAfterGameDeletion`) keep their array signatures, and `AddonsManagerModal.tsx` performs two-step child-instance unwrapping verified by a distinct-child component test in `AddonsManagerModal.test.tsx`.
+- [x] `SaveEditorStore` removes `readonly` from `dirtyKeys`, returns `dirtyKeys` and `modifiedFields` directly from `buildSnapshot()` with copy-on-write reassignment at all 7 mutation sites (lazy clone in `setSaved`, early return on clean `clearDirty`/`resetField` and no-op `updateField`, clean-to-clean reference reuse on resets), verifies both `Object.is` stability and prior-snapshot immutability in `save-editor-store.test.tsx`, and uses `pristineFieldsById.has(id)` in `setFileLoaded` and `togglePin`.
+- [x] `BuildVirtualRowsParams` requires `pristineFieldsById`, `SaveEditorContent.tsx` selects and passes it (included in `useMemo` deps), `buildVirtualRows` iterates `pinnedIds` via `pristineFieldsById.get(id)`, and all 3 call sites plus a multi-pin anti-tautology test in `save-view-model.test.ts` pass.
+- [x] `useAddonsManager.ts` imports prerelease-aware `compareSemver` from `src/shared/version-utils.ts` with zero runtime imports from `@yumeshelf/addons` in `src/renderer/**`.
+- [x] Zero explicit `any` annotations or `as unknown as number` casts remain at the 5 targeted renderer sites.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest`.
 
 ## Verification Command
 ```bash

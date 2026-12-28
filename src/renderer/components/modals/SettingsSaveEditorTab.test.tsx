@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import enLocale from '../../../locales/builtins/en.json';
 import type {
   BergamotDownloadProgressEvent,
@@ -13,6 +13,7 @@ import type {
 } from '../../../shared/types/ipc';
 import type { LocaleStrings } from '../../i18n/locale-strings';
 import { SettingsSaveEditorTab, type SettingsSaveEditorTabProps } from './SettingsSaveEditorTab';
+import { useBergamotModels, type UseBergamotModelsResult } from './useBergamotModels';
 
 const DEFAULT_STRINGS = enLocale.strings as unknown as LocaleStrings;
 
@@ -88,6 +89,7 @@ function renderTab(
       uiLanguage={overrides.uiLanguage}
       isOpen={overrides.isOpen ?? true}
       electronAPI={overrides.electronAPI ?? api}
+      bergamot={overrides.bergamot}
       autoAllowLargeSaves={overrides.autoAllowLargeSaves ?? false}
       isUpdatingConfig={overrides.isUpdatingConfig ?? false}
       translationConfigStatus={initialStatus}
@@ -1673,6 +1675,226 @@ describe('SettingsSaveEditorTab', () => {
 
       fireEvent.click(saveBtn);
       expect(onSaveTranslationConfig).not.toHaveBeenCalled();
+    });
+
+    it('adapts BergamotLoadState union to BergamotModelPanel flat props across idle, loading, error, unloading, and concurrent per-pair pending actions', () => {
+      const models: BergamotModelListItem[] = [
+        {
+          pairId: 'ja-en',
+          from: 'ja',
+          to: 'en',
+          version: 'v1',
+          license: 'MPL-2.0',
+          totalBytes: 30 * 1024 * 1024,
+          state: { kind: 'not-installed' },
+        },
+        {
+          pairId: 'en-vi',
+          from: 'en',
+          to: 'vi',
+          version: 'v1',
+          license: 'MPL-2.0',
+          totalBytes: 25 * 1024 * 1024,
+          state: { kind: 'installed', sizeBytes: 25 * 1024 * 1024 },
+        },
+      ];
+      const baseBergamot: UseBergamotModelsResult = {
+        models: [],
+        downloadProgressByPair: {},
+        runtimeStatus: { loaded: true, loadedPairs: ['en-vi'], idleTimeoutMs: 300_000 },
+        loadState: { kind: 'idle' },
+        actionError: null,
+        pendingActionByPair: {},
+        isUnloading: false,
+        refresh: vi.fn().mockResolvedValue(undefined),
+        downloadModel: vi.fn().mockResolvedValue(undefined),
+        cancelDownload: vi.fn().mockResolvedValue(undefined),
+        deleteModel: vi.fn().mockResolvedValue(undefined),
+        unloadWorker: vi.fn().mockResolvedValue(undefined),
+      };
+      const baseStatus: SaveEditorTranslationConfigStatus = {
+        config: { provider: 'bergamot' },
+        persistenceMode: 'os-keychain',
+        configured: { azure: false, deepl: false, openai: false },
+      };
+
+      // idle
+      const { rerender, api, onUpdateDisplayConfig, onSaveTranslationConfig, onTestTranslationProvider, onClearTranslationCache, onShowToast } =
+        renderTab({ translationConfigStatus: baseStatus, bergamot: baseBergamot });
+      expect(screen.queryByText('Loading offline models...')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      const sharedTabProps: SettingsSaveEditorTabProps = {
+        strings: DEFAULT_STRINGS,
+        isOpen: true,
+        electronAPI: api,
+        autoAllowLargeSaves: false,
+        isUpdatingConfig: false,
+        translationConfigStatus: baseStatus,
+        cacheStats: { totalEntries: 0, totalBytes: 0, languages: {} },
+        onUpdateDisplayConfig,
+        onSaveTranslationConfig,
+        onTestTranslationProvider,
+        onClearTranslationCache,
+        onShowToast,
+      };
+
+      // loading
+      rerender(
+        <SettingsSaveEditorTab
+          {...sharedTabProps}
+          bergamot={{ ...baseBergamot, loadState: { kind: 'loading' } }}
+        />
+      );
+      expect(screen.getByText('Loading offline models...')).toBeTruthy();
+
+      // error
+      rerender(
+        <SettingsSaveEditorTab
+          {...sharedTabProps}
+          bergamot={{ ...baseBergamot, loadState: { kind: 'error', error: 'Load failed' } }}
+        />
+      );
+      expect(screen.getByRole('alert').textContent).toContain('Load failed');
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+      // ready + unloading + concurrent per-pair pending actions
+      rerender(
+        <SettingsSaveEditorTab
+          {...sharedTabProps}
+          bergamot={{
+            ...baseBergamot,
+            models,
+            loadState: { kind: 'ready' },
+            isUnloading: true,
+            pendingActionByPair: { 'ja-en': 'downloading', 'en-vi': 'deleting' },
+            downloadProgressByPair: {
+              'ja-en': {
+                pairId: 'ja-en',
+                status: 'downloading',
+                downloadedBytes: 15 * 1024 * 1024,
+                totalBytes: 30 * 1024 * 1024,
+                percent: 50,
+              },
+            },
+          }}
+        />
+      );
+      expect(screen.getByRole('button', { name: 'Unloading...' }).getAttribute('aria-disabled')).toBe('true');
+      expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+      const installedToggle = screen.getByRole('button', { name: /Installed & Active Models/ });
+      fireEvent.click(installedToggle);
+      const viRow = screen.getByText(/EN -> VI/).closest('.bergamot-model-row') as HTMLElement;
+      expect(within(viRow).getByRole('button', { name: 'Delete' }).getAttribute('aria-disabled')).toBe('true');
+    });
+
+    it('emits sanitized structured diagnostics across all 6 useBergamotModels error sites and stays silent on cancellations', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const pathErr = (label: string) => {
+        const err = new Error(`${label} at C:\\Users\\AliceSecret\\models\\ja-en.bin`);
+        err.stack = `Error: ${label} at C:\\Users\\AliceSecret\\models\\ja-en.bin\n    at C:\\Users\\AliceSecret\\app\\main.js:10:2`;
+        return err;
+      };
+
+      const { apiOverrides, emitProgress } = createBergamotFixtures({
+        apiOverrides: {
+          listBergamotModels: vi.fn().mockRejectedValueOnce(pathErr('refresh-fail')),
+          downloadBergamotModel: vi
+            .fn()
+            .mockRejectedValueOnce(pathErr('download-fail'))
+            .mockRejectedValueOnce(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+          cancelBergamotDownload: vi
+            .fn()
+            .mockRejectedValueOnce(pathErr('cancel-fail'))
+            .mockRejectedValueOnce(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+          deleteBergamotModel: vi.fn().mockRejectedValueOnce(pathErr('delete-fail')),
+          unloadBergamotWorker: vi.fn().mockRejectedValueOnce(pathErr('unload-fail')),
+        },
+      });
+
+      const api = createMockElectronAPI(apiOverrides);
+      const { result } = renderHook(() => useBergamotModels({ electronAPI: api, isOpen: true }));
+
+      // 1. refresh failure
+      await waitFor(() => {
+        expect(result.current.loadState.kind).toBe('error');
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const refreshPayload = errorSpy.mock.calls[0][1] as Record<string, unknown>;
+      expect(String(refreshPayload.error)).toContain('<USER_DIR>');
+      expect(String(refreshPayload.error)).not.toContain('AliceSecret');
+      expect(String(refreshPayload.stack)).toContain('<USER_DIR>');
+      expect(String(refreshPayload.stack)).not.toContain('AliceSecret');
+
+      // 2. progress error event (no stack field)
+      act(() => {
+        emitProgress({
+          pairId: 'ja-en',
+          status: 'error',
+          message: 'verify failed at /home/AliceSecret/model.bin',
+        });
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+      const progressPayload = errorSpy.mock.calls[1][1] as Record<string, unknown>;
+      expect(progressPayload.pairId).toBe('ja-en');
+      expect(String(progressPayload.error)).toContain('<USER_DIR>');
+      expect(String(progressPayload.error)).not.toContain('AliceSecret');
+      expect('stack' in progressPayload).toBe(false);
+
+      // 3. downloadModel failure + silent cancellation
+      await act(async () => {
+        await result.current.downloadModel('ja-en');
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(3);
+      const downloadPayload = errorSpy.mock.calls[2][1] as Record<string, unknown>;
+      expect(downloadPayload.pairId).toBe('ja-en');
+      expect(String(downloadPayload.error)).toContain('<USER_DIR>');
+      expect(String(downloadPayload.error)).not.toContain('AliceSecret');
+      expect(String(downloadPayload.stack)).toContain('<USER_DIR>');
+
+      await act(async () => {
+        await result.current.downloadModel('ja-en');
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(3);
+
+      // 4. cancelDownload failure (console.warn) + silent cancellation
+      await act(async () => {
+        await result.current.cancelDownload('ja-en');
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const cancelPayload = warnSpy.mock.calls[0][1] as Record<string, unknown>;
+      expect(cancelPayload.pairId).toBe('ja-en');
+      expect(String(cancelPayload.error)).toContain('<USER_DIR>');
+      expect(String(cancelPayload.error)).not.toContain('AliceSecret');
+      expect(String(cancelPayload.stack)).toContain('<USER_DIR>');
+
+      await act(async () => {
+        await result.current.cancelDownload('ja-en');
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // 5. deleteModel failure
+      await act(async () => {
+        await result.current.deleteModel('en-vi');
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(4);
+      const deletePayload = errorSpy.mock.calls[3][1] as Record<string, unknown>;
+      expect(deletePayload.pairId).toBe('en-vi');
+      expect(String(deletePayload.error)).toContain('<USER_DIR>');
+      expect(String(deletePayload.error)).not.toContain('AliceSecret');
+      expect(String(deletePayload.stack)).toContain('<USER_DIR>');
+
+      // 6. unloadWorker failure
+      await act(async () => {
+        await result.current.unloadWorker();
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(5);
+      const unloadPayload = errorSpy.mock.calls[4][1] as Record<string, unknown>;
+      expect(String(unloadPayload.error)).toContain('<USER_DIR>');
+      expect(String(unloadPayload.error)).not.toContain('AliceSecret');
+      expect(String(unloadPayload.stack)).toContain('<USER_DIR>');
     });
   });
 });

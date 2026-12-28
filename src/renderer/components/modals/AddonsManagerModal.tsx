@@ -154,8 +154,23 @@ export function AddonsManagerModal({
 
   const resolvedGame = useMemo(() => {
     if (!gameKey) return null;
-    const sourceGames = allGames.length > 0 ? allGames : store?.getSnapshot().allGames ?? [];
-    for (const g of sourceGames) {
+    if (store) {
+      const entry = store.getGameByKey(gameKey);
+      if (!entry) return null;
+      if (
+        entry.gameKey === gameKey ||
+        entry.gameId === gameKey ||
+        `game:${entry.gameId}` === gameKey
+      ) {
+        return entry;
+      }
+      return (
+        entry.instances?.find(
+          (i) => i.gameKey === gameKey || i.gameId === gameKey || i.instanceId === gameKey
+        ) ?? null
+      );
+    }
+    for (const g of allGames) {
       if (g.gameKey === gameKey || g.gameId === gameKey || `game:${g.gameId}` === gameKey) {
         return g;
       }

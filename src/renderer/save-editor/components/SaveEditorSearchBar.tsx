@@ -19,6 +19,7 @@ import { isCancellationError } from '../../utils/errors';
 import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
 import { useLocaleStrings } from '../../i18n/locale-strings';
 import { buildSaveFieldsExportJson } from '../domain/save-view-model';
+import { useSaveTranslationJob } from '../hooks/useSaveTranslationJob';
 import { SaveEditorAiDialog } from './SaveEditorAiDialog';
 import type { SavePatchUpdate } from '@yumeshelf/engine/save-patch';
 
@@ -28,50 +29,26 @@ const EMPTY_MODIFIED_FIELDS: Readonly<SaveUpdatesPayload> = Object.freeze({});
 export interface SaveEditorSearchBarProps {
   watchdogTimeoutMs?: number;
   jobTimeoutMs?: number;
+  retryAfterMaxMs?: number;
   targetLang?: string;
   storage?: UiStorageAdapter;
   electronAPI?: ElectronAPI;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
-}
-
-function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  const createAbortError = () =>
-    typeof DOMException !== 'undefined'
-      ? new DOMException('Aborted', 'AbortError')
-      : new Error('Aborted');
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ?? createAbortError());
-  }
-  return new Promise<T>((resolve, reject) => {
-    // Late-rejection suppression on underlying IPC promise to eliminate unhandled rejections
-    promise.catch(() => {});
-
-    const onAbort = () => {
-      signal.removeEventListener('abort', onAbort);
-      reject(signal.reason ?? createAbortError());
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    promise.then(
-      (val) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(val);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      }
-    );
-  });
+  onRetryLoad?: (
+    fileName: string,
+    options?: { allowLargeSaves?: boolean; password?: string }
+  ) => void;
 }
 
 export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
   watchdogTimeoutMs = 30000,
   jobTimeoutMs,
+  retryAfterMaxMs,
   targetLang,
   storage,
   electronAPI,
   searchInputRef,
+  onRetryLoad,
 }) => {
   const gameKey = useSaveGameKey();
   const store = useSaveEditorStore();
@@ -102,25 +79,31 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
   const searchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDispatchedQueryRef = useRef(storeSearchQuery);
 
-  const [translationProgress, setTranslationProgress] = useState<{
-    current: number;
-    total: number;
-  } | null>(null);
-  const [isRateLimited, setIsRateLimited] = useState(false);
-  const [translationError, setTranslationError] = useState<string | null>(null);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
-
-  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const translateAbortRef = useRef<AbortController | null>(null);
-  const translateBtnRef = useRef<HTMLButtonElement | null>(null);
-  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  const watchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isWatchdogTimeoutRef = useRef(false);
-  const activeJobIdRef = useRef<string | null>(null);
-  const jobCounterRef = useRef<number>(0);
-
   const activeFileName =
     fileStatus.state === 'loaded' ? fileStatus.dto.fileName : null;
+
+  const {
+    jobState,
+    translateBtnRef,
+    cancelBtnRef,
+    handleTranslate,
+    handleCancel,
+  } = useSaveTranslationJob({
+    gameKey,
+    activeFileName,
+    store,
+    dispatch,
+    isTranslating,
+    translations,
+    strings,
+    currentLang,
+    targetLang,
+    storage: resolvedStorage,
+    api,
+    watchdogTimeoutMs,
+    jobTimeoutMs,
+    retryAfterMaxMs,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -225,85 +208,16 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     }
   }, [activeTabId, activeFileName, draftQuery]);
 
-  const cancelActiveTranslationJob = () => {
-    const jobId = activeJobIdRef.current;
-    activeJobIdRef.current = null;
-    if (!jobId) return;
-    const currentApi = apiRef.current ?? api;
-    void currentApi?.cancelTranslateBatch?.({ jobId })?.catch((err: unknown) => {
-      console.warn('[SaveEditorSearchBar] Failed to cancel translation batch:', {
-        jobId: sanitizeUserPaths(jobId),
-        error: sanitizeUserPaths(err instanceof Error ? err.message : err),
-        stack:
-          err instanceof Error && err.stack
-            ? sanitizeUserPaths(err.stack)
-            : undefined,
-      });
-    });
-  };
-
-  // Translation session teardown: fires ONLY on file switch (or unmount)
-  useEffect(() => {
-    return () => {
-      if (watchdogTimerRef.current) {
-        clearTimeout(watchdogTimerRef.current);
-        watchdogTimerRef.current = null;
-      }
-      if (statusTimerRef.current) {
-        clearTimeout(statusTimerRef.current);
-        statusTimerRef.current = null;
-      }
-      isWatchdogTimeoutRef.current = false;
-      cancelActiveTranslationJob();
-      translateAbortRef.current?.abort();
-      setIsRateLimited(false);
-      setTranslationProgress(null);
-    };
-  }, [activeFileName]);
-
-  // Unmount Cleanup & Watchdog Teardown
+  // Unmount search debounce teardown
   useEffect(
     () => () => {
-      if (watchdogTimerRef.current) {
-        clearTimeout(watchdogTimerRef.current);
-        watchdogTimerRef.current = null;
-      }
-      if (statusTimerRef.current) {
-        clearTimeout(statusTimerRef.current);
-        statusTimerRef.current = null;
-      }
       if (searchDebounceTimerRef.current) {
         clearTimeout(searchDebounceTimerRef.current);
         searchDebounceTimerRef.current = null;
       }
-      cancelActiveTranslationJob();
-      translateAbortRef.current?.abort();
     },
     []
   );
-
-  const showStatusNotice = (msg: string) => {
-    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
-    setStatusNotice(msg);
-    statusTimerRef.current = setTimeout(() => {
-      setStatusNotice(null);
-      statusTimerRef.current = null;
-    }, 2500);
-  };
-
-  const restoreFocusToTranslateTriggerIfOwned = () => {
-    if (typeof document === 'undefined') return;
-    const active = document.activeElement;
-    const isOwnedByTranslateControls =
-      active === translateBtnRef.current ||
-      active === cancelBtnRef.current ||
-      active === document.body ||
-      active === document.documentElement ||
-      active === null;
-    if (isOwnedByTranslateControls) {
-      translateBtnRef.current?.focus();
-    }
-  };
 
   const handleSearchChange = (value: string) => {
     setDraftQuery(value);
@@ -323,244 +237,21 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     }
   };
 
-  const handleCancel = () => {
-    if (watchdogTimerRef.current) {
-      clearTimeout(watchdogTimerRef.current);
-      watchdogTimerRef.current = null;
-    }
-    isWatchdogTimeoutRef.current = false;
-    restoreFocusToTranslateTriggerIfOwned();
-    cancelActiveTranslationJob();
-    translateAbortRef.current?.abort();
-    dispatch.setTranslating(false);
-    setIsRateLimited(false);
-    setTranslationProgress(null);
-  };
-
-  const handleTranslate = async () => {
-    const initialStatus = store.getSnapshot().fileStatus;
-    if (isTranslating || initialStatus.state !== 'loaded') return;
-    translateAbortRef.current?.abort();
-    const controller = new AbortController();
-    translateAbortRef.current = controller;
-    let localTimedOut = false;
-    let localWatchdogId: ReturnType<typeof setTimeout> | null = null;
-    let unsubscribeProgress: (() => void) | undefined;
-    const truncatedFileName = initialStatus.dto.fileName.slice(0, 80);
-    const jobId = `${truncatedFileName}_${Date.now()}_${++jobCounterRef.current}`;
-    activeJobIdRef.current = jobId;
-    dispatch.setTranslating(true);
-    setTranslationError(null);
-    setStatusNotice(null);
-
-    const targetFileName = initialStatus.dto.fileName;
-    const loadedFields = initialStatus.dto.fields;
-
-    try {
-      const liveRawLang =
-        targetLang || resolvedStorage?.getItem('yumeshelf_lang') || 'en';
-      const liveLang = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test(liveRawLang)
-        ? liveRawLang
-        : 'en';
-      const currentTranslations = store.getSnapshot().translations;
-      const uniqueLabels = Array.from(
-        new Set(
-          loadedFields
-            .map((f) =>
-              (f.label || '')
-                .replace(/[\r\n]+/g, ' ')
-                .trim()
-                .normalize('NFC')
-            )
-            .filter(
-              (normLabel) =>
-                Boolean(normLabel) &&
-                !/^\d+$/.test(normLabel) &&
-                !getTranslation(currentTranslations, normLabel) &&
-                !getTranslation(translations, normLabel)
-            )
-        )
-      );
-
-      const translatableLabels = uniqueLabels
-        .filter((label) => typeof label === 'string' && label.length > 0 && label.length <= 500)
-        .slice(0, 10_000);
-
-      if (translatableLabels.length === 0) {
-        restoreFocusToTranslateTriggerIfOwned();
-        const notice =
-          uniqueLabels.length > 0
-            ? (strings.save_editor_no_translatable || 'No translatable labels (oversized fields skipped)')
-            : (strings.save_editor_all_translated || 'All labels translated');
-        showStatusNotice(notice);
-        return;
-      }
-
-      const currentApi =
-        electronAPI ??
-        contextElectronAPI ??
-        (typeof window !== 'undefined' ? window.electronAPI : undefined);
-      if (!currentApi?.translateBatch) {
-        throw new Error('translateBatch API unavailable');
-      }
-
-      setIsRateLimited(false);
-      setTranslationProgress({ current: 0, total: translatableLabels.length });
-      isWatchdogTimeoutRef.current = false;
-
-      const armWatchdog = (timeoutWindowMs: number) => {
-        if (localWatchdogId) {
-          clearTimeout(localWatchdogId);
-        }
-        localWatchdogId = setTimeout(() => {
-          localTimedOut = true;
-          isWatchdogTimeoutRef.current = true;
-          cancelActiveTranslationJob();
-          controller.abort(
-            new Error('Translation watchdog timeout: inactivity threshold exceeded')
-          );
-        }, timeoutWindowMs);
-        watchdogTimerRef.current = localWatchdogId;
-      };
-
-      const baseWatchdogMs = watchdogTimeoutMs ?? 30000;
-      armWatchdog(baseWatchdogMs);
-
-      if (typeof currentApi.onTranslateProgress === 'function') {
-        unsubscribeProgress = currentApi.onTranslateProgress((payload) => {
-          if (payload.jobId !== activeJobIdRef.current || controller.signal.aborted) {
-            return;
-          }
-          const liveStatusProgress = store.getSnapshot().fileStatus;
-          if (
-            liveStatusProgress.state !== 'loaded' ||
-            liveStatusProgress.dto.fileName !== targetFileName
-          ) {
-            return;
-          }
-          if (payload.partialTranslations && Object.keys(payload.partialTranslations).length > 0) {
-            dispatch.setTranslations(payload.partialTranslations);
-          }
-          setTranslationProgress({ current: payload.completed, total: payload.total });
-          setIsRateLimited(payload.status === 'rate-limited');
-
-          const clampedRetryAfterMs =
-            payload.status === 'rate-limited' && Number.isFinite(payload.retryAfterMs)
-              ? Math.min(60_000, Math.max(0, payload.retryAfterMs!))
-              : 0;
-          armWatchdog(baseWatchdogMs + clampedRetryAfterMs);
-        });
-      }
-
-      const rawPromise = currentApi.translateBatch(translatableLabels, liveLang, {
-        jobId,
-        ...(jobTimeoutMs !== undefined ? { timeoutMs: jobTimeoutMs } : {}),
-      });
-      const batchResults = await raceWithSignal(rawPromise, controller.signal);
-
-      const liveStatusPost = store.getSnapshot().fileStatus;
-      if (
-        !controller.signal.aborted &&
-        liveStatusPost.state === 'loaded' &&
-        liveStatusPost.dto.fileName === targetFileName
-      ) {
-        const resultKeys = batchResults ? Object.keys(batchResults) : [];
-        if (resultKeys.length > 0) {
-          dispatch.setTranslations(batchResults);
-          restoreFocusToTranslateTriggerIfOwned();
-          showStatusNotice(strings.save_editor_all_translated || 'All labels translated');
-        } else if (uniqueLabels.length > 0) {
-          restoreFocusToTranslateTriggerIfOwned();
-          showStatusNotice(
-            strings.save_editor_no_translatable || 'No translatable labels (oversized fields skipped)'
-          );
-        }
-      }
-    } catch (err) {
-      if (translateAbortRef.current === controller) {
-        if (!isCancellationError(err) || localTimedOut) {
-          restoreFocusToTranslateTriggerIfOwned();
-        }
-        if (localTimedOut || isWatchdogTimeoutRef.current) {
-          setTranslationError(
-            'Translation timed out: inactivity threshold exceeded. Please check your network connection and retry.'
-          );
-        } else if (!isCancellationError(err)) {
-          console.error('[SaveEditorSearchBar] Translation batch failed:', {
-            gameKey: sanitizeUserPaths(gameKey),
-            targetFileName: sanitizeUserPaths(targetFileName),
-            targetLang: currentLang,
-            error: sanitizeUserPaths(
-              err instanceof Error ? err.message : String(err)
-            ),
-            stack:
-              err instanceof Error && err.stack
-                ? sanitizeUserPaths(err.stack)
-                : undefined,
-          });
-          if (isIpcDomainError(err)) {
-            if (err.code === 'MODEL_MISSING') {
-              const missingPairs = err.meta?.missingPairs;
-              if (missingPairs && missingPairs.length > 0) {
-                setTranslationError(
-                  (
-                    strings.save_editor_bergamot_model_missing ||
-                    'Offline translation models missing ({pairs}). Open Settings > Save Editor to download them.'
-                  ).replace('{pairs}', missingPairs.join(', '))
-                );
-              } else {
-                setTranslationError(
-                  strings.save_editor_bergamot_model_missing_generic ||
-                    'Required offline translation model is not installed. Open Settings > Save Editor to download it.'
-                );
-              }
-            } else if (err.code === 'WORKER_CRASHED') {
-              setTranslationError(
-                strings.save_editor_bergamot_worker_crashed ||
-                  'Offline translation worker crashed unexpectedly. Please retry.'
-              );
-            } else {
-              setTranslationError(sanitizeUserPaths(err.message));
-            }
-          } else {
-            setTranslationError(
-              sanitizeUserPaths(
-                err instanceof Error
-                  ? err.message
-                  : 'Batch translation failed. Please check network connection and retry.'
-              )
-            );
-          }
-        }
-      }
-    } finally {
-      unsubscribeProgress?.();
-      if (localWatchdogId) {
-        clearTimeout(localWatchdogId);
-      }
-      if (translateAbortRef.current === controller) {
-        if (watchdogTimerRef.current === localWatchdogId) {
-          watchdogTimerRef.current = null;
-        }
-        isWatchdogTimeoutRef.current = false;
-        restoreFocusToTranslateTriggerIfOwned();
-        dispatch.setTranslating(false);
-        setIsRateLimited(false);
-        setTranslationProgress(null);
-        translateAbortRef.current = null;
-        activeJobIdRef.current = null;
-      }
-    }
-  };
-
   const isTranslateDisabled = isTranslating || fileStatus.state !== 'loaded';
   const isReloadDisabled = isTranslating || fileStatus.state !== 'loaded';
 
   const handleReload = async () => {
     if (isReloadDisabled || fileStatus.state !== 'loaded') return;
+    const targetFileName = fileStatus.dto.fileName;
+    if (onRetryLoad) {
+      onRetryLoad(
+        targetFileName,
+        fileStatus.allowLargeSaves ? { allowLargeSaves: true } : undefined
+      );
+      return;
+    }
     const currentApi = apiRef.current ?? api;
     if (typeof currentApi?.loadSaveData !== 'function') return;
-    const targetFileName = fileStatus.dto.fileName;
     const targetGameKey = gameKey || fileStatus.dto.gameKey;
     dispatch.setFileLoading(targetFileName);
     try {
@@ -848,32 +539,33 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           role="status"
           aria-live="polite"
         >
-          {isTranslating && translationProgress && (
-            <>
-              <span className="translation-progress-text">
-                {isRateLimited
-                  ? strings.save_editor_rate_limited || 'Rate limited, retrying...'
-                  : (strings.save_editor_translate_progress || '{current} / {total}')
-                      .replace('{current}', String(translationProgress.current))
-                      .replace('{total}', String(translationProgress.total))}
-              </span>
-              <button
-                ref={cancelBtnRef}
-                type="button"
-                className="translate-cancel-btn"
-                aria-label={strings.save_editor_cancel_translate_aria || 'Cancel translation'}
-                onClick={handleCancel}
-              >
-                {strings.save_editor_cancel || 'Cancel'}
-              </button>
-            </>
+          {isTranslating &&
+            (jobState.status === 'translating' || jobState.status === 'rate-limited') && (
+              <>
+                <span className="translation-progress-text">
+                  {jobState.status === 'rate-limited'
+                    ? strings.save_editor_rate_limited || 'Rate limited, retrying...'
+                    : (strings.save_editor_translate_progress || '{current} / {total}')
+                        .replace('{current}', String(jobState.current))
+                        .replace('{total}', String(jobState.total))}
+                </span>
+                <button
+                  ref={cancelBtnRef}
+                  type="button"
+                  className="translate-cancel-btn"
+                  aria-label={strings.save_editor_cancel_translate_aria || 'Cancel translation'}
+                  onClick={handleCancel}
+                >
+                  {strings.save_editor_cancel || 'Cancel'}
+                </button>
+              </>
+            )}
+          {!isTranslating && jobState.status === 'notice' && (
+            <span className="translation-status-text">{jobState.message}</span>
           )}
-          {!isTranslating && statusNotice && (
-            <span className="translation-status-text">{statusNotice}</span>
-          )}
-          {!isTranslating && translationError && (
+          {!isTranslating && jobState.status === 'error' && (
             <span className="translation-error-text" role="alert">
-              {translationError}
+              {jobState.message}
             </span>
           )}
         </div>

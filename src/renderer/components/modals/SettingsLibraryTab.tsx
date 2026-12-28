@@ -1,12 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PlatformInput } from '../../../shared/path-subsumption';
+import type { ElectronAPI } from '../../../shared/types/ipc';
 import type { FlattenedCategoryItem } from '../../domain/category-tree';
 import type { LocaleStrings } from '../../i18n/locale-strings';
 import { PathReorderList } from './PathReorderList';
 import { SettingInfoTooltip } from './SettingInfoTooltip';
 import { HiddenItemsModal } from './HiddenItemsModal';
 
-export type LibraryAsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
+export type LibraryAsyncStatus =
+  | { readonly status: 'idle' }
+  | { readonly status: 'submitting' }
+  | { readonly status: 'success' }
+  | { readonly status: 'error'; readonly error: string };
+
+export type LibraryPathOperationStatus =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'mutating' }
+  | { readonly kind: 'adding-game' }
+  | { readonly kind: 'scanning' };
 
 export interface SettingsLibraryPathsListProps {
   libraryPaths: readonly string[];
@@ -20,13 +31,26 @@ export interface SettingsLibraryPathsListProps {
   onRemovePath: (dirPath: string) => void;
 }
 
-export interface SettingsLibraryTabProps {
-  language: string;
-  strings: LocaleStrings;
+export interface SettingsLibraryPathsGroupProps {
   libraryPaths: readonly string[];
   folderAliases?: Readonly<Record<string, string>>;
   targetPlatform?: PlatformInput;
-  exposeBetaOptions?: boolean;
+  operationStatus: LibraryPathOperationStatus;
+  onAddLibraryPath: () => void;
+  onAddManualGame: () => void;
+  onOpenPath: (dirPath: string) => void;
+  onChangePath: (dirPath: string) => void;
+  onRemovePath: (dirPath: string) => void;
+  onReorderPaths?: (newPaths: string[]) => Promise<void>;
+  pathListContainerRef: React.RefObject<HTMLDivElement | null>;
+  pathItemRefs: React.MutableRefObject<Map<string, HTMLElement>>;
+  /** Optional slot seam for replacing the default configured library paths list (e.g. PathReorderList). */
+  renderPathsList?: (props: SettingsLibraryPathsListProps) => React.ReactNode;
+  /** Optional ReactNode slot for replacing the default configured library paths list. */
+  pathsListSlot?: React.ReactNode;
+}
+
+export interface SettingsLibraryDisplayGroupProps {
   locationDisplayMode: 'parent' | 'full';
   titleDisplayMode: 'metadata' | 'legacy_folder';
   displayProductCodes: boolean;
@@ -39,149 +63,50 @@ export interface SettingsLibraryTabProps {
     autoAllowLargeSaves?: boolean;
   }) => void;
   onMaxDepthChange: (nextDepth: number) => void;
-  isMutating: boolean;
-  isScanning: boolean;
-  isAddingGame: boolean;
-  onAddLibraryPath: () => void;
-  onAddManualGame: () => void;
-  onOpenPath: (dirPath: string) => void;
-  onChangePath: (dirPath: string) => void;
-  onRemovePath: (dirPath: string) => void;
-  onReorderPaths?: (newPaths: string[]) => Promise<void>;
-  onShowToast?: (message: string) => void;
-  pathListContainerRef: React.RefObject<HTMLDivElement | null>;
-  pathItemRefs: React.MutableRefObject<Map<string, HTMLElement>>;
-  /** Optional slot seam for replacing the default configured library paths list (e.g. PathReorderList). */
-  renderPathsList?: (props: SettingsLibraryPathsListProps) => React.ReactNode;
-  /** Optional ReactNode slot for replacing the default configured library paths list. */
-  pathsListSlot?: React.ReactNode;
+}
 
-  // Category management
+export interface SettingsLibraryCategoriesGroupProps {
   flattenedCategories: readonly FlattenedCategoryItem[];
-  isCreatingCategory: boolean;
-  newCategoryName: string;
-  categoryCreateStatus: LibraryAsyncStatus;
-  categoryCreateError: string | null;
-  newCategoryInputRef: React.RefObject<HTMLInputElement | null>;
-  onStartCreateCategory: () => void;
-  onCancelCreateCategory: () => void;
-  onNewCategoryNameChange: (name: string) => void;
-  onCreateCategorySubmit: (e: React.FormEvent) => void;
-
-  renamingCategoryId: string | null;
-  renameCategoryDraft: string;
-  categoryRenameStatus: LibraryAsyncStatus;
-  categoryRenameError: string | null;
-  onStartRenameCategory: (categoryId: string, currentName: string) => void;
-  onCancelRenameCategory: () => void;
-  onRenameCategoryDraftChange: (draft: string) => void;
-  onRenameCategorySubmit: (e: React.FormEvent, categoryId: string) => void;
-
-  pendingDeleteCategoryId: string | null;
-  isDeletingCategory: boolean;
-  categoryDeleteError: string | null;
-  onRequestDeleteCategory: (categoryId: string) => void;
-  onCancelDeleteCategory: (categoryId: string) => void;
-  onConfirmDeleteCategory: (categoryId: string, index: number) => void;
-
-  categoryListContainerRef: React.RefObject<HTMLDivElement | null>;
-  categoryItemRefs: React.MutableRefObject<Map<string, HTMLElement>>;
+  create: {
+    isCreating: boolean;
+    name: string;
+    status: LibraryAsyncStatus;
+    inputRef: React.RefObject<HTMLInputElement | null>;
+    onStart: () => void;
+    onCancel: () => void;
+    onNameChange: (name: string) => void;
+    onSubmit: (e: React.FormEvent) => void;
+  };
+  rename: {
+    renamingId: string | null;
+    draft: string;
+    status: LibraryAsyncStatus;
+    onStart: (categoryId: string, currentName: string) => void;
+    onCancel: () => void;
+    onDraftChange: (draft: string) => void;
+    onSubmit: (e: React.FormEvent, categoryId: string) => void;
+  };
+  remove: {
+    pendingId: string | null;
+    status: LibraryAsyncStatus;
+    onRequest: (categoryId: string) => void;
+    onCancel: (categoryId: string) => void;
+    onConfirm: (categoryId: string, index: number) => void;
+  };
+  listContainerRef: React.RefObject<HTMLDivElement | null>;
+  itemRefs: React.MutableRefObject<Map<string, HTMLElement>>;
   deleteTriggerRefs: React.MutableRefObject<Map<string, HTMLButtonElement>>;
 }
 
-function DefaultLibraryPathsList({
-  libraryPaths,
-  isMutating,
-  isScanning,
-  strings,
-  pathListContainerRef,
-  pathItemRefs,
-  onOpenPath,
-  onChangePath,
-  onRemovePath,
-}: SettingsLibraryPathsListProps): React.JSX.Element {
-  return (
-    <div
-      ref={pathListContainerRef}
-      tabIndex={-1}
-      className="library-paths-list"
-      aria-label="Configured library paths"
-    >
-      {libraryPaths.length === 0 ? (
-        <p className="empty-list-hint">
-          {strings.settings_paths_empty || 'No library directories configured.'}
-        </p>
-      ) : (
-        libraryPaths.map((dirPath) => {
-          const canRemove = libraryPaths.length > 1;
-          return (
-            <div
-              key={dirPath}
-              ref={(el) => {
-                if (el) {
-                  pathItemRefs.current.set(dirPath, el);
-                } else {
-                  pathItemRefs.current.delete(dirPath);
-                }
-              }}
-              tabIndex={-1}
-              className="library-path-entry"
-            >
-              <span className="library-path-icon" aria-hidden="true">
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                >
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                </svg>
-              </span>
-              <button
-                type="button"
-                className="library-path-link"
-                title={dirPath}
-                onClick={() => onOpenPath(dirPath)}
-              >
-                {dirPath}
-              </button>
-              <div className="library-path-actions">
-                <button
-                  type="button"
-                  className="library-path-action-btn change-btn"
-                  aria-label={`Change path ${dirPath}`}
-                  aria-disabled={isMutating || isScanning}
-                  style={isMutating || isScanning ? { pointerEvents: 'none' } : undefined}
-                  onClick={() => onChangePath(dirPath)}
-                >
-                  {strings.change || 'Change'}
-                </button>
-                <button
-                  type="button"
-                  className="library-path-action-btn remove-btn"
-                  aria-label={`Remove path ${dirPath}`}
-                  disabled={!canRemove}
-                  aria-disabled={!canRemove || isMutating || isScanning}
-                  style={
-                    !canRemove || isMutating || isScanning
-                      ? { pointerEvents: 'none' }
-                      : undefined
-                  }
-                  onClick={() => {
-                    if (canRemove) onRemovePath(dirPath);
-                  }}
-                >
-                  {strings.btn_remove || 'Remove'}
-                </button>
-              </div>
-            </div>
-          );
-        })
-      )}
-    </div>
-  );
+export interface SettingsLibraryTabProps {
+  language: string;
+  strings: LocaleStrings;
+  exposeBetaOptions?: boolean;
+  electronAPI?: ElectronAPI;
+  onShowToast?: (message: string) => void;
+  paths: SettingsLibraryPathsGroupProps;
+  display: SettingsLibraryDisplayGroupProps;
+  categories: SettingsLibraryCategoriesGroupProps;
 }
 
 function MaxDepthStepper({
@@ -299,60 +224,84 @@ function MaxDepthStepper({
 export function SettingsLibraryTab({
   language,
   strings,
-  libraryPaths,
-  folderAliases,
-  targetPlatform,
   exposeBetaOptions = false,
-  locationDisplayMode,
-  titleDisplayMode,
-  displayProductCodes,
-  maxDepth,
-  isUpdatingConfig,
-  onLocationDisplayModeChange,
-  onUpdateDisplayConfig,
-  onMaxDepthChange,
-  isMutating,
-  isScanning,
-  isAddingGame,
-  onAddLibraryPath,
-  onAddManualGame,
-  onOpenPath,
-  onChangePath,
-  onRemovePath,
-  onReorderPaths,
+  electronAPI,
   onShowToast,
-  pathListContainerRef,
-  pathItemRefs,
-  renderPathsList,
-  pathsListSlot,
-  flattenedCategories,
-  isCreatingCategory,
-  newCategoryName,
-  categoryCreateStatus,
-  categoryCreateError,
-  newCategoryInputRef,
-  onStartCreateCategory,
-  onCancelCreateCategory,
-  onNewCategoryNameChange,
-  onCreateCategorySubmit,
-  renamingCategoryId,
-  renameCategoryDraft,
-  categoryRenameStatus,
-  categoryRenameError,
-  onStartRenameCategory,
-  onCancelRenameCategory,
-  onRenameCategoryDraftChange,
-  onRenameCategorySubmit,
-  pendingDeleteCategoryId,
-  isDeletingCategory,
-  categoryDeleteError,
-  onRequestDeleteCategory,
-  onCancelDeleteCategory,
-  onConfirmDeleteCategory,
-  categoryListContainerRef,
-  categoryItemRefs,
-  deleteTriggerRefs,
+  paths,
+  display,
+  categories,
 }: SettingsLibraryTabProps): React.JSX.Element {
+  const {
+    libraryPaths,
+    folderAliases,
+    targetPlatform,
+    operationStatus,
+    onAddLibraryPath,
+    onAddManualGame,
+    onOpenPath,
+    onChangePath,
+    onRemovePath,
+    onReorderPaths,
+    pathListContainerRef,
+    pathItemRefs,
+    renderPathsList,
+    pathsListSlot,
+  } = paths;
+  const {
+    locationDisplayMode,
+    titleDisplayMode,
+    displayProductCodes,
+    maxDepth,
+    isUpdatingConfig,
+    onLocationDisplayModeChange,
+    onUpdateDisplayConfig,
+    onMaxDepthChange,
+  } = display;
+  const {
+    flattenedCategories,
+    create: {
+      isCreating: isCreatingCategory,
+      name: newCategoryName,
+      status: categoryCreateStatus,
+      inputRef: newCategoryInputRef,
+      onStart: onStartCreateCategory,
+      onCancel: onCancelCreateCategory,
+      onNameChange: onNewCategoryNameChange,
+      onSubmit: onCreateCategorySubmit,
+    },
+    rename: {
+      renamingId: renamingCategoryId,
+      draft: renameCategoryDraft,
+      status: categoryRenameStatus,
+      onStart: onStartRenameCategory,
+      onCancel: onCancelRenameCategory,
+      onDraftChange: onRenameCategoryDraftChange,
+      onSubmit: onRenameCategorySubmit,
+    },
+    remove: {
+      pendingId: pendingDeleteCategoryId,
+      status: categoryDeleteStatus,
+      onRequest: onRequestDeleteCategory,
+      onCancel: onCancelDeleteCategory,
+      onConfirm: onConfirmDeleteCategory,
+    },
+    listContainerRef: categoryListContainerRef,
+    itemRefs: categoryItemRefs,
+    deleteTriggerRefs,
+  } = categories;
+  const isMutating =
+    operationStatus.kind === 'mutating' || operationStatus.kind === 'adding-game';
+  const isAddingGame = operationStatus.kind === 'adding-game';
+  const isScanning = operationStatus.kind === 'scanning';
+  const isCategoryCreateSubmitting = categoryCreateStatus.status === 'submitting';
+  const categoryCreateError =
+    categoryCreateStatus.status === 'error' ? categoryCreateStatus.error : null;
+  const isCategoryRenameSubmitting = categoryRenameStatus.status === 'submitting';
+  const categoryRenameError =
+    categoryRenameStatus.status === 'error' ? categoryRenameStatus.error : null;
+  const isDeletingCategory = categoryDeleteStatus.status === 'submitting';
+  const categoryDeleteError =
+    categoryDeleteStatus.status === 'error' ? categoryDeleteStatus.error : null;
   const [isHiddenItemsOpen, setIsHiddenItemsOpen] = useState(false);
   const pathsListProps: SettingsLibraryPathsListProps = {
     libraryPaths,
@@ -452,6 +401,7 @@ export function SettingsLibraryTab({
         onClose={() => setIsHiddenItemsOpen(false)}
         strings={strings}
         onShowToast={onShowToast}
+        electronAPI={electronAPI}
       />
 
       <div className="setting-item">
@@ -609,21 +559,21 @@ export function SettingsLibraryTab({
             <button
               type="submit"
               className="small-btn"
-              aria-disabled={categoryCreateStatus === 'submitting'}
+              aria-disabled={isCategoryCreateSubmitting}
               style={
-                categoryCreateStatus === 'submitting'
+                isCategoryCreateSubmitting
                   ? { pointerEvents: 'none', opacity: 0.6 }
                   : undefined
               }
             >
-              {categoryCreateStatus === 'submitting' ? 'Saving...' : 'Create'}
+              {isCategoryCreateSubmitting ? 'Saving...' : 'Create'}
             </button>
             <button
               type="button"
               className="small-btn secondary-btn"
-              aria-disabled={categoryCreateStatus === 'submitting'}
+              aria-disabled={isCategoryCreateSubmitting}
               onClick={() => {
-                if (categoryCreateStatus === 'submitting') return;
+                if (isCategoryCreateSubmitting) return;
                 onCancelCreateCategory();
               }}
             >
@@ -679,21 +629,21 @@ export function SettingsLibraryTab({
                     <button
                       type="submit"
                       className="small-btn"
-                      aria-disabled={categoryRenameStatus === 'submitting'}
+                      aria-disabled={isCategoryRenameSubmitting}
                       style={
-                        categoryRenameStatus === 'submitting'
+                        isCategoryRenameSubmitting
                           ? { pointerEvents: 'none', opacity: 0.6 }
                           : undefined
                       }
                     >
-                      {categoryRenameStatus === 'submitting' ? 'Saving...' : 'Save'}
+                      {isCategoryRenameSubmitting ? 'Saving...' : 'Save'}
                     </button>
                     <button
                       type="button"
                       className="small-btn secondary-btn"
-                      aria-disabled={categoryRenameStatus === 'submitting'}
+                      aria-disabled={isCategoryRenameSubmitting}
                       onClick={() => {
-                        if (categoryRenameStatus === 'submitting') return;
+                        if (isCategoryRenameSubmitting) return;
                         onCancelRenameCategory();
                       }}
                     >

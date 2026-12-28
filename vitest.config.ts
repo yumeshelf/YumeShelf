@@ -13,7 +13,8 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'renderer',
-          include: ['src/renderer/**/*.{test,spec}.{ts,tsx}'],
+          include: ['src/renderer/**/*.{test,spec}.{ts,tsx}', 'src/*.{test,spec}.{ts,tsx}'],
+          exclude: ['src/main.{test,spec}.{ts,tsx}', 'src/preload.{test,spec}.{ts,tsx}'],
           environment: 'happy-dom',
           setupFiles: [path.resolve(__dirname, 'vitest.setup.renderer.ts')],
           globals: true,

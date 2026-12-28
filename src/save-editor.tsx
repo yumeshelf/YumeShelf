@@ -6,6 +6,7 @@ import type { ObservableSaveEditorStore } from './renderer/save-editor/store/sav
 import type { ElectronAPI } from './shared/types/ipc';
 import { registerGlobalErrorSanitizer, sanitizeUserPaths } from './shared/path-sanitizer';
 import { applyTheme } from './renderer/utils/theme';
+import { migrateUiPreferences } from './renderer/state/ui-storage-migrations';
 
 declare global {
   interface Window {
@@ -17,7 +18,6 @@ declare global {
 export interface StandaloneMountOptions {
   electronAPI?: ElectronAPI;
   store?: ObservableSaveEditorStore;
-  controllerFactory?: () => unknown;
 }
 
 /**
@@ -39,9 +39,13 @@ export async function mountStandaloneSaveEditor(
     typeof document !== 'undefined' && document.body
       ? document.body.classList.contains('standalone-save-editor')
       : false;
+  const storage = typeof window !== 'undefined' && window.localStorage ? window.localStorage : undefined;
+  if (storage) {
+    migrateUiPreferences(storage);
+  }
   if (typeof document !== 'undefined' && document.body) {
     document.body.classList.add('standalone-save-editor');
-    applyTheme(undefined, typeof window !== 'undefined' ? window.localStorage : undefined);
+    applyTheme(undefined, storage);
   }
   const unbindSanitizer = registerGlobalErrorSanitizer(window, '[SaveEditor]');
 

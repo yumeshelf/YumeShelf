@@ -690,6 +690,29 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       });
       expect(updateLibraryConfig).toHaveBeenCalledWith({ autoAllowLargeSaves: true });
       expect(onRetryLoad).toHaveBeenCalledTimes(2);
+
+      // 3. updateLibraryConfig rejection logs sanitized structured console.warn without raw username
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const pathErr = new Error('EPERM writing C:\\Users\\AliceSecret\\config.json');
+      pathErr.stack = 'Error: EPERM writing C:\\Users\\AliceSecret\\config.json\n    at C:\\Users\\AliceSecret\\main.js:1:1';
+      updateLibraryConfig.mockRejectedValueOnce(pathErr);
+      try {
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }));
+        });
+        expect(warnSpy).toHaveBeenCalledWith(
+          '[SaveEditorContent] Failed to persist autoAllowLargeSaves setting:',
+          expect.objectContaining({
+            gameKey: 'game-1',
+            error: expect.stringContaining('<USER_DIR>'),
+            stack: expect.stringContaining('<USER_DIR>'),
+          })
+        );
+        const serialized = JSON.stringify(warnSpy.mock.calls[0]);
+        expect(serialized).not.toContain('AliceSecret');
+      } finally {
+        warnSpy.mockRestore();
+      }
   });
 
   it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (40 section / 64 boolean / 104 number row + 16px gap) and getItemKey', () => {

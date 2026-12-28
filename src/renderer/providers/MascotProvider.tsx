@@ -19,7 +19,6 @@ import {
   applyBonkTransition,
   applyReturnFromHideAndSeek,
   applyStage1Complete,
-  createMascotAudioPlayer,
   getNextShuffledIndex,
   normalizeHideAndSeekMode,
   normalizeMascotScale,
@@ -36,6 +35,7 @@ import {
   type MascotSoundKey,
   type MascotTimingConfig,
 } from '../mascot/mascot-domain';
+import { createMascotAudioPlayer } from '../mascot/mascot-audio';
 import type { UiStorageAdapter } from '../state/ui-runtime-state';
 
 export const MAX_BONK_PARTICLES = 16;
