@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { normalizeBergamotConcurrency } from '@yumeshelf/translator';
 import type { TranslationErrorCode, TranslationProviderId } from '@yumeshelf/translator/types';
 import type {
   ElectronAPI,
@@ -14,6 +13,20 @@ import { BergamotModelPanel } from './BergamotModelPanel';
 import { SettingInfoTooltip } from './SettingInfoTooltip';
 import { MarqueeSelect, type MarqueeSelectOption } from '../MarqueeSelect';
 import { useBergamotModels, type UseBergamotModelsResult } from './useBergamotModels';
+
+const BERGAMOT_DEFAULT_CONCURRENCY = 1;
+const BERGAMOT_MIN_CONCURRENCY = 1;
+const BERGAMOT_MAX_CONCURRENCY = 4;
+
+function normalizeBergamotConcurrency(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return BERGAMOT_DEFAULT_CONCURRENCY;
+  }
+  const truncated = Math.trunc(value);
+  if (truncated < BERGAMOT_MIN_CONCURRENCY) return BERGAMOT_MIN_CONCURRENCY;
+  if (truncated > BERGAMOT_MAX_CONCURRENCY) return BERGAMOT_MAX_CONCURRENCY;
+  return truncated;
+}
 
 export interface SettingsSaveEditorTabProps {
   strings: LocaleStrings;
