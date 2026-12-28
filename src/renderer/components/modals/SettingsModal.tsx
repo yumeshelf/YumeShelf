@@ -38,6 +38,7 @@ import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { AppUpdatesMode, LanguagePackUpdatesMode } from '../../../shared/types/game';
 import type { LibraryConfig } from '../../types/game';
 import { applyTheme } from '../../utils/theme';
+import { clearIconUrlCache } from '../GameIcon';
 import { AboutContent, DISCORD_INVITE_URL } from './AboutContent';
 import { Modal } from './Modal';
 import { SettingsAddonsTab } from './SettingsAddonsTab';
@@ -588,6 +589,7 @@ export function SettingsModal({
       const resolvedConfig = checkedConfig ?? updatedConfig;
       if (rescanTokenRef.current === token) {
         store.setCurrentLibraryConfig(resolvedConfig);
+        clearIconUrlCache();
         store.setAllGames(
           annotateGamesForDisplay(
             games,
@@ -640,6 +642,7 @@ export function SettingsModal({
         ]);
         store.setCurrentLibraryConfig(updatedConfig);
         store.setCategoryTree(tree);
+        clearIconUrlCache();
         store.setAllGames(
           annotateGamesForDisplay(
             games,
@@ -675,6 +678,7 @@ export function SettingsModal({
         ]);
         store.setCurrentLibraryConfig(updatedConfig);
         store.setCategoryTree(tree);
+        clearIconUrlCache();
         store.setAllGames(
           annotateGamesForDisplay(
             games,

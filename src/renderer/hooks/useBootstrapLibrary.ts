@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { ElectronAPI } from '../../shared/types/ipc';
+import { clearIconUrlCache } from '../components/GameIcon';
 import { LibraryStoreContext } from '../context/LibraryStateContext';
 import type { CategoryNode } from '../domain/category-tree';
 import { annotateGamesForDisplay } from '../game-annotations';
@@ -178,6 +179,7 @@ export function useBootstrapLibrary(
       const annotatedGames = annotateGamesForDisplay(rawGames, resolvedConfig ?? '', locationDisplayMode);
       resolvedStore.setCurrentLibraryConfig(resolvedConfig);
       resolvedStore.setCategoryTree(rawTree);
+      clearIconUrlCache();
       resolvedStore.setAllGames(annotatedGames);
       setBootstrapState((prev) =>
         prev.status === 'success'
