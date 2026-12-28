@@ -97,6 +97,7 @@ function renderTab(
       onTestTranslationProvider={onTestTranslationProvider}
       onClearTranslationCache={onClearTranslationCache}
       onShowToast={onShowToast}
+      onDirtyChange={overrides.onDirtyChange}
     />
   );
 
@@ -996,6 +997,10 @@ describe('SettingsSaveEditorTab', () => {
       });
 
       // Save refreshes runtimeStatus when provider === 'bergamot'
+      fireEvent.change(
+        document.getElementById('save-editor-bergamot-concurrency-select') as HTMLSelectElement,
+        { target: { value: '2' } }
+      );
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       });
@@ -1541,6 +1546,133 @@ describe('SettingsSaveEditorTab', () => {
       // Switching away hides selector and hint again
       selectTranslationProvider('google-v2');
       assertHidden();
+    });
+
+    it('keeps Save aria-disabled (not native disabled) when clean, enables on active-provider edit, and disables on revert or save', async () => {
+      const onDirtyChange = vi.fn();
+      const onSaveTranslationConfig = vi.fn().mockImplementation(async (payload) => ({
+        config: {
+          provider: payload.provider ?? 'azure',
+          azure: payload.azure ?? { region: 'eastus' },
+        },
+        persistenceMode: 'os-keychain' as const,
+        configured: { azure: true, deepl: false, openai: false },
+      }));
+
+      const { rerender, api, onTestTranslationProvider, onClearTranslationCache, onShowToast, onUpdateDisplayConfig } =
+        renderTab({
+          translationConfigStatus: {
+            config: { provider: 'azure', azure: { region: 'eastus' } },
+            persistenceMode: 'os-keychain',
+            configured: { azure: true, deepl: false, openai: false },
+          },
+          onSaveTranslationConfig,
+          onDirtyChange,
+        });
+
+      const saveBtn = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(saveBtn.disabled).toBe(false);
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+      // Clicking clean Save is a no-op
+      fireEvent.click(saveBtn);
+      expect(onSaveTranslationConfig).not.toHaveBeenCalled();
+
+      // Trailing/leading whitespace matching saved value remains clean
+      const regionInput = document.getElementById('save-editor-azure-region') as HTMLInputElement;
+      fireEvent.change(regionInput, { target: { value: '  eastus  ' } });
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+      // Mutating active provider field enables Save
+      fireEvent.change(regionInput, { target: { value: 'westus2' } });
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('false');
+      expect(saveBtn.disabled).toBe(false);
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+      // Reverting back disables Save again
+      fireEvent.change(regionInput, { target: { value: 'eastus' } });
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+      // Typing an active BYOK key enables Save; saving clears draft and disables Save again
+      const keyInput = document.getElementById('save-editor-azure-key') as HTMLInputElement;
+      fireEvent.change(keyInput, { target: { value: 'sk-new-key' } });
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('false');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+      await act(async () => {
+        fireEvent.click(saveBtn);
+      });
+      await waitFor(() => {
+        expect(onSaveTranslationConfig).toHaveBeenCalledWith({
+          provider: 'azure',
+          azure: { region: 'eastus' },
+          apiKey: 'sk-new-key',
+        });
+      });
+
+      rerender(
+        <SettingsSaveEditorTab
+          strings={DEFAULT_STRINGS}
+          isOpen={true}
+          electronAPI={api}
+          autoAllowLargeSaves={false}
+          isUpdatingConfig={false}
+          translationConfigStatus={{
+            config: { provider: 'azure', azure: { region: 'eastus' } },
+            persistenceMode: 'os-keychain',
+            configured: { azure: true, deepl: false, openai: false },
+          }}
+          cacheStats={{ totalEntries: 12, totalBytes: 512, languages: {} }}
+          onUpdateDisplayConfig={onUpdateDisplayConfig}
+          onSaveTranslationConfig={onSaveTranslationConfig}
+          onTestTranslationProvider={onTestTranslationProvider}
+          onClearTranslationCache={onClearTranslationCache}
+          onShowToast={onShowToast}
+          onDirtyChange={onDirtyChange}
+        />
+      );
+
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it('keeps Save disabled while reporting onDirtyChange=true when an inactive provider has an unsubmitted BYOK key draft', () => {
+      const onDirtyChange = vi.fn();
+      const onSaveTranslationConfig = vi.fn();
+
+      renderTab({
+        translationConfigStatus: {
+          config: { provider: 'google-gtx' },
+          persistenceMode: 'os-keychain',
+          configured: { azure: false, deepl: false, openai: false },
+        },
+        onSaveTranslationConfig,
+        onDirtyChange,
+      });
+
+      const saveBtn = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+      // Switch to azure and enter a key draft
+      selectTranslationProvider('azure');
+      fireEvent.change(document.getElementById('save-editor-azure-key') as HTMLInputElement, {
+        target: { value: 'draft-azure-secret' },
+      });
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('false');
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+      // Switch back to saved provider google-gtx -> Save is disabled, but dirty stays true
+      selectTranslationProvider('google-gtx');
+      expect(saveBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(saveBtn.disabled).toBe(false);
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+      fireEvent.click(saveBtn);
+      expect(onSaveTranslationConfig).not.toHaveBeenCalled();
     });
   });
 });

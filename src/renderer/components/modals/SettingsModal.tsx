@@ -203,6 +203,8 @@ export function SettingsModal({
   const [translationConfigStatus, setTranslationConfigStatus] =
     useState<SaveEditorTranslationConfigStatus | null>(null);
   const [cacheStats, setCacheStats] = useState<TranslationCacheStats | null>(null);
+  const [isSaveEditorDirty, setIsSaveEditorDirty] = useState(false);
+  const [showUnsavedPrompt, setShowUnsavedPrompt] = useState(false);
 
   // General / Interface preferences
   const [theme, setTheme] = useState<string>(() => resolvedStorage?.getItem('yumeshelf_theme') || 'system');
@@ -243,6 +245,8 @@ export function SettingsModal({
   useEffect(() => {
     if (!isOpen) {
       setAppUpdateCheckStatus({ kind: 'idle' });
+      setShowUnsavedPrompt(false);
+      setIsSaveEditorDirty(false);
     }
   }, [isOpen]);
 
@@ -1307,10 +1311,29 @@ export function SettingsModal({
     }
   };
 
+  const handleRequestClose = useCallback(() => {
+    if (isSaveEditorDirty) {
+      setShowUnsavedPrompt(true);
+      return;
+    }
+    onClose();
+  }, [isSaveEditorDirty, onClose]);
+
+  const handleKeepEditing = useCallback(() => {
+    setShowUnsavedPrompt(false);
+  }, []);
+
+  const handleDiscardAndClose = useCallback(() => {
+    setShowUnsavedPrompt(false);
+    setIsSaveEditorDirty(false);
+    onClose();
+  }, [onClose]);
+
   return (
+    <>
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleRequestClose}
       modalType="settings"
       id="settings-modal"
       className="settings-overlay"
@@ -1556,6 +1579,7 @@ export function SettingsModal({
                 onTestTranslationProvider={handleTestTranslationProvider}
                 onClearTranslationCache={handleClearTranslationCache}
                 onShowToast={showToast}
+                onDirtyChange={setIsSaveEditorDirty}
               />
             </section>
 
@@ -1670,5 +1694,28 @@ export function SettingsModal({
         </Modal.Body>
       </div>
     </Modal>
+    <Modal
+      isOpen={showUnsavedPrompt}
+      onClose={handleKeepEditing}
+      title={strings.save_editor_unsaved_title || 'Unsaved Changes'}
+      fallbackFocusRef={fallbackFocusRef}
+    >
+      <Modal.Header>{strings.save_editor_unsaved_title || 'Unsaved Changes'}</Modal.Header>
+      <Modal.Body>
+        <p>
+          {strings.setting_save_editor_unsaved_confirm ||
+            'You have unsaved Save Editor translation changes. Discard them and close Settings?'}
+        </p>
+      </Modal.Body>
+      <Modal.Footer>
+        <button type="button" className="secondary-btn" onClick={handleKeepEditing}>
+          {strings.setting_save_editor_keep_editing || 'Keep Editing'}
+        </button>
+        <button type="button" className="danger-btn" onClick={handleDiscardAndClose}>
+          {strings.setting_save_editor_discard_and_close || 'Discard & Close'}
+        </button>
+      </Modal.Footer>
+    </Modal>
+    </>
   );
 }
