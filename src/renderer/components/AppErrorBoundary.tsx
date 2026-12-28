@@ -10,22 +10,25 @@ export interface AppErrorBoundaryProps {
   onReset?: () => void;
 }
 
+export type AppErrorBoundaryCopyStatus = 'idle' | 'copied' | 'failed';
+
+export type AppErrorBoundaryStatus =
+  | { readonly kind: 'healthy' }
+  | {
+      readonly kind: 'error';
+      readonly error: Error;
+      readonly errorInfo: ErrorInfo | null;
+      readonly copyStatus: AppErrorBoundaryCopyStatus;
+    };
+
 export interface AppErrorBoundaryState {
-  hasError: boolean;
-  error: Error | null;
-  errorInfo: ErrorInfo | null;
-  isCopied: boolean;
-  copyFailed: boolean;
-  appVersion: string | null;
+  readonly status: AppErrorBoundaryStatus;
+  readonly appVersion: string | null;
 }
 
 export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
   state: AppErrorBoundaryState = {
-    hasError: false,
-    error: null,
-    errorInfo: null,
-    isCopied: false,
-    copyFailed: false,
+    status: { kind: 'healthy' },
     appVersion: this.props.appVersion ?? null,
   };
   private isComponentMounted = false;
@@ -34,7 +37,14 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   static getDerivedStateFromError(error: unknown): Partial<AppErrorBoundaryState> {
     const normalizedError =
       error instanceof Error ? error : new Error(String(error || 'Unknown render error'));
-    return { hasError: true, error: normalizedError };
+    return {
+      status: {
+        kind: 'error',
+        error: normalizedError,
+        errorInfo: null,
+        copyStatus: 'idle',
+      },
+    };
   }
 
   componentDidMount(): void {
@@ -63,7 +73,14 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    this.setState({ errorInfo });
+    this.setState((prev) => ({
+      status: {
+        kind: 'error',
+        error: prev.status.kind === 'error' ? prev.status.error : error,
+        errorInfo,
+        copyStatus: prev.status.kind === 'error' ? prev.status.copyStatus : 'idle',
+      },
+    }));
     console.error('[AppErrorBoundary] Uncaught renderer error:', {
       message: sanitizeUserPaths(error.message),
       stack: sanitizeUserPaths(error.stack || ''),
@@ -72,19 +89,19 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
     });
   }
 
+  private setCopyStatus(copyStatus: AppErrorBoundaryCopyStatus): void {
+    this.setState((prev) =>
+      prev.status.kind === 'error' ? { status: { ...prev.status, copyStatus } } : null
+    );
+  }
+
   handleReset = (): void => {
     if (this.copyTimeoutId) {
       clearTimeout(this.copyTimeoutId);
       this.copyTimeoutId = null;
     }
     if (this.isComponentMounted) {
-      this.setState({
-        hasError: false,
-        error: null,
-        errorInfo: null,
-        isCopied: false,
-        copyFailed: false,
-      });
+      this.setState({ status: { kind: 'healthy' } });
     }
     this.props.onReset?.();
     if (typeof document !== 'undefined') {
@@ -112,10 +129,10 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
         if (this.copyTimeoutId) {
           clearTimeout(this.copyTimeoutId);
         }
-        this.setState({ isCopied: true, copyFailed: false });
+        this.setCopyStatus('copied');
         this.copyTimeoutId = setTimeout(() => {
           if (!this.isComponentMounted) return;
-          this.setState({ isCopied: false });
+          this.setCopyStatus('idle');
           this.copyTimeoutId = null;
         }, 2000);
       }
@@ -128,10 +145,10 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
         if (this.copyTimeoutId) {
           clearTimeout(this.copyTimeoutId);
         }
-        this.setState({ copyFailed: true, isCopied: false });
+        this.setCopyStatus('failed');
         this.copyTimeoutId = setTimeout(() => {
           if (!this.isComponentMounted) return;
-          this.setState({ copyFailed: false });
+          this.setCopyStatus('idle');
           this.copyTimeoutId = null;
         }, 3000);
       }
@@ -139,7 +156,9 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   };
 
   formatDiagnosticReport(): string {
-    const { error, errorInfo, appVersion } = this.state;
+    const { status, appVersion } = this.state;
+    const error = status.kind === 'error' ? status.error : null;
+    const errorInfo = status.kind === 'error' ? status.errorInfo : null;
     const causeChain = error?.cause ? extractSanitizedCauseChain(error.cause) : [];
     const raw = JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -154,8 +173,8 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   }
 
   render(): ReactNode {
-    if (this.state.hasError) {
-      const activeError = this.state.error ?? new Error('Unknown render error');
+    if (this.state.status.kind === 'error') {
+      const { error: activeError, copyStatus } = this.state.status;
       if (this.props.fallback) {
         return this.props.fallback(activeError, this.handleReset);
       }
@@ -176,9 +195,9 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
                 onClick={this.handleCopyDiagnostic}
                 aria-live="polite"
               >
-                {this.state.isCopied
+                {copyStatus === 'copied'
                   ? 'Copied to Clipboard!'
-                  : this.state.copyFailed
+                  : copyStatus === 'failed'
                     ? 'Clipboard Access Denied (Select Text Below)'
                     : 'Copy Error'}
               </button>

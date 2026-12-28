@@ -176,15 +176,22 @@ describe('AppErrorBoundary', () => {
     expect(screen.getByRole('button', { name: 'Copy Error' })).toBeTruthy();
   });
 
-  it('resets error state on Retry and restores focus to #react-root', () => {
+  it('resets error state on Retry and restores focus to #react-root', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
     const rootDiv = document.createElement('div');
     rootDiv.id = 'react-root';
     rootDiv.tabIndex = -1;
     document.body.appendChild(rootDiv);
 
     const onReset = vi.fn();
+    let setThrowFn!: (v: boolean) => void;
     function Harness() {
       const [shouldThrow, setShouldThrow] = useState(true);
+      setThrowFn = setShouldThrow;
       return (
         <AppErrorBoundary
           onReset={() => {
@@ -200,10 +207,21 @@ describe('AppErrorBoundary', () => {
     render(<Harness />, { container: rootDiv });
     expect(screen.getByRole('alert')).toBeTruthy();
 
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy Error' }));
+    });
+    expect(screen.getByRole('button', { name: 'Copied to Clipboard!' })).toBeTruthy();
+
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onReset).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Recovered UI')).toBeTruthy();
     expect(document.activeElement).toBe(rootDiv);
+
+    // Subsequent error starts cleanly with copyStatus === 'idle'
+    act(() => {
+      setThrowFn(true);
+    });
+    expect(screen.getByRole('button', { name: 'Copy Error' })).toBeTruthy();
 
     document.body.removeChild(rootDiv);
   });
