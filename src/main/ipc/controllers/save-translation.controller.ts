@@ -1,4 +1,6 @@
 import {
+    BERGAMOT_MAX_CONCURRENCY,
+    BERGAMOT_MIN_CONCURRENCY,
     TranslationError,
     VALID_TRANSLATION_PROVIDERS,
     redactSecrets,
@@ -164,8 +166,22 @@ function parseTranslationConfigPatch(
             }
             idleTimeoutMs = payload.bergamot.idleTimeoutMs;
         }
+        let concurrency: number | undefined;
+        if (payload.bergamot.concurrency !== undefined) {
+            const rawConcurrency = payload.bergamot.concurrency;
+            if (
+                typeof rawConcurrency !== 'number' ||
+                !Number.isInteger(rawConcurrency) ||
+                rawConcurrency < BERGAMOT_MIN_CONCURRENCY ||
+                rawConcurrency > BERGAMOT_MAX_CONCURRENCY
+            ) {
+                throw new Error('invalid-payload');
+            }
+            concurrency = rawConcurrency;
+        }
         bergamot = {
             ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+            ...(concurrency !== undefined ? { concurrency } : {}),
         };
     }
 

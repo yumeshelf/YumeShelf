@@ -85,11 +85,14 @@ function partitionIntoChunks(items: readonly string[], limits: ProviderBatchLimi
   const maxEncodedBytes = limits.maxEncodedBytesPerBatch;
 
   for (const bucketItems of buckets.values()) {
+    const orderedItems = limits.sortByLength
+      ? [...bucketItems].sort((a, b) => a.length - b.length)
+      : bucketItems;
     let current: string[] = [];
     let currentChars = 0;
     let currentEncodedBytes = 0;
 
-    for (const item of bucketItems) {
+    for (const item of orderedItems) {
       const itemChars = item.length;
       const itemEncodedBytes = maxEncodedBytes !== undefined ? encodeURIComponent(item).length : 0;
       const sepChars = current.length > 0 ? 1 : 0;

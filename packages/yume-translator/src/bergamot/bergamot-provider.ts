@@ -1,3 +1,7 @@
+import {
+  BERGAMOT_DEFAULT_CONCURRENCY,
+  normalizeBergamotConcurrency,
+} from '../config-normalizer.js';
 import { TranslationError } from '../errors.js';
 import type { ProviderBatchLimits, TranslationProvider } from '../types.js';
 import {
@@ -190,17 +194,30 @@ export function detectBergamotSourceLang(
   return detectLatinSourceLang(sample, installedSet);
 }
 
+const BASE_BERGAMOT_LIMITS: Omit<ProviderBatchLimits, 'maxConcurrency'> = {
+  maxItemsPerBatch: 32,
+  maxCharsPerBatch: 4_000,
+  maxItemLength: 1_000,
+  sortByLength: true,
+  interChunkDelayMs: 0,
+  maxRetries429: 0,
+  maxRetriesTransient: 0,
+};
+
 export class BergamotTranslationProvider implements TranslationProvider {
   readonly id = 'bergamot' as const;
-  readonly limits: ProviderBatchLimits = {
-    maxItemsPerBatch: 32,
-    maxCharsPerBatch: 4_000,
-    maxItemLength: 1_000,
-    maxConcurrency: 1,
-    interChunkDelayMs: 0,
-    maxRetries429: 0,
-    maxRetriesTransient: 0,
-  };
+  #maxConcurrency = BERGAMOT_DEFAULT_CONCURRENCY;
+
+  get limits(): ProviderBatchLimits {
+    return {
+      ...BASE_BERGAMOT_LIMITS,
+      maxConcurrency: this.#maxConcurrency,
+    };
+  }
+
+  setMaxConcurrency(concurrency: number): void {
+    this.#maxConcurrency = normalizeBergamotConcurrency(concurrency);
+  }
 
   readonly #modelManager: Pick<BergamotModelManager, 'listModels' | 'getInstalledModelFiles'>;
   readonly #workerHost: Pick<BergamotWorkerHost, 'ensureReady' | 'translate'>;

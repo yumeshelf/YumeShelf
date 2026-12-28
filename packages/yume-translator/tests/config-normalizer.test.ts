@@ -1,10 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BERGAMOT_DEFAULT_CONCURRENCY,
   BERGAMOT_DEFAULT_IDLE_TIMEOUT_MS,
+  BERGAMOT_MAX_CONCURRENCY,
   BERGAMOT_MAX_IDLE_TIMEOUT_MS,
+  BERGAMOT_MIN_CONCURRENCY,
   BERGAMOT_MIN_IDLE_TIMEOUT_MS,
   VALID_TRANSLATION_PROVIDERS,
+  normalizeBergamotConcurrency,
   normalizeSaveEditorTranslationConfig,
 } from '../dist/index.js';
 import type { TranslationProviderId } from '../dist/index.js';
@@ -107,6 +111,67 @@ describe('config-normalizer (@yumeshelf/translator)', () => {
         bergamot: { idleTimeoutMs: 120_000.9 },
       }),
       { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000 } }
+    );
+  });
+
+  it('omits bergamot.concurrency when undefined and clamps/truncates valid and invalid values', () => {
+    assert.equal(BERGAMOT_DEFAULT_CONCURRENCY, 1);
+    assert.equal(BERGAMOT_MIN_CONCURRENCY, 1);
+    assert.equal(BERGAMOT_MAX_CONCURRENCY, 4);
+
+    assert.equal(normalizeBergamotConcurrency(undefined), 1);
+    assert.equal(normalizeBergamotConcurrency(null), 1);
+    assert.equal(normalizeBergamotConcurrency('2'), 1);
+    assert.equal(normalizeBergamotConcurrency(Number.NaN), 1);
+    assert.equal(normalizeBergamotConcurrency(Number.POSITIVE_INFINITY), 1);
+    assert.equal(normalizeBergamotConcurrency(Number.NEGATIVE_INFINITY), 1);
+    assert.equal(normalizeBergamotConcurrency(0), 1);
+    assert.equal(normalizeBergamotConcurrency(-1), 1);
+    assert.equal(normalizeBergamotConcurrency(2.7), 2);
+    assert.equal(normalizeBergamotConcurrency(4), 4);
+    assert.equal(normalizeBergamotConcurrency(99), 4);
+
+    const omitted = normalizeSaveEditorTranslationConfig({
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 120_000 },
+    });
+    assert.deepEqual(omitted, { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000 } });
+    assert.equal('concurrency' in omitted.bergamot!, false);
+
+    assert.deepEqual(
+      normalizeSaveEditorTranslationConfig({
+        provider: 'bergamot',
+        bergamot: { idleTimeoutMs: 120_000, concurrency: 0 },
+      }),
+      { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000, concurrency: 1 } }
+    );
+    assert.deepEqual(
+      normalizeSaveEditorTranslationConfig({
+        provider: 'bergamot',
+        bergamot: { idleTimeoutMs: 120_000, concurrency: -1 },
+      }),
+      { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000, concurrency: 1 } }
+    );
+    assert.deepEqual(
+      normalizeSaveEditorTranslationConfig({
+        provider: 'bergamot',
+        bergamot: { idleTimeoutMs: 120_000, concurrency: 2.7 },
+      }),
+      { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000, concurrency: 2 } }
+    );
+    assert.deepEqual(
+      normalizeSaveEditorTranslationConfig({
+        provider: 'bergamot',
+        bergamot: { idleTimeoutMs: 120_000, concurrency: 99 },
+      }),
+      { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000, concurrency: 4 } }
+    );
+    assert.deepEqual(
+      normalizeSaveEditorTranslationConfig({
+        provider: 'bergamot',
+        bergamot: { idleTimeoutMs: 120_000, concurrency: Number.NaN },
+      }),
+      { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000, concurrency: 1 } }
     );
   });
 

@@ -427,4 +427,50 @@ describe('TranslationPipeline', () => {
     await pipeline.translateBatch(['鸡腿肉'], { targetLang: 'zh-CN' });
     assert.equal(store.get('zh-CN')?.get('鸡腿肉'), '鸡腿肉');
   });
+
+  it('sorts entries ascending by UTF-16 length within each ScriptBucket when sortByLength is true and preserves exact key/cache mapping', async () => {
+    const receivedChunks: string[][] = [];
+    const { cache, store } = createMemoryCache();
+    const provider: TranslationProvider = {
+      id: 'bergamot',
+      limits: {
+        ...DEFAULT_LIMITS,
+        maxItemsPerBatch: 2,
+        sortByLength: true,
+      },
+      async translateChunk(texts) {
+        receivedChunks.push([...texts]);
+        return texts.map((t) => `tr:${t}`);
+      },
+      async testConnection() {
+        return { ok: true, latencyMs: 1 };
+      },
+    };
+
+    const pipeline = new TranslationPipeline({ provider, cache });
+    const inputs = [
+      'A very long Latin phrase',
+      'Hi',
+      'Medium text',
+      '这是一个很长的中文句子',
+      '短',
+      '中等长度',
+      'ローカル長い文字列',
+      'あ',
+    ];
+    const res = await pipeline.translateBatch(inputs, { targetLang: 'en' });
+
+    assert.deepEqual(receivedChunks, [
+      ['Hi', 'Medium text'],
+      ['A very long Latin phrase'],
+      ['短', '中等长度'],
+      ['这是一个很长的中文句子'],
+      ['あ', 'ローカル長い文字列'],
+    ]);
+
+    for (const input of inputs) {
+      assert.equal(res[input], `tr:${input}`);
+      assert.equal(store.get('en')?.get(input), `tr:${input}`);
+    }
+  });
 });

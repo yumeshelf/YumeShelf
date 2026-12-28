@@ -346,6 +346,75 @@ describe('SaveEditorTranslationOrchestrator (@yumeshelf/translator)', () => {
     assert.deepEqual(recordedTimeouts, [120_000]);
   });
 
+  it('merges bergamot keys without clobbering, propagates concurrency on updateConfig/translateBatch, and skips mutation in testProvider', async () => {
+    const lib = createLibraryStateStub({
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 180_000, concurrency: 2 },
+    });
+    const cacheStub = createMemoryCacheStub();
+    const secretStore = createMemorySecretStore();
+    const hostConcurrencyCalls: number[] = [];
+    const providerConcurrencyCalls: number[] = [];
+
+    const orchestrator = createSaveEditorTranslationOrchestrator({
+      libraryState: lib.port,
+      secretStore,
+      translationCache: cacheStub.cache,
+      bergamotProvider: {
+        ...createStubProvider(),
+        setMaxConcurrency: (c: number) => providerConcurrencyCalls.push(c),
+      },
+      bergamotWorkerHost: {
+        setIdleTimeoutMs: () => {},
+        setConcurrency: (c: number) => hostConcurrencyCalls.push(c),
+      },
+    });
+
+    // Updating concurrency with explicit idleTimeoutMs: undefined preserves idleTimeoutMs
+    const s1 = await orchestrator.updateConfig({
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: undefined, concurrency: 4 },
+    });
+    assert.deepEqual(s1.config, {
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 180_000, concurrency: 4 },
+    });
+    assert.deepEqual(hostConcurrencyCalls, [4]);
+    assert.deepEqual(providerConcurrencyCalls, [4]);
+
+    // Updating idleTimeoutMs with explicit concurrency: undefined preserves concurrency
+    const s2 = await orchestrator.updateConfig({
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 240_000, concurrency: undefined },
+    });
+    assert.deepEqual(s2.config, {
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 240_000, concurrency: 4 },
+    });
+    assert.deepEqual(hostConcurrencyCalls, [4, 4]);
+    assert.deepEqual(providerConcurrencyCalls, [4, 4]);
+
+    // testProvider() with unsaved draft concurrency must NOT mutate live workerHost/provider
+    const testRes = await orchestrator.testProvider({
+      provider: 'bergamot',
+      bergamot: { concurrency: 1 },
+    });
+    assert.equal(testRes.ok, true);
+    assert.deepEqual(hostConcurrencyCalls, [4, 4]);
+    assert.deepEqual(providerConcurrencyCalls, [4, 4]);
+
+    // translateBatch applies current persisted concurrency
+    await orchestrator.translateBatch(['A'], 'en');
+    assert.deepEqual(hostConcurrencyCalls, [4, 4, 4]);
+    assert.deepEqual(providerConcurrencyCalls, [4, 4, 4]);
+
+    // Omitted bergamot.concurrency resets host/provider back to 1
+    await lib.port.updateLibraryConfig({ saveEditorTranslation: { provider: 'bergamot' } });
+    await orchestrator.translateBatch(['B'], 'en');
+    assert.deepEqual(hostConcurrencyCalls, [4, 4, 4, 1]);
+    assert.deepEqual(providerConcurrencyCalls, [4, 4, 4, 1]);
+  });
+
   it('defaults active config to google-v2 when library config omits saveEditorTranslation', async () => {
     const lib = createLibraryStateStub(undefined);
     const cacheStub = createMemoryCacheStub();

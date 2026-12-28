@@ -13,6 +13,10 @@ export const BERGAMOT_DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 export const BERGAMOT_MIN_IDLE_TIMEOUT_MS = 60_000;
 export const BERGAMOT_MAX_IDLE_TIMEOUT_MS = 3_600_000;
 
+export const BERGAMOT_DEFAULT_CONCURRENCY = 1;
+export const BERGAMOT_MIN_CONCURRENCY = 1;
+export const BERGAMOT_MAX_CONCURRENCY = 4;
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -24,6 +28,16 @@ function normalizeBergamotIdleTimeoutMs(value: unknown): number {
   return Math.min(
     BERGAMOT_MAX_IDLE_TIMEOUT_MS,
     Math.max(BERGAMOT_MIN_IDLE_TIMEOUT_MS, Math.trunc(value))
+  );
+}
+
+export function normalizeBergamotConcurrency(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return BERGAMOT_DEFAULT_CONCURRENCY;
+  }
+  return Math.min(
+    BERGAMOT_MAX_CONCURRENCY,
+    Math.max(BERGAMOT_MIN_CONCURRENCY, Math.trunc(value))
   );
 }
 
@@ -74,6 +88,9 @@ export function normalizeSaveEditorTranslationConfig(raw: unknown): SaveEditorTr
   if (isPlainObject(raw.bergamot)) {
     bergamot = {
       idleTimeoutMs: normalizeBergamotIdleTimeoutMs(raw.bergamot.idleTimeoutMs),
+      ...(raw.bergamot.concurrency !== undefined
+        ? { concurrency: normalizeBergamotConcurrency(raw.bergamot.concurrency) }
+        : {}),
     };
   }
 

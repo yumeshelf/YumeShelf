@@ -777,8 +777,22 @@ describe('BergamotTranslationProvider & FileTranslationCache integration', () =>
     const provider = new BergamotTranslationProvider({ modelManager, workerHost });
 
     assert.equal(provider.limits.maxConcurrency, 1);
+    assert.equal(provider.limits.sortByLength, true);
     assert.equal(provider.limits.interChunkDelayMs, 0);
     assert.ok(provider.limits.maxItemsPerBatch <= 50);
+
+    provider.setMaxConcurrency(3);
+    assert.equal(provider.limits.maxConcurrency, 3);
+    provider.setMaxConcurrency(99);
+    assert.equal(provider.limits.maxConcurrency, 4);
+    provider.setMaxConcurrency(0);
+    assert.equal(provider.limits.maxConcurrency, 1);
+    provider.setMaxConcurrency(2.8);
+    assert.equal(provider.limits.maxConcurrency, 2);
+    const snapshot = provider.limits as { maxConcurrency: number };
+    snapshot.maxConcurrency = 99;
+    assert.equal(provider.limits.maxConcurrency, 2);
+    provider.setMaxConcurrency(1);
 
     const controller = new AbortController();
     assert.deepEqual(
