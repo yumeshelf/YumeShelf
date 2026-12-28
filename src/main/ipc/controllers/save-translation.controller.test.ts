@@ -648,6 +648,60 @@ describe('SaveTranslationIpcController', () => {
         expect(updateConfig).not.toHaveBeenCalled();
     });
 
+    it('save-editor:update-translation-config accepts valid bergamot.concurrency 1..4 and rejects invalid values', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const updateConfig = vi.fn(async (patch: { provider?: string; bergamot?: unknown }) => ({
+            config: {
+                provider: patch.provider ?? 'bergamot',
+                ...(patch.bergamot ? { bergamot: patch.bergamot } : {}),
+            },
+            secretStatus: {
+                persistenceMode: 'os-keychain' as const,
+                configured: { azure: false, deepl: false, openai: false },
+            },
+        }));
+
+        const { handlers } = createTranslationHarness({
+            saveEditorTranslationOrchestrator: { updateConfig },
+        });
+        const handler = handlers.get('save-editor:update-translation-config')!;
+
+        for (const valid of [1, 2, 3, 4]) {
+            updateConfig.mockClear();
+            const res = (await handler({}, { provider: 'bergamot', bergamot: { concurrency: valid } })) as {
+                config: unknown;
+            };
+            expect(updateConfig).toHaveBeenCalledTimes(1);
+            expect(updateConfig).toHaveBeenCalledWith({
+                provider: 'bergamot',
+                bergamot: { concurrency: valid },
+            });
+            expect(res.config).toEqual({
+                provider: 'bergamot',
+                bergamot: { concurrency: valid },
+            });
+        }
+
+        updateConfig.mockClear();
+        for (const invalid of [
+            0,
+            -0,
+            -1,
+            5,
+            1.5,
+            '2',
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            Number.NEGATIVE_INFINITY,
+            null,
+        ]) {
+            await expect(handler({}, { provider: 'bergamot', bergamot: { concurrency: invalid } })).rejects.toThrow(
+                'invalid-payload'
+            );
+        }
+        expect(updateConfig).not.toHaveBeenCalled();
+    });
+
     it('redacts secrets and user paths in clear-translation-cache, load-translations, save-translations, and update-translation-config', async () => {
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
