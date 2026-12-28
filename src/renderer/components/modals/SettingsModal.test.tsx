@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { LibraryStateProvider } from '../../context/LibraryStateContext';
 import { MascotProvider, useMascot } from '../../providers/MascotProvider';
 import { NotificationProvider } from '../../providers/NotificationProvider';
+import { OverlayProvider, useOverlay } from '../../providers/OverlayProvider';
 import { createUiRuntimeState, type ObservableUiRuntimeStore, type UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import type { CategoryNode } from '../../domain/category-tree';
@@ -1510,5 +1511,228 @@ describe('SettingsModal', () => {
     ) as HTMLButtonElement;
     fireEvent.click(openManagerBtn);
     expect(onOpenAddonsManager).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Save Editor unsaved-changes close guard', () => {
+    it('prompts on close button, backdrop, and Escape when dirty; Keep Editing preserves edits; Discard & Close closes and clears drafts', async () => {
+      const electronAPI = createMockElectronAPI({
+        getTranslationConfig: vi.fn().mockResolvedValue({
+          config: { provider: 'azure', azure: { region: 'eastus' } },
+          persistenceMode: 'os-keychain',
+          configured: { azure: false, deepl: false, openai: false },
+        }),
+      });
+      const onClose = vi.fn();
+
+      const { rerender, store } = renderSettingsModal({ electronAPI, onClose });
+
+      await waitFor(() => {
+        expect(document.getElementById('save-editor-azure-key')).not.toBeNull();
+      });
+
+      const keyInput = document.getElementById('save-editor-azure-key') as HTMLInputElement;
+      const regionInput = document.getElementById('save-editor-azure-region') as HTMLInputElement;
+
+      // Clean close bypasses confirmation prompt
+      const closeBtn = screen.getByRole('button', { name: 'Close dialog' });
+      fireEvent.click(closeBtn);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('dialog', { name: 'Unsaved Changes' })).toBeNull();
+
+      // Enter unsaved drafts -> close button opens prompt
+      fireEvent.change(keyInput, { target: { value: 'unsaved-secret' } });
+      fireEvent.change(regionInput, { target: { value: 'westus2' } });
+      fireEvent.click(closeBtn);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('dialog', { name: 'Unsaved Changes' })).toBeInTheDocument();
+
+      // Keep Editing closes only the prompt and preserves edits
+      fireEvent.click(screen.getByRole('button', { name: 'Keep Editing' }));
+      expect(screen.queryByRole('dialog', { name: 'Unsaved Changes' })).toBeNull();
+      expect(keyInput.value).toBe('unsaved-secret');
+      expect(regionInput.value).toBe('westus2');
+
+      // Backdrop click opens prompt
+      const backdrop = document.getElementById('settings-modal') as HTMLElement;
+      fireEvent.mouseDown(backdrop);
+      fireEvent.click(backdrop);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('dialog', { name: 'Unsaved Changes' })).toBeInTheDocument();
+
+      // Discard & Close closes Settings
+      fireEvent.click(screen.getByRole('button', { name: 'Discard & Close' }));
+      expect(onClose).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('dialog', { name: 'Unsaved Changes' })).toBeNull();
+
+      // Simulate parent closing and reopening Settings -> drafts are cleared and clean close works
+      const storage = createMemoryStorage();
+      rerender(
+        <LibraryStateProvider store={store}>
+          <NotificationProvider electronAPI={electronAPI}>
+            <SettingsModal
+              isOpen={false}
+              onClose={onClose}
+              electronAPI={electronAPI}
+              storage={storage}
+            />
+          </NotificationProvider>
+        </LibraryStateProvider>
+      );
+      rerender(
+        <LibraryStateProvider store={store}>
+          <NotificationProvider electronAPI={electronAPI}>
+            <SettingsModal
+              isOpen={true}
+              onClose={onClose}
+              electronAPI={electronAPI}
+              storage={storage}
+            />
+          </NotificationProvider>
+        </LibraryStateProvider>
+      );
+
+      await waitFor(() => {
+        expect(
+          (document.getElementById('save-editor-azure-key') as HTMLInputElement | null)?.value
+        ).toBe('');
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+      expect(onClose).toHaveBeenCalledTimes(3);
+    });
+
+    it('isolates Escape handling inside OverlayProvider: first Escape opens prompt, second closes only the prompt', async () => {
+      const electronAPI = createMockElectronAPI({
+        getTranslationConfig: vi.fn().mockResolvedValue({
+          config: { provider: 'google-gtx' },
+          persistenceMode: 'os-keychain',
+          configured: { azure: false, deepl: false, openai: false },
+        }),
+      });
+      const store = createUiRuntimeState();
+      store.setCurrentLibraryConfig({
+        libraryPaths: ['D:\\Games'],
+        libraryPath: 'D:\\Games',
+        maxDepth: 2,
+        autoLaunch: false,
+        minimizeToTray: false,
+      });
+
+      function OverlayHarness() {
+        const overlay = useOverlay();
+        return (
+          <>
+            <button type="button" onClick={() => overlay.openModal('settings')}>
+              Open Settings
+            </button>
+            <SettingsModal
+              isOpen={overlay.isModalOpen('settings')}
+              onClose={() => overlay.closeModal('settings')}
+              electronAPI={electronAPI}
+              storage={createMemoryStorage()}
+            />
+          </>
+        );
+      }
+
+      render(
+        <LibraryStateProvider store={store}>
+          <NotificationProvider electronAPI={electronAPI}>
+            <OverlayProvider>
+              <OverlayHarness />
+            </OverlayProvider>
+          </NotificationProvider>
+        </LibraryStateProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+      await waitFor(() => {
+        expect(document.getElementById('save-editor-translation-provider-select')).not.toBeNull();
+      });
+
+      // Switch to azure and enter an unsubmitted key draft, then switch back to google-gtx
+      const trigger = screen.getByRole('combobox', { name: 'Translation Provider' });
+      fireEvent.click(trigger);
+      const listbox1 = screen.getByRole('listbox', { name: 'Translation Provider' });
+      fireEvent.click(listbox1.querySelector('[role="option"][data-value="azure"]') as HTMLElement);
+      fireEvent.change(document.getElementById('save-editor-azure-key') as HTMLInputElement, {
+        target: { value: 'inactive-draft-key' },
+      });
+      fireEvent.click(trigger);
+      const listbox2 = screen.getByRole('listbox', { name: 'Translation Provider' });
+      fireEvent.click(
+        listbox2.querySelector('[role="option"][data-value="google-gtx"]') as HTMLElement
+      );
+
+      // First Escape opens confirmation prompt; outer Settings modal remains mounted
+      fireEvent.keyDown(window, { key: 'Escape' });
+      const promptDialog = await screen.findByRole('dialog', { name: 'Unsaved Changes' });
+      expect(document.getElementById('settings-modal')).not.toBeNull();
+
+      // Second Escape closes only the prompt; outer Settings modal remains open
+      fireEvent.keyDown(promptDialog, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Unsaved Changes' })).toBeNull();
+      expect(document.getElementById('settings-modal')).not.toBeNull();
+    });
+
+    it('resets stale isSaveEditorDirty and showUnsavedPrompt on external isOpen={false}', async () => {
+      const electronAPI = createMockElectronAPI({
+        getTranslationConfig: vi.fn().mockResolvedValue({
+          config: { provider: 'azure', azure: { region: 'eastus' } },
+          persistenceMode: 'os-keychain',
+          configured: { azure: false, deepl: false, openai: false },
+        }),
+      });
+      const onClose = vi.fn();
+      const storage = createMemoryStorage();
+      const { rerender, store } = renderSettingsModal({ electronAPI, onClose, storage });
+
+      await waitFor(() => {
+        expect(document.getElementById('save-editor-azure-key')).not.toBeNull();
+      });
+
+      // Dirty the form and open the prompt
+      fireEvent.change(document.getElementById('save-editor-azure-key') as HTMLInputElement, {
+        target: { value: 'stale-secret' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+      expect(screen.getByRole('dialog', { name: 'Unsaved Changes' })).toBeInTheDocument();
+
+      // Externally force isOpen={false}
+      rerender(
+        <LibraryStateProvider store={store}>
+          <NotificationProvider electronAPI={electronAPI}>
+            <SettingsModal
+              isOpen={false}
+              onClose={onClose}
+              electronAPI={electronAPI}
+              storage={storage}
+            />
+          </NotificationProvider>
+        </LibraryStateProvider>
+      );
+      expect(screen.queryByRole('dialog', { name: 'Unsaved Changes' })).toBeNull();
+
+      // Reopen -> no prompt, clean close calls onClose immediately
+      rerender(
+        <LibraryStateProvider store={store}>
+          <NotificationProvider electronAPI={electronAPI}>
+            <SettingsModal
+              isOpen={true}
+              onClose={onClose}
+              electronAPI={electronAPI}
+              storage={storage}
+            />
+          </NotificationProvider>
+        </LibraryStateProvider>
+      );
+      expect(screen.queryByRole('dialog', { name: 'Unsaved Changes' })).toBeNull();
+      await waitFor(() => {
+        expect(
+          (document.getElementById('save-editor-azure-key') as HTMLInputElement | null)?.value
+        ).toBe('');
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });
