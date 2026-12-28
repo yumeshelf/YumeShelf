@@ -29,7 +29,7 @@ export interface SaveEditorTranslationConfig {
   readonly azure?: { readonly region: string; readonly endpoint?: string };
   readonly deepl?: { readonly tier?: 'auto' | 'free' | 'pro'; readonly endpoint?: string };
   readonly openai?: { readonly baseUrl: string; readonly model: string };
-  readonly bergamot?: { readonly idleTimeoutMs?: number };
+  readonly bergamot?: { readonly idleTimeoutMs?: number; readonly concurrency?: number };
 }
 
 export interface TranslationProviderSecrets {
@@ -57,6 +57,7 @@ export interface ProviderBatchLimits {
   readonly maxEncodedBytesPerBatch?: number;
   readonly maxItemLength: number;
   readonly maxConcurrency: number;
+  readonly sortByLength?: boolean;
   readonly interChunkDelayMs: number;
   readonly maxRetries429: number;
   readonly maxRetriesTransient: number;

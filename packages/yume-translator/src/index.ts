@@ -1,8 +1,12 @@
 export {
+  BERGAMOT_DEFAULT_CONCURRENCY,
   BERGAMOT_DEFAULT_IDLE_TIMEOUT_MS,
+  BERGAMOT_MAX_CONCURRENCY,
   BERGAMOT_MAX_IDLE_TIMEOUT_MS,
+  BERGAMOT_MIN_CONCURRENCY,
   BERGAMOT_MIN_IDLE_TIMEOUT_MS,
   VALID_TRANSLATION_PROVIDERS,
+  normalizeBergamotConcurrency,
   normalizeSaveEditorTranslationConfig,
 } from './config-normalizer.js';
 export {
