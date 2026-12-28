@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IpcIconPayload } from '../../shared/types/ipc';
+import type { ElectronAPI, IpcIconPayload } from '../../shared/types/ipc';
 import { GameIcon, MAX_ICON_CACHE_ENTRIES, clearIconUrlCache } from './GameIcon';
 
 function createDeferred<T>() {
@@ -209,5 +209,33 @@ describe('GameIcon LRU cache and generation guard', () => {
       );
     });
     view3.unmount();
+  });
+
+  it('uses injected electronAPI prop without reading or mutating window.electronAPI', async () => {
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    const getIcon = vi.fn().mockResolvedValue({
+      dataUrl: 'data:image/png;base64,injected-icon',
+      fit: 'cover',
+      source: 'injected',
+    });
+    const mockApi = { getIcon } as unknown as ElectronAPI;
+
+    const { container } = render(
+      <GameIcon
+        game={{ name: 'Injected', exePath: 'C:/Games/injected.exe' }}
+        electronAPI={mockApi}
+      />
+    );
+
+    await waitFor(() => {
+      expect(getIcon).toHaveBeenCalledWith('C:/Games/injected.exe');
+      expect(container.querySelector('img')?.getAttribute('src')).toBe(
+        'data:image/png;base64,injected-icon'
+      );
+    });
   });
 });

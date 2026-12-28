@@ -25,7 +25,7 @@ planned
     - `src/renderer/hooks/useBootstrapLibrary.ts` — immediately before `resolvedStore.setAllGames(annotatedGames)` inside `refresh()` (line 181).
     - `src/renderer/components/modals/SettingsModal.tsx` — immediately before `store.setAllGames(...)` on library rescan completion (line 587), path removal (line 639), and path change (line 674). Omit full-cache clearing from single-game `handleAddManualGame` (line 737) so adding one new game does not evict up to 249 unrelated cached icons (and do NOT wire `clearIconUrlCache()` to `useLibraryActions.ts` hide/delete calls).
   - Do NOT add a root `IconCacheProvider`.
-- [ ] 2. **Add Optional `electronAPI?: ElectronAPI` Props to Missing Leaf Views & Clean Unused `GameCard` Seams**:
+- [x] 2. **Add Optional `electronAPI?: ElectronAPI` Props to Missing Leaf Views & Clean Unused `GameCard` Seams**:
   - **Files:**
     - **[MODIFY]** [`src/renderer/components/modals/SettingsModal.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/SettingsModal.tsx)
     - **[MODIFY]** [`src/renderer/components/modals/HiddenItemsModal.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/HiddenItemsModal.tsx)
@@ -56,7 +56,7 @@ planned
 
 ## Acceptance Criteria
 - [x] `GameIcon` bounds `iconUrlCache` via insertion-order LRU eviction (`MAX_ICON_CACHE_ENTRIES = 250`, unified `setCachedIconEntry` with `delete`+`set` and `while` eviction, touched inside `useEffect` only), guards async `.then`/`.catch` with `iconCacheGeneration`, logs sanitized `console.warn` (`exePath`, `error`, `stack`) on active `api.getIcon` rejections, and exports `clearIconUrlCache()` invoked immediately before `setAllGames` in `useBootstrapLibrary.refresh()` and `SettingsModal.tsx` rescan/path-removal/path-change handlers.
-- [ ] `SettingsModal.tsx:1449` passes `electronAPI={api}` into `<SettingsLibraryTab />` (forwarded to `<HiddenItemsModal />` with `electronAPI` in both `useCallback` dep arrays), `GameCard` (forwarding to `GameIcon`) and `GameIcon` accept optional `electronAPI?: ElectronAPI` props, and dead `LibraryStoreContext` subscription and `isBetaExposed` prop are removed from `GameCard.tsx`.
+- [x] `SettingsModal.tsx:1449` passes `electronAPI={api}` into `<SettingsLibraryTab />` (forwarded to `<HiddenItemsModal />` with `electronAPI` in both `useCallback` dep arrays), `GameCard` (forwarding to `GameIcon`) and `GameIcon` accept optional `electronAPI?: ElectronAPI` props, and dead `LibraryStoreContext` subscription and `isBetaExposed` prop are removed from `GameCard.tsx`.
 - [ ] `UpdatesReviewModal` validates `http:`/`https:` before fallback `window.open`, and `LanguagePackModal` / `SettingsModal` reuse `dispatchLanguageChanged`.
 - [ ] No unnecessary `ViewportProvider`, `LocaleProvider`, `IconCacheProvider`, or `ElectronApiProvider` is added.
 - [ ] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest`.

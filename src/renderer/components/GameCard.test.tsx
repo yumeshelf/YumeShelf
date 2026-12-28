@@ -1059,4 +1059,51 @@ describe('GameCard', () => {
       });
     }
   });
+
+  it('uses injected electronAPI prop for pinned add-ons and forwards it to GameIcon without window.electronAPI', async () => {
+    const originalElectronApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const getIcon = vi.fn().mockResolvedValue({
+      dataUrl: 'data:image/png;base64,card-injected',
+      fit: 'contain',
+      source: 'injected',
+    });
+    const listAddonsForGame = vi.fn().mockResolvedValue([]);
+    const injectedApi = {
+      getIcon,
+      listAddonsForGame,
+    } as unknown as ElectronAPI;
+
+    try {
+      const { container } = render(
+        <GameCard
+          game={{ ...BASE_GAME, exePath: 'C:/Games/CardInjected/Game.exe' }}
+          electronAPI={injectedApi}
+        />
+      );
+
+      await waitFor(() => {
+        expect(getIcon).toHaveBeenCalledWith('C:/Games/CardInjected/Game.exe');
+        expect(container.querySelector('.game-icon img')?.getAttribute('src')).toBe(
+          'data:image/png;base64,card-injected'
+        );
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Game options' }));
+      await waitFor(() => {
+        expect(listAddonsForGame).toHaveBeenCalledWith('main::rpg/alpha');
+      });
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: originalElectronApi,
+      });
+    }
+  });
 });

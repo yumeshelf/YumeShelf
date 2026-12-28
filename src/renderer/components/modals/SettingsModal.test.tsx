@@ -1735,4 +1735,49 @@ describe('SettingsModal', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('forwards injected electronAPI through SettingsLibraryTab to HiddenItemsModal when window.electronAPI is undefined', async () => {
+    const originalWindowApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const listHiddenGames = vi.fn().mockResolvedValue([
+      {
+        gameKey: 'hidden-1',
+        name: 'Hidden Quest',
+        folderPath: 'D:\\Games\\HiddenQuest',
+        exePath: 'D:\\Games\\HiddenQuest\\Game.exe',
+        hiddenReason: 'manual' as const,
+      },
+    ]);
+    const unhideGame = vi.fn().mockResolvedValue({ ok: true });
+    const mockApi = createMockElectronAPI({ listHiddenGames, unhideGame });
+
+    try {
+      renderSettingsModal({ isOpen: true, electronAPI: mockApi });
+
+      const hiddenBtn = document.getElementById('btn-hidden-items') as HTMLButtonElement;
+      expect(hiddenBtn).toBeTruthy();
+      fireEvent.click(hiddenBtn);
+
+      await waitFor(() => {
+        expect(listHiddenGames).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Hidden Quest')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show in Library' }));
+      await waitFor(() => {
+        expect(unhideGame).toHaveBeenCalledWith('hidden-1');
+      });
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: originalWindowApi,
+      });
+    }
+  });
 });

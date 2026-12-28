@@ -1,5 +1,6 @@
 import React, { useCallback, useContext, useEffect, useState } from 'react';
-import type { HiddenGameIpcItem } from '../../../shared/types/ipc';
+import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
+import type { ElectronAPI, HiddenGameIpcItem } from '../../../shared/types/ipc';
 import { LibraryStoreContext } from '../../context/LibraryStateContext';
 import type { LocaleStrings } from '../../i18n/locale-strings';
 import { Modal } from './Modal';
@@ -9,6 +10,7 @@ export interface HiddenItemsModalProps {
   readonly onClose: () => void;
   readonly strings: LocaleStrings;
   readonly onShowToast?: (message: string) => void;
+  readonly electronAPI?: ElectronAPI;
 }
 
 export function HiddenItemsModal({
@@ -16,6 +18,7 @@ export function HiddenItemsModal({
   onClose,
   strings,
   onShowToast,
+  electronAPI,
 }: HiddenItemsModalProps): React.ReactElement {
   const store = useContext(LibraryStoreContext);
   const [items, setItems] = useState<HiddenGameIpcItem[]>([]);
@@ -24,7 +27,7 @@ export function HiddenItemsModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const loadItems = useCallback(async () => {
-    const api = window.electronAPI;
+    const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
     if (!api?.listHiddenGames) {
       setItems([]);
       return;
@@ -35,11 +38,16 @@ export function HiddenItemsModal({
       const result = await api.listHiddenGames();
       setItems(Array.isArray(result) ? result : []);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      const safeError = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+      console.error('[HiddenItemsModal] Failed to load hidden items:', {
+        error: safeError,
+        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+      });
+      setErrorMessage(safeError);
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [electronAPI]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -48,14 +56,21 @@ export function HiddenItemsModal({
 
   const handleRemove = useCallback(
     async (item: HiddenGameIpcItem) => {
-      const api = window.electronAPI;
+      const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
       if (!api?.unhideGame || pendingKey !== null) return;
       setPendingKey(item.gameKey);
       setErrorMessage(null);
       try {
         const res = await api.unhideGame(item.gameKey);
         if (!res?.ok) {
-          setErrorMessage(res?.error || 'Failed to remove item from hidden list');
+          const safeError = sanitizeUserPaths(
+            res?.error || 'Failed to remove item from hidden list'
+          );
+          console.warn('[HiddenItemsModal] Failed to remove item from hidden list:', {
+            gameKey: sanitizeUserPaths(item.gameKey),
+            error: safeError,
+          });
+          setErrorMessage(safeError);
           return;
         }
         setItems((prev) => prev.filter((entry) => entry.gameKey !== item.gameKey));
@@ -67,12 +82,18 @@ export function HiddenItemsModal({
         }
         onShowToast?.(`Restored "${item.name}" to library`);
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : String(err));
+        const safeError = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+        console.error('[HiddenItemsModal] Failed to remove item from hidden list:', {
+          gameKey: sanitizeUserPaths(item.gameKey),
+          error: safeError,
+          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+        });
+        setErrorMessage(safeError);
       } finally {
         setPendingKey(null);
       }
     },
-    [pendingKey, store, onShowToast]
+    [electronAPI, pendingKey, store, onShowToast]
   );
 
   return (

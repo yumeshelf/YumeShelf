@@ -1476,6 +1476,7 @@ export function SettingsModal({
               <SettingsLibraryTab
                 language={language}
                 strings={strings}
+                electronAPI={api}
                 libraryPaths={libraryPaths}
                 folderAliases={config?.folderAliases}
                 targetPlatform={targetPlatform}

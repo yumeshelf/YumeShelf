@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { GameEntry } from '../types/game';
-import type { IpcIconPayload } from '../../shared/types/ipc';
+import type { ElectronAPI, IpcIconPayload } from '../../shared/types/ipc';
 
 interface CachedIconEntry {
   readonly dataUrl: string;
@@ -35,6 +35,7 @@ export interface GameIconProps {
     readonly iconFit?: 'contain' | 'cover' | string;
   };
   readonly className?: string;
+  readonly electronAPI?: ElectronAPI;
 }
 
 function normalizeFit(fit: unknown): 'contain' | 'cover' {
@@ -59,6 +60,7 @@ function extractIconPayload(
 export const GameIcon = React.memo(function GameIcon({
   game,
   className = 'game-icon',
+  electronAPI,
 }: GameIconProps): React.ReactElement {
   const defaultFit = normalizeFit(game.iconFit);
   const defaultSource = game.iconSource || 'game-icon';
@@ -110,7 +112,7 @@ export const GameIcon = React.memo(function GameIcon({
       return;
     }
 
-    const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+    const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
     if (!api) {
       setResolvedUrl(null);
       return;
@@ -150,7 +152,7 @@ export const GameIcon = React.memo(function GameIcon({
     return () => {
       cancelled = true;
     };
-  }, [game.iconUrl, game.iconData, game.iconFit, game.iconSource, game.exePath]);
+  }, [game.iconUrl, game.iconData, game.iconFit, game.iconSource, game.exePath, electronAPI]);
 
   useLayoutEffect(() => {
     const img = imgRef.current;
