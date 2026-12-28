@@ -16,6 +16,7 @@ import { annotateGamesForDisplay } from '../../game-annotations';
 import { useLibrarySelector, useLibraryStore } from '../../hooks/useLibraryState';
 import {
   LANGUAGE_CHANGED_EVENT,
+  dispatchLanguageChanged,
   sortLanguageOptions,
   useLocaleStrings,
 } from '../../i18n/locale-strings';
@@ -444,11 +445,7 @@ export function SettingsModal({
   const handleLanguageChange = (nextLang: string) => {
     setLanguage(nextLang);
     resolvedStorage?.setItem('yumeshelf_lang', nextLang);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('yumeshelf:language-changed', { detail: { code: nextLang } })
-      );
-    }
+    dispatchLanguageChanged(nextLang);
     showToast('Language updated');
   };
 

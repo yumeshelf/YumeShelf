@@ -34,14 +34,14 @@ planned
     - **[MODIFY]** [`src/renderer/components/GameIcon.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/GameIcon.tsx)
   - Add `import type { ElectronAPI } from '../../../shared/types/ipc';` and optional `electronAPI?: ElectronAPI` prop (falling back to `typeof window !== 'undefined' ? window.electronAPI : undefined`, matching the existing repo pattern) to `HiddenItemsModal`, `SettingsLibraryTab`, `GameCard`, and `GameIcon` (forwarding `electronAPI={electronAPI}` from `GameCard.tsx:658` to `<GameIcon game={game} electronAPI={electronAPI} />`). Pass `electronAPI={api}` from `SettingsModal.tsx:1449` into `<SettingsLibraryTab />` (matching `<SettingsSaveEditorTab electronAPI={api} />` at `:1549` and `<AboutContent electronAPI={api} />` at `:1667`), and forward `electronAPI={electronAPI}` from `SettingsLibraryTab.tsx:450` to `<HiddenItemsModal />` so `SettingsModal` tests can inject mocks end-to-end. In `HiddenItemsModal.tsx:26-42, 49-76`, replace direct `const api = window.electronAPI;` reads at `:27` and `:51` with `const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);` and include `electronAPI` in both `loadItems` and `handleRemove` `useCallback` dependency arrays. In `HiddenItemsModal.tsx`, import `{ sanitizeUserPaths } from '../../../shared/path-sanitizer'` and on all 3 error paths (`:38` `loadItems` catch, `:58` `handleRemove` `!res?.ok`, `:70` `handleRemove` catch) compute `const safeError = sanitizeUserPaths(...)` once per branch, pass `safeError` to `setErrorMessage(safeError)`, and emit structured `console.error`/`console.warn` including `gameKey: sanitizeUserPaths(item.gameKey)` (on `:58`/`:70`) and sanitized `stack` (on `:38`/`:70`). Do NOT create a new root `ElectronApiProvider`, `LocaleProvider`, or `ViewportProvider` (`useSubmenuDirection` already gates resize listeners on `isOpen`, and `locale-strings.ts` already guards singleton listeners).
   - Delete the unused `store = useContext(LibraryStoreContext)` read and unused `isBetaExposed` prop in `GameCard.tsx` (updating callers if any pass `isBetaExposed`).
-- [ ] 3. **Validate Fallback `window.open` Scheme & Reuse `dispatchLanguageChanged`**:
+- [x] 3. **Validate Fallback `window.open` Scheme & Reuse `dispatchLanguageChanged`**:
   - **Files:**
     - **[MODIFY]** [`src/renderer/components/modals/UpdatesReviewModal.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/UpdatesReviewModal.tsx)
     - **[MODIFY]** [`src/renderer/components/modals/LanguagePackModal.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/LanguagePackModal.tsx)
     - **[MODIFY]** [`src/renderer/components/modals/SettingsModal.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/SettingsModal.tsx)
   - Validate that parsed URL protocol is strictly `http:` or `https:` before calling fallback `window.open(url, '_blank', 'noopener,noreferrer')` in `UpdatesReviewModal.tsx:96`.
   - Replace manual `new CustomEvent('yumeshelf:language-changed', ...)` construction in `LanguagePackModal.tsx` and `SettingsModal.tsx` with the existing `dispatchLanguageChanged` export from `src/renderer/i18n/locale-strings.ts`.
-- [ ] 4. **LRU Eviction, Prop-Injection & URL-Guard Tests**:
+- [x] 4. **LRU Eviction, Prop-Injection & URL-Guard Tests**:
   - **Files:**
     - **[NEW]** [`src/renderer/components/GameIcon.test.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/GameIcon.test.tsx)
     - **[MODIFY]** [`src/renderer/components/GameCard.test.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/GameCard.test.tsx)
@@ -57,9 +57,9 @@ planned
 ## Acceptance Criteria
 - [x] `GameIcon` bounds `iconUrlCache` via insertion-order LRU eviction (`MAX_ICON_CACHE_ENTRIES = 250`, unified `setCachedIconEntry` with `delete`+`set` and `while` eviction, touched inside `useEffect` only), guards async `.then`/`.catch` with `iconCacheGeneration`, logs sanitized `console.warn` (`exePath`, `error`, `stack`) on active `api.getIcon` rejections, and exports `clearIconUrlCache()` invoked immediately before `setAllGames` in `useBootstrapLibrary.refresh()` and `SettingsModal.tsx` rescan/path-removal/path-change handlers.
 - [x] `SettingsModal.tsx:1449` passes `electronAPI={api}` into `<SettingsLibraryTab />` (forwarded to `<HiddenItemsModal />` with `electronAPI` in both `useCallback` dep arrays), `GameCard` (forwarding to `GameIcon`) and `GameIcon` accept optional `electronAPI?: ElectronAPI` props, and dead `LibraryStoreContext` subscription and `isBetaExposed` prop are removed from `GameCard.tsx`.
-- [ ] `UpdatesReviewModal` validates `http:`/`https:` before fallback `window.open`, and `LanguagePackModal` / `SettingsModal` reuse `dispatchLanguageChanged`.
-- [ ] No unnecessary `ViewportProvider`, `LocaleProvider`, `IconCacheProvider`, or `ElectronApiProvider` is added.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest`.
+- [x] `UpdatesReviewModal` validates `http:`/`https:` before fallback `window.open`, and `LanguagePackModal` / `SettingsModal` reuse `dispatchLanguageChanged`.
+- [x] No unnecessary `ViewportProvider`, `LocaleProvider`, `IconCacheProvider`, or `ElectronApiProvider` is added.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest`.
 
 ## Verification Command
 ```bash

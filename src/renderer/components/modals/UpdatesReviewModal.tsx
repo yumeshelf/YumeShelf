@@ -93,7 +93,14 @@ export const UpdatesReviewModal: React.FC<UpdatesReviewModalProps> = ({
     if (api?.openExternalUrl) {
       return api.openExternalUrl(url);
     }
-    window.open(url, '_blank', 'noopener,noreferrer');
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    } catch {
+      // Reject malformed URLs
+    }
     return undefined;
   };
 

@@ -9,7 +9,7 @@ import type {
   ManifestPack,
 } from '../../../shared/types/ipc';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
-import { useLocaleStrings } from '../../i18n/locale-strings';
+import { dispatchLanguageChanged, useLocaleStrings } from '../../i18n/locale-strings';
 
 export type LanguagePackListItem = ManifestPack & { isInstalled: boolean };
 
@@ -266,11 +266,7 @@ export const LanguagePackModal: React.FC<LanguagePackModalProps> = ({
     }
     try {
       store?.setItem('yumeshelf_lang', code);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('yumeshelf:language-changed', { detail: { code } })
-        );
-      }
+      dispatchLanguageChanged(code);
     } catch (err) {
       console.warn('[LanguagePackModal] Failed to persist active language to storage:', {
         code,
