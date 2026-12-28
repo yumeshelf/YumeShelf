@@ -11,8 +11,10 @@ import { annotateGamesForDisplay } from '../../game-annotations';
 import type { ObservableUiRuntimeStore } from '../../state/ui-runtime-state';
 import type { LibraryConfig } from '../../types/game';
 import { clearIconUrlCache } from '../GameIcon';
-
-type AsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
+import type {
+  LibraryAsyncStatus,
+  LibraryPathOperationStatus,
+} from './SettingsLibraryTab';
 
 export interface SettingsLibraryFocusRefs {
   newCategoryInputRef: React.RefObject<HTMLInputElement | null>;
@@ -37,9 +39,7 @@ export interface UseSettingsLibraryControllerOptions {
 
 export interface UseSettingsLibraryControllerResult {
   flattenedCategories: readonly FlattenedCategoryItem[];
-  isMutating: boolean;
-  isScanning: boolean;
-  isAddingGame: boolean;
+  operationStatus: LibraryPathOperationStatus;
   onAddLibraryPath: () => Promise<void>;
   onAddManualGame: () => Promise<void>;
   onChangePath: (pathToChange: string) => Promise<void>;
@@ -48,8 +48,7 @@ export interface UseSettingsLibraryControllerResult {
   createCategory: {
     isCreating: boolean;
     name: string;
-    status: AsyncStatus;
-    error: string | null;
+    status: LibraryAsyncStatus;
     inputRef: React.RefObject<HTMLInputElement | null>;
     onStart: () => void;
     onCancel: () => void;
@@ -59,8 +58,7 @@ export interface UseSettingsLibraryControllerResult {
   renameCategory: {
     renamingId: string | null;
     draft: string;
-    status: AsyncStatus;
-    error: string | null;
+    status: LibraryAsyncStatus;
     onStart: (categoryId: string, currentName: string) => void;
     onCancel: () => void;
     onDraftChange: (draft: string) => void;
@@ -68,8 +66,7 @@ export interface UseSettingsLibraryControllerResult {
   };
   deleteCategory: {
     pendingId: string | null;
-    isDeleting: boolean;
-    error: string | null;
+    status: LibraryAsyncStatus;
     onRequest: (categoryId: string) => void;
     onCancel: (categoryId: string) => void;
     onConfirm: (categoryId: string, index: number) => void;
@@ -97,26 +94,29 @@ export function useSettingsLibraryController({
   } = refs;
 
   // Library path & scan state
-  const [isMutating, setIsMutating] = useState(false);
-  const [isScanning, setIsScanning] = useState(false);
-  const [isAddingGame, setIsAddingGame] = useState(false);
+  const [operationStatus, setOperationStatus] = useState<LibraryPathOperationStatus>({
+    kind: 'idle',
+  });
 
   // Category creation state
   const [isCreatingCategory, setIsCreatingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
-  const [categoryCreateStatus, setCategoryCreateStatus] = useState<AsyncStatus>('idle');
-  const [categoryCreateError, setCategoryCreateError] = useState<string | null>(null);
+  const [categoryCreateStatus, setCategoryCreateStatus] = useState<LibraryAsyncStatus>({
+    status: 'idle',
+  });
 
   // Category rename state
   const [renamingCategoryId, setRenamingCategoryId] = useState<string | null>(null);
   const [renameCategoryDraft, setRenameCategoryDraft] = useState('');
-  const [categoryRenameStatus, setCategoryRenameStatus] = useState<AsyncStatus>('idle');
-  const [categoryRenameError, setCategoryRenameError] = useState<string | null>(null);
+  const [categoryRenameStatus, setCategoryRenameStatus] = useState<LibraryAsyncStatus>({
+    status: 'idle',
+  });
 
   // Category deletion confirmation state
   const [pendingDeleteCategoryId, setPendingDeleteCategoryId] = useState<string | null>(null);
-  const [isDeletingCategory, setIsDeletingCategory] = useState(false);
-  const [categoryDeleteError, setCategoryDeleteError] = useState<string | null>(null);
+  const [categoryDeleteStatus, setCategoryDeleteStatus] = useState<LibraryAsyncStatus>({
+    status: 'idle',
+  });
 
   const rescanWatchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rescanTokenRef = useRef(0);
@@ -145,12 +145,14 @@ export function useSettingsLibraryController({
   // --- Handlers: Library Paths & Rescan Watchdog ---
 
   const handleAddLibraryPath = async () => {
-    if (isMutating || isScanning) return;
+    if (operationStatus.kind !== 'idle') return;
     let updatedConfig: LibraryConfig | null = null;
-    setIsMutating(true);
+    let willScan = false;
+    setOperationStatus({ kind: 'mutating' });
     try {
       // 1. Native OS picker runs in Main process; returns null if cancelled
       updatedConfig = (await api?.addLibraryPath?.()) ?? null;
+      willScan = Boolean(updatedConfig);
     } catch (err) {
       console.error('[SettingsModal] Failed to add library path:', {
         error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
@@ -159,13 +161,13 @@ export function useSettingsLibraryController({
       showToast('Failed to add library path');
       return;
     } finally {
-      if (isMountedRef.current) setIsMutating(false);
+      if (isMountedRef.current && !willScan) setOperationStatus({ kind: 'idle' });
     }
 
     if (!updatedConfig) return; // User cancelled OS picker; zero timer armed
 
     // 2. Arm watchdog timer & loading state strictly for subsequent scan
-    setIsScanning(true);
+    if (isMountedRef.current) setOperationStatus({ kind: 'scanning' });
     const token = ++rescanTokenRef.current;
     const timeoutMs =
       typeof rescanInactivityTimeoutMs === 'number'
@@ -177,7 +179,7 @@ export function useSettingsLibraryController({
     if (timeoutMs > 0) {
       rescanWatchdogTimerRef.current = setTimeout(() => {
         if (isMountedRef.current && rescanTokenRef.current === token) {
-          setIsScanning(false);
+          setOperationStatus({ kind: 'idle' });
           showToast('Library scan taking longer than expected. Continuing in background...');
         }
       }, timeoutMs);
@@ -215,14 +217,14 @@ export function useSettingsLibraryController({
         rescanWatchdogTimerRef.current = null;
       }
       if (isMountedRef.current && rescanTokenRef.current === token) {
-        setIsScanning(false);
+        setOperationStatus({ kind: 'idle' });
       }
     }
   };
 
   const handleRemovePath = async (pathToRemove: string) => {
-    if (isMutating || isScanning) return;
-    setIsMutating(true);
+    if (operationStatus.kind !== 'idle') return;
+    setOperationStatus({ kind: 'mutating' });
 
     const currentPaths = config?.libraryPaths || [];
     const idx = currentPaths.indexOf(pathToRemove);
@@ -263,14 +265,14 @@ export function useSettingsLibraryController({
       showToast('Failed to remove library path');
     } finally {
       if (isMountedRef.current) {
-        setIsMutating(false);
+        setOperationStatus({ kind: 'idle' });
       }
     }
   };
 
   const handleChangePath = async (pathToChange: string) => {
-    if (isMutating || isScanning) return;
-    setIsMutating(true);
+    if (operationStatus.kind !== 'idle') return;
+    setOperationStatus({ kind: 'mutating' });
     try {
       const updatedConfig = await api?.changeLibraryPath?.(pathToChange);
       if (updatedConfig) {
@@ -299,16 +301,16 @@ export function useSettingsLibraryController({
       showToast('Failed to change library path');
     } finally {
       if (isMountedRef.current) {
-        setIsMutating(false);
+        setOperationStatus({ kind: 'idle' });
       }
     }
   };
 
   const handleReorderPaths = async (newPaths: string[]): Promise<void> => {
-    if (isMutating || isScanning) {
+    if (operationStatus.kind !== 'idle') {
       throw new Error('Cannot reorder library paths while another operation is in progress');
     }
-    setIsMutating(true);
+    setOperationStatus({ kind: 'mutating' });
     const seq = ++reorderSeqRef.current;
     try {
       const updatedConfig = await api?.updateLibraryConfig?.({ libraryPaths: newPaths });
@@ -323,15 +325,14 @@ export function useSettingsLibraryController({
       }
     } finally {
       if (isMountedRef.current) {
-        setIsMutating(false);
+        setOperationStatus({ kind: 'idle' });
       }
     }
   };
 
   const handleAddManualGame = async () => {
-    if (isMutating || isScanning) return;
-    setIsMutating(true);
-    setIsAddingGame(true);
+    if (operationStatus.kind !== 'idle') return;
+    setOperationStatus({ kind: 'adding-game' });
     try {
       const res = await api?.addManualGame?.();
       if (!res || res.canceled) return;
@@ -361,8 +362,7 @@ export function useSettingsLibraryController({
       showToast('Failed to add game');
     } finally {
       if (isMountedRef.current) {
-        setIsAddingGame(false);
-        setIsMutating(false);
+        setOperationStatus({ kind: 'idle' });
       }
     }
   };
@@ -386,18 +386,16 @@ export function useSettingsLibraryController({
 
   const handleCreateCategorySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (categoryCreateStatus === 'submitting') return;
+    if (categoryCreateStatus.status === 'submitting') return;
 
     const validationError = validateCategoryName(newCategoryName);
     if (validationError) {
-      setCategoryCreateError(validationError);
-      setCategoryCreateStatus('error');
+      setCategoryCreateStatus({ status: 'error', error: validationError });
       showToast(validationError);
       return;
     }
 
-    setCategoryCreateStatus('submitting');
-    setCategoryCreateError(null);
+    setCategoryCreateStatus({ status: 'submitting' });
     const trimmedName = newCategoryName.trim();
 
     try {
@@ -405,8 +403,7 @@ export function useSettingsLibraryController({
       if (!res?.ok) {
         const reason = sanitizeUserPaths(res?.reason || res?.error || 'Failed to create category');
         if (isMountedRef.current) {
-          setCategoryCreateStatus('error');
-          setCategoryCreateError(reason);
+          setCategoryCreateStatus({ status: 'error', error: reason });
         }
         showToast(reason);
         return;
@@ -417,7 +414,7 @@ export function useSettingsLibraryController({
         onCategoryTreeUpdated?.(updatedTree);
       }
       if (isMountedRef.current) {
-        setCategoryCreateStatus('success');
+        setCategoryCreateStatus({ status: 'success' });
         setNewCategoryName('');
         setIsCreatingCategory(false);
       }
@@ -429,8 +426,10 @@ export function useSettingsLibraryController({
         stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
       });
       if (isMountedRef.current) {
-        setCategoryCreateStatus('error');
-        setCategoryCreateError(reason || 'Failed to create category');
+        setCategoryCreateStatus({
+          status: 'error',
+          error: reason || 'Failed to create category',
+        });
       }
       showToast(reason || 'Failed to create category');
     }
@@ -438,18 +437,16 @@ export function useSettingsLibraryController({
 
   const handleRenameCategorySubmit = async (e: React.FormEvent, categoryId: string) => {
     e.preventDefault();
-    if (categoryRenameStatus === 'submitting') return;
+    if (categoryRenameStatus.status === 'submitting') return;
 
     const validationError = validateCategoryName(renameCategoryDraft, categoryId);
     if (validationError) {
-      setCategoryRenameError(validationError);
-      setCategoryRenameStatus('error');
+      setCategoryRenameStatus({ status: 'error', error: validationError });
       showToast(validationError);
       return;
     }
 
-    setCategoryRenameStatus('submitting');
-    setCategoryRenameError(null);
+    setCategoryRenameStatus({ status: 'submitting' });
     const trimmedName = renameCategoryDraft.trim();
 
     try {
@@ -457,8 +454,7 @@ export function useSettingsLibraryController({
       if (!res?.ok) {
         const reason = sanitizeUserPaths(res?.reason || res?.error || 'Failed to rename category');
         if (isMountedRef.current) {
-          setCategoryRenameStatus('error');
-          setCategoryRenameError(reason);
+          setCategoryRenameStatus({ status: 'error', error: reason });
         }
         showToast(reason);
         return;
@@ -469,7 +465,7 @@ export function useSettingsLibraryController({
         onCategoryTreeUpdated?.(updatedTree);
       }
       if (isMountedRef.current) {
-        setCategoryRenameStatus('success');
+        setCategoryRenameStatus({ status: 'success' });
         setRenamingCategoryId(null);
         setRenameCategoryDraft('');
       }
@@ -482,8 +478,10 @@ export function useSettingsLibraryController({
         stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
       });
       if (isMountedRef.current) {
-        setCategoryRenameStatus('error');
-        setCategoryRenameError(reason || 'Failed to rename category');
+        setCategoryRenameStatus({
+          status: 'error',
+          error: reason || 'Failed to rename category',
+        });
       }
       showToast(reason || 'Failed to rename category');
     }
@@ -491,21 +489,20 @@ export function useSettingsLibraryController({
 
   const handleRequestDeleteCategory = (categoryId: string) => {
     setPendingDeleteCategoryId(categoryId);
-    setCategoryDeleteError(null);
+    setCategoryDeleteStatus({ status: 'idle' });
   };
 
   const handleCancelDeleteCategory = (categoryId: string) => {
-    if (isDeletingCategory) return;
+    if (categoryDeleteStatus.status === 'submitting') return;
     setPendingDeleteCategoryId(null);
-    setCategoryDeleteError(null);
+    setCategoryDeleteStatus({ status: 'idle' });
     // Restore focus to delete trigger button that opened prompt
     deleteTriggerRefs.current.get(categoryId)?.focus();
   };
 
   const handleConfirmDeleteCategory = async (categoryId: string, index: number) => {
-    if (isDeletingCategory) return;
-    setIsDeletingCategory(true);
-    setCategoryDeleteError(null);
+    if (categoryDeleteStatus.status === 'submitting') return;
+    setCategoryDeleteStatus({ status: 'submitting' });
 
     // Resolve adjacent surviving category before deletion mutation
     const survivingCategory = flattenedCategories[index + 1] ?? flattenedCategories[index - 1];
@@ -520,6 +517,7 @@ export function useSettingsLibraryController({
         store.setCategoryTree(updatedTree);
         onCategoryTreeUpdated?.(updatedTree);
       }
+      setCategoryDeleteStatus({ status: 'success' });
       setPendingDeleteCategoryId(null);
       // Symmetrical focus handoff to adjacent surviving row or container fallback
       queueMicrotask(() => {
@@ -535,19 +533,18 @@ export function useSettingsLibraryController({
         error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
         stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
       });
-      setCategoryDeleteError(
-        sanitizeUserPaths(err instanceof Error ? err.message : 'Failed to delete category')
-      );
-    } finally {
-      setIsDeletingCategory(false);
+      setCategoryDeleteStatus({
+        status: 'error',
+        error: sanitizeUserPaths(
+          err instanceof Error ? err.message : 'Failed to delete category'
+        ),
+      });
     }
   };
 
   return {
     flattenedCategories,
-    isMutating,
-    isScanning,
-    isAddingGame,
+    operationStatus,
     onAddLibraryPath: handleAddLibraryPath,
     onAddManualGame: handleAddManualGame,
     onChangePath: handleChangePath,
@@ -557,22 +554,21 @@ export function useSettingsLibraryController({
       isCreating: isCreatingCategory,
       name: newCategoryName,
       status: categoryCreateStatus,
-      error: categoryCreateError,
       inputRef: newCategoryInputRef,
       onStart: () => {
         setIsCreatingCategory(true);
-        setCategoryCreateError(null);
-        setCategoryCreateStatus('idle');
+        setCategoryCreateStatus({ status: 'idle' });
       },
       onCancel: () => {
         setIsCreatingCategory(false);
         setNewCategoryName('');
-        setCategoryCreateError(null);
-        setCategoryCreateStatus('idle');
+        setCategoryCreateStatus({ status: 'idle' });
       },
       onNameChange: (name: string) => {
         setNewCategoryName(name);
-        if (categoryCreateError) setCategoryCreateError(null);
+        if (categoryCreateStatus.status === 'error') {
+          setCategoryCreateStatus({ status: 'idle' });
+        }
       },
       onSubmit: handleCreateCategorySubmit,
     },
@@ -580,29 +576,27 @@ export function useSettingsLibraryController({
       renamingId: renamingCategoryId,
       draft: renameCategoryDraft,
       status: categoryRenameStatus,
-      error: categoryRenameError,
       onStart: (categoryId: string, currentName: string) => {
         setRenamingCategoryId(categoryId);
         setRenameCategoryDraft(currentName);
-        setCategoryRenameError(null);
-        setCategoryRenameStatus('idle');
+        setCategoryRenameStatus({ status: 'idle' });
       },
       onCancel: () => {
         setRenamingCategoryId(null);
         setRenameCategoryDraft('');
-        setCategoryRenameError(null);
-        setCategoryRenameStatus('idle');
+        setCategoryRenameStatus({ status: 'idle' });
       },
       onDraftChange: (draft: string) => {
         setRenameCategoryDraft(draft);
-        if (categoryRenameError) setCategoryRenameError(null);
+        if (categoryRenameStatus.status === 'error') {
+          setCategoryRenameStatus({ status: 'idle' });
+        }
       },
       onSubmit: handleRenameCategorySubmit,
     },
     deleteCategory: {
       pendingId: pendingDeleteCategoryId,
-      isDeleting: isDeletingCategory,
-      error: categoryDeleteError,
+      status: categoryDeleteStatus,
       onRequest: handleRequestDeleteCategory,
       onCancel: handleCancelDeleteCategory,
       onConfirm: handleConfirmDeleteCategory,

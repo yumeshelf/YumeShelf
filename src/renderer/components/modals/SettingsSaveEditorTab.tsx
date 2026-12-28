@@ -50,7 +50,11 @@ export interface SettingsSaveEditorTabProps {
   onDirtyChange?: (hasUnsavedChanges: boolean) => void;
 }
 
-type SaveStatus = 'idle' | 'submitting' | 'success' | 'error';
+type SaveState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'submitting' }
+  | { readonly status: 'success' }
+  | { readonly status: 'error'; readonly error: string };
 type ByokProviderId = 'azure' | 'deepl' | 'openai';
 
 const isByokProviderId = (p: TranslationProviderId): p is ByokProviderId =>
@@ -135,10 +139,17 @@ export function computeSaveEditorDirtyState(
   };
 }
 
-type TestResultState =
-  | { ok: true; latencyMs: number }
-  | { ok: false; errorCode?: TranslationErrorCode; message: string }
-  | null;
+type TestConnectionState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'testing' }
+  | { readonly status: 'success'; readonly latencyMs: number }
+  | { readonly status: 'error'; readonly errorCode?: TranslationErrorCode; readonly message: string };
+
+type ClearCacheState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'confirming' }
+  | { readonly status: 'clearing' }
+  | { readonly status: 'error'; readonly error: string };
 
 const OPENAI_BASE_URL_PRESETS = [
   { label: 'OpenAI', url: 'https://api.openai.com/v1' },
@@ -198,16 +209,15 @@ export function SettingsSaveEditorTab({
   const [baseUrlMenuOpen, setBaseUrlMenuOpen] = useState(false);
   const [baseUrlActiveIdx, setBaseUrlActiveIdx] = useState(-1);
 
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<TestResultState>(null);
+  const [saveState, setSaveState] = useState<SaveState>({ status: 'idle' });
+  const [testState, setTestState] = useState<TestConnectionState>({ status: 'idle' });
+  const [clearCacheState, setClearCacheState] = useState<ClearCacheState>({ status: 'idle' });
 
-  const [confirmingClearCache, setConfirmingClearCache] = useState(false);
-  const [isClearingCache, setIsClearingCache] = useState(false);
-  const [clearCacheError, setClearCacheError] = useState<string | null>(null);
-
-  const isSaving = saveStatus === 'submitting';
+  const isSaving = saveState.status === 'submitting';
+  const isTesting = testState.status === 'testing';
+  const isConfirmingClearCache =
+    clearCacheState.status === 'confirming' || clearCacheState.status === 'clearing';
+  const isClearingCache = clearCacheState.status === 'clearing';
   const testSeqRef = useRef(0);
   const isComposingRef = useRef(false);
 
@@ -235,12 +245,9 @@ export function SettingsSaveEditorTab({
       setApiKeyDrafts(EMPTY_API_KEY_DRAFTS);
       setBaseUrlMenuOpen(false);
       setBaseUrlActiveIdx(-1);
-      setTestResult(null);
-      setIsTesting(false);
-      setSaveStatus('idle');
-      setSaveError(null);
-      setConfirmingClearCache(false);
-      setClearCacheError(null);
+      setTestState({ status: 'idle' });
+      setSaveState({ status: 'idle' });
+      setClearCacheState({ status: 'idle' });
     }
   }, [isOpen]);
 
@@ -312,19 +319,16 @@ export function SettingsSaveEditorTab({
     setProvider(nextProvider);
     setBaseUrlMenuOpen(false);
     setBaseUrlActiveIdx(-1);
-    setTestResult(null);
-    setIsTesting(false);
-    setSaveStatus('idle');
-    setSaveError(null);
+    setTestState({ status: 'idle' });
+    setSaveState({ status: 'idle' });
   };
 
   const handleSave = async () => {
     if (isSaving || !isActiveProviderDirty) return;
-    setSaveStatus('submitting');
-    setSaveError(null);
+    setSaveState({ status: 'submitting' });
     try {
       await onSaveTranslationConfig(buildPayload(false));
-      setSaveStatus('success');
+      setSaveState({ status: 'success' });
       setCurrentApiKey('');
       onShowToast(
         strings.setting_save_editor_saved_toast || 'Save Editor translation settings saved'
@@ -333,59 +337,64 @@ export function SettingsSaveEditorTab({
         void bergamotModels.refresh();
       }
     } catch (err) {
-      setSaveStatus('error');
-      setSaveError(
-        err instanceof Error && err.message
-          ? err.message
-          : strings.setting_save_editor_save_error || 'Failed to save translation settings.'
-      );
+      setSaveState({
+        status: 'error',
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : strings.setting_save_editor_save_error || 'Failed to save translation settings.',
+      });
     }
   };
 
   const handleClearKey = async () => {
     if (isSaving) return;
-    setSaveStatus('submitting');
-    setSaveError(null);
+    setSaveState({ status: 'submitting' });
     try {
       await onSaveTranslationConfig(buildPayload(true));
-      setSaveStatus('success');
+      setSaveState({ status: 'success' });
       setCurrentApiKey('');
       onShowToast(strings.setting_save_editor_key_cleared_toast || 'API key cleared');
       queueMicrotask(() => apiKeyInputRef.current?.focus());
     } catch (err) {
-      setSaveStatus('error');
-      setSaveError(
-        err instanceof Error && err.message
-          ? err.message
-          : strings.setting_save_editor_save_error || 'Failed to clear API key.'
-      );
+      setSaveState({
+        status: 'error',
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : strings.setting_save_editor_save_error || 'Failed to clear API key.',
+      });
     }
   };
 
   const handleTestConnection = async () => {
     if (isTesting) return;
     const seq = ++testSeqRef.current;
-    setIsTesting(true);
-    setTestResult(null);
+    setTestState({ status: 'testing' });
     try {
       const result = await onTestTranslationProvider(buildPayload(false));
       if (testSeqRef.current !== seq) return;
-      setTestResult(result);
+      if (result.ok) {
+        setTestState({ status: 'success', latencyMs: result.latencyMs });
+      } else {
+        setTestState({
+          status: 'error',
+          errorCode: result.errorCode,
+          message: result.message,
+        });
+      }
     } catch (err) {
       if (testSeqRef.current !== seq) return;
-      setTestResult({
-        ok: false,
+      setTestState({
+        status: 'error',
         message:
           err instanceof Error && err.message
             ? err.message
             : strings.setting_save_editor_test_failed || 'Connection test failed.',
       });
     } finally {
-      if (testSeqRef.current === seq) {
-        setIsTesting(false);
-        if (provider === 'bergamot') {
-          void bergamotModels.refresh();
-        }
+      if (testSeqRef.current === seq && provider === 'bergamot') {
+        void bergamotModels.refresh();
       }
     }
   };
@@ -401,48 +410,46 @@ export function SettingsSaveEditorTab({
   };
 
   const handleOpenClearConfirm = () => {
-    setConfirmingClearCache(true);
-    setClearCacheError(null);
+    setClearCacheState({ status: 'confirming' });
     queueMicrotask(() => confirmClearCacheBtnRef.current?.focus());
   };
 
   const handleCancelClearConfirm = () => {
     if (isClearingCache) return;
-    setConfirmingClearCache(false);
+    setClearCacheState({ status: 'idle' });
     queueMicrotask(() => clearCacheBtnRef.current?.focus());
   };
 
   const handleConfirmClearCache = async () => {
     if (isClearingCache) return;
-    setIsClearingCache(true);
-    setClearCacheError(null);
+    setClearCacheState({ status: 'clearing' });
     try {
       const res = await onClearTranslationCache();
       if (res && res.ok) {
-        setConfirmingClearCache(false);
+        setClearCacheState({ status: 'idle' });
         onShowToast(
           strings.setting_save_editor_cache_cleared_toast || 'Translation cache cleared'
         );
         queueMicrotask(() => clearCacheBtnRef.current?.focus());
       } else {
-        setConfirmingClearCache(false);
-        setClearCacheError(
-          res?.error ||
+        setClearCacheState({
+          status: 'error',
+          error:
+            res?.error ||
             strings.setting_save_editor_cache_clear_error ||
-            'Failed to clear translation cache.'
-        );
+            'Failed to clear translation cache.',
+        });
         queueMicrotask(() => clearCacheBtnRef.current?.focus());
       }
     } catch (err) {
-      setConfirmingClearCache(false);
-      setClearCacheError(
-        err instanceof Error && err.message
-          ? err.message
-          : strings.setting_save_editor_cache_clear_error || 'Failed to clear translation cache.'
-      );
+      setClearCacheState({
+        status: 'error',
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : strings.setting_save_editor_cache_clear_error || 'Failed to clear translation cache.',
+      });
       queueMicrotask(() => clearCacheBtnRef.current?.focus());
-    } finally {
-      setIsClearingCache(false);
     }
   };
 
@@ -556,8 +563,10 @@ export function SettingsSaveEditorTab({
           models={bergamotModels.models}
           downloadProgressByPair={bergamotModels.downloadProgressByPair}
           runtimeStatus={bergamotModels.runtimeStatus}
-          isLoading={bergamotModels.isLoading}
-          loadError={bergamotModels.loadError}
+          isLoading={bergamotModels.loadState.kind === 'loading'}
+          loadError={
+            bergamotModels.loadState.kind === 'error' ? bergamotModels.loadState.error : null
+          }
           actionError={bergamotModels.actionError}
           pendingActionByPair={bergamotModels.pendingActionByPair}
           isUnloading={bergamotModels.isUnloading}
@@ -960,24 +969,24 @@ export function SettingsSaveEditorTab({
         </div>
       </div>
 
-      {saveStatus === 'error' && saveError && (
+      {saveState.status === 'error' && (
         <div className="settings-save-editor-feedback" role="alert">
-          {saveError}
+          {saveState.error}
         </div>
       )}
 
-      {testResult && (
+      {(testState.status === 'success' || testState.status === 'error') && (
         <div
           className="settings-save-editor-feedback"
-          role={testResult.ok ? 'status' : 'alert'}
+          role={testState.status === 'success' ? 'status' : 'alert'}
         >
-          {testResult.ok
+          {testState.status === 'success'
             ? (
                 strings.setting_save_editor_test_success || 'Connected ({latency} ms)'
-              ).replace('{latency}', String(testResult.latencyMs))
-            : testResult.errorCode
-              ? `${testResult.errorCode}: ${testResult.message}`
-              : testResult.message}
+              ).replace('{latency}', String(testState.latencyMs))
+            : testState.errorCode
+              ? `${testState.errorCode}: ${testState.message}`
+              : testState.message}
         </div>
       )}
 
@@ -993,7 +1002,7 @@ export function SettingsSaveEditorTab({
           </span>
         </div>
         <div className="setting-control-zone settings-save-editor-actions">
-          {!confirmingClearCache ? (
+          {!isConfirmingClearCache ? (
             <button
               ref={clearCacheBtnRef}
               type="button"
@@ -1028,9 +1037,9 @@ export function SettingsSaveEditorTab({
         </div>
       </div>
 
-      {clearCacheError && (
+      {clearCacheState.status === 'error' && (
         <div className="settings-save-editor-feedback" role="alert">
-          {clearCacheError}
+          {clearCacheState.error}
         </div>
       )}
     </div>

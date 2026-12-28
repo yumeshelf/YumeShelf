@@ -7,7 +7,17 @@ import { PathReorderList } from './PathReorderList';
 import { SettingInfoTooltip } from './SettingInfoTooltip';
 import { HiddenItemsModal } from './HiddenItemsModal';
 
-export type LibraryAsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
+export type LibraryAsyncStatus =
+  | { readonly status: 'idle' }
+  | { readonly status: 'submitting' }
+  | { readonly status: 'success' }
+  | { readonly status: 'error'; readonly error: string };
+
+export type LibraryPathOperationStatus =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'mutating' }
+  | { readonly kind: 'adding-game' }
+  | { readonly kind: 'scanning' };
 
 export interface SettingsLibraryPathsListProps {
   libraryPaths: readonly string[];
@@ -25,9 +35,7 @@ export interface SettingsLibraryPathsGroupProps {
   libraryPaths: readonly string[];
   folderAliases?: Readonly<Record<string, string>>;
   targetPlatform?: PlatformInput;
-  isMutating: boolean;
-  isScanning: boolean;
-  isAddingGame: boolean;
+  operationStatus: LibraryPathOperationStatus;
   onAddLibraryPath: () => void;
   onAddManualGame: () => void;
   onOpenPath: (dirPath: string) => void;
@@ -63,7 +71,6 @@ export interface SettingsLibraryCategoriesGroupProps {
     isCreating: boolean;
     name: string;
     status: LibraryAsyncStatus;
-    error: string | null;
     inputRef: React.RefObject<HTMLInputElement | null>;
     onStart: () => void;
     onCancel: () => void;
@@ -74,7 +81,6 @@ export interface SettingsLibraryCategoriesGroupProps {
     renamingId: string | null;
     draft: string;
     status: LibraryAsyncStatus;
-    error: string | null;
     onStart: (categoryId: string, currentName: string) => void;
     onCancel: () => void;
     onDraftChange: (draft: string) => void;
@@ -82,8 +88,7 @@ export interface SettingsLibraryCategoriesGroupProps {
   };
   remove: {
     pendingId: string | null;
-    isDeleting: boolean;
-    error: string | null;
+    status: LibraryAsyncStatus;
     onRequest: (categoryId: string) => void;
     onCancel: (categoryId: string) => void;
     onConfirm: (categoryId: string, index: number) => void;
@@ -230,9 +235,7 @@ export function SettingsLibraryTab({
     libraryPaths,
     folderAliases,
     targetPlatform,
-    isMutating,
-    isScanning,
-    isAddingGame,
+    operationStatus,
     onAddLibraryPath,
     onAddManualGame,
     onOpenPath,
@@ -260,7 +263,6 @@ export function SettingsLibraryTab({
       isCreating: isCreatingCategory,
       name: newCategoryName,
       status: categoryCreateStatus,
-      error: categoryCreateError,
       inputRef: newCategoryInputRef,
       onStart: onStartCreateCategory,
       onCancel: onCancelCreateCategory,
@@ -271,7 +273,6 @@ export function SettingsLibraryTab({
       renamingId: renamingCategoryId,
       draft: renameCategoryDraft,
       status: categoryRenameStatus,
-      error: categoryRenameError,
       onStart: onStartRenameCategory,
       onCancel: onCancelRenameCategory,
       onDraftChange: onRenameCategoryDraftChange,
@@ -279,8 +280,7 @@ export function SettingsLibraryTab({
     },
     remove: {
       pendingId: pendingDeleteCategoryId,
-      isDeleting: isDeletingCategory,
-      error: categoryDeleteError,
+      status: categoryDeleteStatus,
       onRequest: onRequestDeleteCategory,
       onCancel: onCancelDeleteCategory,
       onConfirm: onConfirmDeleteCategory,
@@ -289,6 +289,19 @@ export function SettingsLibraryTab({
     itemRefs: categoryItemRefs,
     deleteTriggerRefs,
   } = categories;
+  const isMutating =
+    operationStatus.kind === 'mutating' || operationStatus.kind === 'adding-game';
+  const isAddingGame = operationStatus.kind === 'adding-game';
+  const isScanning = operationStatus.kind === 'scanning';
+  const isCategoryCreateSubmitting = categoryCreateStatus.status === 'submitting';
+  const categoryCreateError =
+    categoryCreateStatus.status === 'error' ? categoryCreateStatus.error : null;
+  const isCategoryRenameSubmitting = categoryRenameStatus.status === 'submitting';
+  const categoryRenameError =
+    categoryRenameStatus.status === 'error' ? categoryRenameStatus.error : null;
+  const isDeletingCategory = categoryDeleteStatus.status === 'submitting';
+  const categoryDeleteError =
+    categoryDeleteStatus.status === 'error' ? categoryDeleteStatus.error : null;
   const [isHiddenItemsOpen, setIsHiddenItemsOpen] = useState(false);
   const pathsListProps: SettingsLibraryPathsListProps = {
     libraryPaths,
@@ -546,21 +559,21 @@ export function SettingsLibraryTab({
             <button
               type="submit"
               className="small-btn"
-              aria-disabled={categoryCreateStatus === 'submitting'}
+              aria-disabled={isCategoryCreateSubmitting}
               style={
-                categoryCreateStatus === 'submitting'
+                isCategoryCreateSubmitting
                   ? { pointerEvents: 'none', opacity: 0.6 }
                   : undefined
               }
             >
-              {categoryCreateStatus === 'submitting' ? 'Saving...' : 'Create'}
+              {isCategoryCreateSubmitting ? 'Saving...' : 'Create'}
             </button>
             <button
               type="button"
               className="small-btn secondary-btn"
-              aria-disabled={categoryCreateStatus === 'submitting'}
+              aria-disabled={isCategoryCreateSubmitting}
               onClick={() => {
-                if (categoryCreateStatus === 'submitting') return;
+                if (isCategoryCreateSubmitting) return;
                 onCancelCreateCategory();
               }}
             >
@@ -616,21 +629,21 @@ export function SettingsLibraryTab({
                     <button
                       type="submit"
                       className="small-btn"
-                      aria-disabled={categoryRenameStatus === 'submitting'}
+                      aria-disabled={isCategoryRenameSubmitting}
                       style={
-                        categoryRenameStatus === 'submitting'
+                        isCategoryRenameSubmitting
                           ? { pointerEvents: 'none', opacity: 0.6 }
                           : undefined
                       }
                     >
-                      {categoryRenameStatus === 'submitting' ? 'Saving...' : 'Save'}
+                      {isCategoryRenameSubmitting ? 'Saving...' : 'Save'}
                     </button>
                     <button
                       type="button"
                       className="small-btn secondary-btn"
-                      aria-disabled={categoryRenameStatus === 'submitting'}
+                      aria-disabled={isCategoryRenameSubmitting}
                       onClick={() => {
-                        if (categoryRenameStatus === 'submitting') return;
+                        if (isCategoryRenameSubmitting) return;
                         onCancelRenameCategory();
                       }}
                     >

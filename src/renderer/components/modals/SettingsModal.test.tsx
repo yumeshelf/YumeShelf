@@ -1906,4 +1906,48 @@ describe('SettingsModal', () => {
     });
     expect(document.activeElement).toBe(screen.getByLabelText('Categories list'));
   });
+
+  it('transitions category create, rename, and delete LibraryAsyncStatus cleanly from error back to idle/submitting', async () => {
+    const electronAPI = createMockElectronAPI({
+      createCategory: vi.fn().mockResolvedValueOnce({ ok: false, error: 'Create failed' }),
+      deleteCategory: vi.fn().mockResolvedValueOnce({ ok: false, reason: 'Delete failed' }),
+    });
+
+    renderSettingsModal(
+      { electronAPI },
+      {
+        categories: [{ id: 'cat-1', name: 'Action' }],
+        config: {
+          libraryPaths: ['D:\\Games'],
+          libraryPath: 'D:\\Games',
+          maxDepth: 2,
+          autoLaunch: false,
+          minimizeToTray: false,
+          exposeBetaOptions: true,
+        },
+      }
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Category' }));
+    const nameInput = screen.getByLabelText('New category name');
+    fireEvent.change(nameInput, { target: { value: 'Puzzle' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe('Create failed');
+    });
+
+    // Editing clears error back to idle
+    fireEvent.change(nameInput, { target: { value: 'Puzzle 2' } });
+    expect(document.getElementById('category-create-error')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Delete error keeps confirmation popover open and renders alert
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Action' }));
+    const popover = screen.getByRole('dialog', { name: 'Confirm deletion of Action' });
+    fireEvent.click(within(popover).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(within(popover).getByRole('alert').textContent).toBe('Delete failed');
+    });
+  });
 });
