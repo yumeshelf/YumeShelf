@@ -1,5 +1,6 @@
 import type { IpcMain } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DevAutoLaunchState } from '../../core/startup-config';
 import { createIpcRegistrar } from '../router';
 import { AppIpcController } from './app.controller';
 
@@ -14,13 +15,18 @@ function createAppHarness(overrides: {
   app?: Record<string, unknown>;
   startupServices?: Record<string, unknown>;
   appUpdateServices?: Record<string, unknown>;
+  initialAutoLaunch?: DevAutoLaunchState;
+  onSetMinimizeToTray?: (enabled: boolean) => void;
 } = {}) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const onHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const mockIpcMain = {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       handlers.set(channel, handler);
     }),
-    on: vi.fn(),
+    on: vi.fn((channel: string, listener: (...args: unknown[]) => unknown) => {
+      onHandlers.set(channel, listener);
+    }),
   } as unknown as IpcMain;
 
   const ipcRegistrar = createIpcRegistrar(mockIpcMain, {
@@ -38,10 +44,12 @@ function createAppHarness(overrides: {
     shell: overrides.shell,
     startupServices: overrides.startupServices,
     appUpdateServices: overrides.appUpdateServices,
+    initialAutoLaunch: overrides.initialAutoLaunch,
+    onSetMinimizeToTray: overrides.onSetMinimizeToTray,
   } as never);
   controller.registerHandlers();
 
-  return { handlers };
+  return { handlers, onHandlers };
 }
 
 describe('AppIpcController (open-external-url)', () => {
@@ -324,5 +332,110 @@ describe('AppIpcController (log-app-update-debug & set-auto-launch)', () => {
     expect(logged).not.toContain('alice');
     expect(logged).not.toContain('tok123');
     expect(logged).not.toContain('strsecret');
+  });
+});
+
+describe('AppIpcController (startup autoLaunch & set-minimize-to-tray)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keeps devAutoLaunchState off and skips setLoginItemSettings when initialAutoLaunch is omitted', async () => {
+    const setLoginItemSettings = vi.fn();
+    const devHarness = createAppHarness({
+      app: { isPackaged: false, setLoginItemSettings },
+    });
+    expect(await devHarness.handlers.get('get-auto-launch')!(ALLOWED_EVENT)).toEqual({
+      __yumeshelfIpc: 'ok',
+      data: 'off',
+    });
+    expect(setLoginItemSettings).not.toHaveBeenCalled();
+
+    createAppHarness({
+      app: { isPackaged: true, setLoginItemSettings },
+    });
+    expect(setLoginItemSettings).not.toHaveBeenCalled();
+  });
+
+  it('syncs explicit initialAutoLaunch in dev mode and packaged mode', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const setLoginItemSettings = vi.fn();
+
+    const devHarness = createAppHarness({
+      app: { isPackaged: false, setLoginItemSettings },
+      initialAutoLaunch: 'minimized',
+    });
+    expect(await devHarness.handlers.get('get-auto-launch')!(ALLOWED_EVENT)).toEqual({
+      __yumeshelfIpc: 'ok',
+      data: 'minimized',
+    });
+    expect(setLoginItemSettings).not.toHaveBeenCalled();
+
+    for (const [state, expected] of [
+      ['off', { openAtLogin: false, args: [] }],
+      ['on', { openAtLogin: true, args: [] }],
+      ['minimized', { openAtLogin: true, args: ['--minimized'] }],
+    ] as const) {
+      setLoginItemSettings.mockClear();
+      createAppHarness({
+        app: { isPackaged: true, setLoginItemSettings },
+        initialAutoLaunch: state,
+      });
+      expect(setLoginItemSettings).toHaveBeenCalledWith(expected);
+    }
+  });
+
+  it('contains packaged startup setLoginItemSettings throws with redacted cause chain and still registers downstream handlers', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const setLoginItemSettings = vi.fn(() => {
+      throw new Error('startup login denied at C:\\Users\\alice\\login api_key=rootsec1', {
+        cause: new Error('inner cause /home/alice/autostart Authorization: Bearer innersec2'),
+      });
+    });
+
+    const { handlers, onHandlers } = createAppHarness({
+      app: { isPackaged: true, setLoginItemSettings },
+      initialAutoLaunch: 'on',
+    });
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[AUTO-LAUNCH][STARTUP] Failed to sync autoLaunch settings:',
+      expect.objectContaining({ errorChain: expect.any(Array) })
+    );
+    const logged = JSON.stringify(errorSpy.mock.calls);
+    expect(logged).toContain('<USER_DIR>');
+    expect(logged).toContain('[REDACTED]');
+    expect(logged).not.toContain('alice');
+    expect(logged).not.toContain('rootsec1');
+    expect(logged).not.toContain('innersec2');
+
+    for (const channel of [
+      'get-app-version',
+      'set-auto-launch',
+      'get-auto-launch',
+      'open-external-url',
+      'bootstrap-app',
+    ]) {
+      expect(handlers.has(channel), `Expected handler ${channel} to be registered`).toBe(true);
+    }
+    expect(onHandlers.has('set-minimize-to-tray')).toBe(true);
+  });
+
+  it('guards set-minimize-to-tray by sender frame and coerces enabled to boolean', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onSetMinimizeToTray = vi.fn();
+    const { onHandlers } = createAppHarness({ onSetMinimizeToTray });
+    const listener = onHandlers.get('set-minimize-to-tray')!;
+    expect(listener).toBeTypeOf('function');
+
+    listener(undefined, true);
+    listener({ senderFrame: { url: 'https://evil.example/index.html' } }, true);
+    expect(onSetMinimizeToTray).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+
+    listener(ALLOWED_EVENT, 1);
+    listener(ALLOWED_EVENT, 0);
+    expect(onSetMinimizeToTray).toHaveBeenNthCalledWith(1, true);
+    expect(onSetMinimizeToTray).toHaveBeenNthCalledWith(2, false);
   });
 });

@@ -1,14 +1,89 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
+import type { App, BrowserWindow, Session } from 'electron';
+import type { AppPathsInstance } from '../core/app-paths';
 
-const mocks = vi.hoisted(() => {
-  const webContentsListeners = new Map<string, (...args: any[]) => any>();
-  const winListeners = new Map<string, (...args: any[]) => any>();
-  let windowOpenHandler: ((details: { url: string }) => any) | null = null;
-  let headersReceivedCb: ((details: any, cb: (res: any) => void) => void) | null = null;
+const fsMocks = vi.hoisted(() => ({
+  access: vi.fn<(p: string) => Promise<void>>(async () => undefined),
+  mkdir: vi.fn<(p: string, opts?: unknown) => Promise<void>>(async () => undefined),
+  writeFile: vi.fn<(p: string, data: string) => Promise<void>>(async () => undefined),
+  rename: vi.fn<(src: string, dst: string) => Promise<void>>(async () => undefined),
+  unlink: vi.fn<(p: string) => Promise<void>>(async () => undefined),
+}));
 
-  const mockWin: any = {
+vi.mock('electron', () => ({
+  BrowserWindow: vi.fn(),
+  Tray: vi.fn(),
+  Menu: { buildFromTemplate: vi.fn(() => ({})) },
+  session: { defaultSession: { webRequest: { onHeadersReceived: vi.fn() } } },
+  shell: { openExternal: vi.fn(async () => {}) },
+  dialog: { showMessageBoxSync: vi.fn(() => 1) },
+}));
+
+vi.mock('node:fs/promises', () => ({
+  access: fsMocks.access,
+  mkdir: fsMocks.mkdir,
+  writeFile: fsMocks.writeFile,
+  rename: fsMocks.rename,
+  unlink: fsMocks.unlink,
+}));
+
+import {
+  createMainWindowController,
+  logStartupDiagnostics,
+  revealAndFocusWindow,
+  type MainWindowControllerDeps,
+} from './main-window';
+
+interface MockWindowHarness {
+  win: {
+    isDestroyed: ReturnType<typeof vi.fn>;
+    isMinimized: ReturnType<typeof vi.fn>;
+    isVisible: ReturnType<typeof vi.fn>;
+    isFocused: ReturnType<typeof vi.fn>;
+    restore: ReturnType<typeof vi.fn>;
+    show: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
+    hide: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+    minimize: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+    removeMenu: ReturnType<typeof vi.fn>;
+    setMenuBarVisibility: ReturnType<typeof vi.fn>;
+    setTitle: ReturnType<typeof vi.fn>;
+    loadURL: ReturnType<typeof vi.fn>;
+    loadFile: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    once: ReturnType<typeof vi.fn>;
+    webContents: {
+      on: ReturnType<typeof vi.fn>;
+      setWindowOpenHandler: ReturnType<typeof vi.fn>;
+    };
+  };
+  winListeners: Map<string, Array<(...args: unknown[]) => void>>;
+  webContentsListeners: Map<string, Array<(...args: unknown[]) => void>>;
+  getWindowOpenHandler: () => ((details: { url: string }) => unknown) | null;
+  emitWin: (event: string, ...args: unknown[]) => void;
+  emitWebContents: (event: string, ...args: unknown[]) => void;
+}
+
+function createMockWindowHarness(): MockWindowHarness {
+  const winListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const onceListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const webContentsListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  let windowOpenHandler: ((details: { url: string }) => unknown) | null = null;
+
+  const pushListener = (
+    map: Map<string, Array<(...args: unknown[]) => void>>,
+    event: string,
+    cb: (...args: unknown[]) => void
+  ) => {
+    const list = map.get(event) ?? [];
+    list.push(cb);
+    map.set(event, list);
+  };
+
+  const win = {
     isDestroyed: vi.fn(() => false),
     isMinimized: vi.fn(() => false),
     isVisible: vi.fn(() => true),
@@ -25,168 +100,170 @@ const mocks = vi.hoisted(() => {
     setTitle: vi.fn(),
     loadURL: vi.fn(async () => {}),
     loadFile: vi.fn(async () => {}),
-    on: vi.fn((event: string, cb: (...args: any[]) => void) => {
-      winListeners.set(event, cb);
+    on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      pushListener(winListeners, event, cb);
     }),
-    once: vi.fn(),
+    once: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      pushListener(onceListeners, event, cb);
+    }),
     webContents: {
-      on: vi.fn((event: string, cb: (...args: any[]) => void) => {
-        webContentsListeners.set(event, cb);
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        pushListener(webContentsListeners, event, cb);
       }),
-      setWindowOpenHandler: vi.fn((handler: (details: { url: string }) => any) => {
+      setWindowOpenHandler: vi.fn((handler: (details: { url: string }) => unknown) => {
         windowOpenHandler = handler;
       }),
     },
   };
 
-  const BrowserWindowMock: any = vi.fn(function () {
-    return mockWin;
+  return {
+    win,
+    winListeners,
+    webContentsListeners,
+    getWindowOpenHandler: () => windowOpenHandler,
+    emitWin(event: string, ...args: unknown[]) {
+      for (const cb of [...(winListeners.get(event) ?? [])]) {
+        cb(...args);
+      }
+      const oneShots = onceListeners.get(event);
+      if (oneShots) {
+        onceListeners.delete(event);
+        for (const cb of oneShots) {
+          cb(...args);
+        }
+      }
+    },
+    emitWebContents(event: string, ...args: unknown[]) {
+      for (const cb of [...(webContentsListeners.get(event) ?? [])]) {
+        cb(...args);
+      }
+    },
+  };
+}
+
+function createMockSession() {
+  let headersReceivedCb:
+    | ((details: { responseHeaders: Record<string, string[]> }, cb: (res: { responseHeaders: Record<string, string[]> }) => void) => void)
+    | null = null;
+  const onHeadersReceived = vi.fn(
+    (
+      cb: (
+        details: { responseHeaders: Record<string, string[]> },
+        resCb: (res: { responseHeaders: Record<string, string[]> }) => void
+      ) => void
+    ) => {
+      headersReceivedCb = cb;
+    }
+  );
+  return {
+    session: {
+      webRequest: { onHeadersReceived },
+    } as unknown as Session,
+    onHeadersReceived,
+    getHeadersReceivedCb: () => headersReceivedCb,
+  };
+}
+
+function createControllerHarness(options: { sharedSession?: Session } = {}) {
+  const createdWindows: MockWindowHarness[] = [];
+  const trayListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const trayDestroyMock = vi.fn();
+
+  const BrowserWindowMock = vi.fn(function () {
+    const harness = createMockWindowHarness();
+    createdWindows.push(harness);
+    return harness.win;
   });
 
-  const trayDestroyMock = vi.fn();
-  const trayListeners = new Map<string, (...args: any[]) => any>();
-  const TrayMock: any = vi.fn(function () {
+  const TrayMock = vi.fn(function () {
     return {
       setToolTip: vi.fn(),
       setContextMenu: vi.fn(),
-      on: vi.fn((event: string, cb: (...args: any[]) => any) => {
-        trayListeners.set(event, cb);
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        const list = trayListeners.get(event) ?? [];
+        list.push(cb);
+        trayListeners.set(event, list);
       }),
       destroy: trayDestroyMock,
     };
   });
 
-  const ipcMainListeners = new Map<string, (...args: any[]) => any>();
-  const ipcMainOn = vi.fn((channel: string, cb: (...args: any[]) => void) => {
-    ipcMainListeners.set(channel, cb);
-  });
+  const MenuMock = { buildFromTemplate: vi.fn(() => ({})) };
+  const sessionHarness = options.sharedSession
+    ? { session: options.sharedSession, onHeadersReceived: null, getHeadersReceivedCb: () => null }
+    : createMockSession();
+  const shellMock = { openExternal: vi.fn(async () => {}) };
+  const dialogMock = { showMessageBoxSync: vi.fn(() => 1) };
+
+  const deps = {
+    BrowserWindow: BrowserWindowMock,
+    Tray: TrayMock,
+    Menu: MenuMock,
+    session: { defaultSession: sessionHarness.session },
+    shell: shellMock,
+    dialog: dialogMock,
+  } as unknown as MainWindowControllerDeps;
+
+  const controller = createMainWindowController(deps);
+
   return {
-    webContentsListeners,
-    winListeners,
-    trayListeners,
-    trayDestroyMock,
-    ipcMainListeners,
-    getWindowOpenHandler: () => windowOpenHandler,
-    setWindowOpenHandler: (h: any) => {
-      windowOpenHandler = h;
-    },
-    getHeadersReceivedCb: () => headersReceivedCb,
-    setHeadersReceivedCb: (cb: any) => {
-      headersReceivedCb = cb;
-    },
-    mockWin,
+    controller,
     BrowserWindowMock,
     TrayMock,
-    dialogShowMessageBoxSync: vi.fn(() => 1),
-    shellOpenExternal: vi.fn(async () => {}),
-    ipcMainOn,
-    existsSyncOverride: null as null | ((p: string) => boolean),
-    readFileSyncOverride: null as null | ((p: string) => string),
-    writeFileSyncShouldThrow: false,
-  };
-});
-
-vi.mock('electron', () => ({
-  BrowserWindow: mocks.BrowserWindowMock,
-  Tray: mocks.TrayMock,
-  Menu: { buildFromTemplate: vi.fn(() => ({})) },
-  ipcMain: { on: mocks.ipcMainOn },
-  session: {
-    defaultSession: {
-      webRequest: {
-        onHeadersReceived: vi.fn((cb: any) => {
-          mocks.setHeadersReceivedCb(cb);
-        }),
-      },
-    },
-  },
-  shell: { openExternal: mocks.shellOpenExternal },
-  dialog: { showMessageBoxSync: mocks.dialogShowMessageBoxSync },
-}));
-
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
-  return {
-    ...actual,
-    existsSync: vi.fn((p: any) => {
-      if (mocks.existsSyncOverride) return mocks.existsSyncOverride(String(p));
-      return actual.existsSync(p);
-    }),
-    readFileSync: vi.fn((p: any, enc?: any) => {
-      if (mocks.readFileSyncOverride) return mocks.readFileSyncOverride(String(p));
-      return actual.readFileSync(p, enc);
-    }),
-    mkdirSync: vi.fn(),
-    writeFileSync: vi.fn(() => {
-      if (mocks.writeFileSyncShouldThrow) {
-        throw new Error('EACCES: C:\\Users\\alice\\AppData\\probe.tmp');
+    MenuMock,
+    sessionHarness,
+    shellMock,
+    dialogMock,
+    createdWindows,
+    trayDestroyMock,
+    emitTray(event: string, ...args: unknown[]) {
+      for (const cb of [...(trayListeners.get(event) ?? [])]) {
+        cb(...args);
       }
+    },
+  };
+}
+
+function createMockApp(overrides: {
+  isPackaged?: boolean;
+  getPath?: (name: string) => string;
+} = {}) {
+  const appListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const app = {
+    isPackaged: overrides.isPackaged ?? true,
+    getAppPath: vi.fn(() => 'C:\\Users\\alice\\App\\app.asar'),
+    getPath: vi.fn(overrides.getPath ?? ((name: string) => `C:\\Users\\alice\\AppData\\${name}`)),
+    relaunch: vi.fn(),
+    exit: vi.fn(),
+    quit: vi.fn(),
+    on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      const list = appListeners.get(event) ?? [];
+      list.push(cb);
+      appListeners.set(event, list);
     }),
-    renameSync: vi.fn(),
-    unlinkSync: vi.fn(),
+    emit(event: string, ...args: unknown[]) {
+      for (const cb of [...(appListeners.get(event) ?? [])]) {
+        cb(...args);
+      }
+    },
   };
-});
+  return app;
+}
 
-import {
-  _resetMainWindowStateForTesting,
-  createMainWindow,
-  focusMainWindow,
-  isMainWindowFocused,
-  logStartupDiagnostics,
-  revealAndFocusWindow,
-} from './main-window';
+const basePaths = {
+  mainWindowIconPath: path.join('D:', 'Projects', 'YumeShelf', 'assets', 'icon.png'),
+  trayIconPath: path.join('D:', 'Projects', 'YumeShelf', 'assets', 'yumeshelf_tray.ico'),
+  preloadPath: path.join('D:', 'Projects', 'YumeShelf', 'dist', 'preload.js'),
+  indexHtmlPath: path.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'index.html'),
+} as unknown as AppPathsInstance;
 
-describe('main-window hardening and crash recovery', () => {
-  function createMockApp() {
-    const appListeners = new Map<string, (...args: any[]) => void>();
-    return {
-      isPackaged: true,
-      getAppPath: vi.fn(() => 'C:\\Users\\alice\\App\\app.asar'),
-      getPath: vi.fn((name: string) => `C:\\Users\\alice\\AppData\\${name}`),
-      relaunch: vi.fn(),
-      exit: vi.fn(),
-      quit: vi.fn(),
-      on: vi.fn((event: string, cb: (...args: any[]) => void) => {
-        appListeners.set(event, cb);
-      }),
-      emit(event: string) {
-        appListeners.get(event)?.();
-      },
-    };
-  }
-
-  const basePaths = {
-    mainWindowIconPath: path.join('D:', 'Projects', 'YumeShelf', 'assets', 'icon.png'),
-    trayIconPath: path.join('D:', 'Projects', 'YumeShelf', 'assets', 'yumeshelf_tray.ico'),
-    preloadPath: path.join('D:', 'Projects', 'YumeShelf', 'dist', 'preload.js'),
-    indexHtmlPath: path.join('D:', 'Projects', 'YumeShelf', 'dist', 'renderer', 'index.html'),
-  };
-
+describe('main-window controller, diagnostics, and lifecycle', () => {
   beforeEach(() => {
-    _resetMainWindowStateForTesting();
-    mocks.webContentsListeners.clear();
-    mocks.winListeners.clear();
-    mocks.trayListeners.clear();
-    mocks.trayDestroyMock.mockClear();
-    mocks.setWindowOpenHandler(null);
-    mocks.setHeadersReceivedCb(null);
-    mocks.BrowserWindowMock.mockClear();
-    mocks.TrayMock.mockClear();
-    mocks.mockWin.isDestroyed.mockReturnValue(false);
-    mocks.mockWin.isMinimized.mockReturnValue(false);
-    mocks.mockWin.isVisible.mockReturnValue(true);
-    mocks.mockWin.isFocused.mockReturnValue(false);
-    mocks.mockWin.restore.mockClear();
-    mocks.mockWin.show.mockClear();
-    mocks.mockWin.focus.mockClear();
-    mocks.mockWin.hide.mockClear();
-    mocks.mockWin.minimize.mockClear();
-    mocks.mockWin.destroy.mockClear();
-    mocks.dialogShowMessageBoxSync.mockReset().mockReturnValue(1);
-    mocks.shellOpenExternal.mockClear();
-    mocks.existsSyncOverride = null;
-    mocks.readFileSyncOverride = null;
-    mocks.writeFileSyncShouldThrow = false;
+    fsMocks.access.mockReset().mockResolvedValue(undefined);
+    fsMocks.mkdir.mockReset().mockResolvedValue(undefined);
+    fsMocks.writeFile.mockReset().mockResolvedValue(undefined);
+    fsMocks.rename.mockReset().mockResolvedValue(undefined);
+    fsMocks.unlink.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -195,30 +272,83 @@ describe('main-window hardening and crash recovery', () => {
     vi.restoreAllMocks();
   });
 
-  it('sanitizes startup path diagnostics and probe errors via sanitizeUserPaths', () => {
+  it('sanitizes startup path diagnostics and async probe results for ok, EACCES, and exists=true/false', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    mocks.existsSyncOverride = () => true;
-    mocks.writeFileSyncShouldThrow = true;
+    fsMocks.access
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('ENOENT'))
+      .mockResolvedValueOnce(undefined);
+    fsMocks.writeFile
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('EACCES: C:\\Users\\alice\\AppData\\probe.tmp api_key=leak99'))
+      .mockResolvedValueOnce(undefined);
 
-    const mockApp = createMockApp();
-    logStartupDiagnostics(mockApp);
+    await logStartupDiagnostics(createMockApp());
 
-    const output = JSON.stringify(logSpy.mock.calls);
-    expect(output).not.toContain('alice');
-    expect(output).toContain('<USER_DIR>');
+    const probeLines = logSpy.mock.calls
+      .map((args) => String(args[0]))
+      .filter((line) => line.includes('[MAIN][STARTUP] dir probe'));
+    expect(probeLines).toHaveLength(3);
+
+    const userDataLine = probeLines.find((line) => line.includes('dir probe userData'))!;
+    const sessionDataLine = probeLines.find((line) => line.includes('dir probe sessionData'))!;
+    const cacheLine = probeLines.find((line) => line.includes('dir probe cache'))!;
+
+    expect(userDataLine).toContain('exists=true');
+    expect(userDataLine).toContain('"ok":true');
+
+    expect(sessionDataLine).toContain('exists=false');
+    expect(sessionDataLine).toContain('"ok":false');
+    expect(sessionDataLine).toContain('EACCES');
+    expect(sessionDataLine).toContain('<USER_DIR>');
+    expect(sessionDataLine).toContain('[REDACTED]');
+    expect(sessionDataLine).not.toContain('alice');
+    expect(sessionDataLine).not.toContain('leak99');
+
+    expect(cacheLine).toContain('exists=true');
+    expect(cacheLine).toContain('"ok":true');
+    expect(fsMocks.unlink).toHaveBeenCalled();
   });
 
-  it('configures sandbox: true, scrubs telemetry from CSP, and sanitizes console-message logs', () => {
+  it('generates pairwise-unique probe filenames for aliased directories in the same tick and pairs rename(src,dst) to unlink(dst)', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+
+    const sharedDir = path.join('tmp', 'aliased-user-data');
+    const mockApp = createMockApp({
+      getPath: (name: string) =>
+        name === 'userData' || name === 'sessionData' ? sharedDir : path.join('tmp', name),
+    });
+
+    await logStartupDiagnostics(mockApp);
+
+    const srcPaths = fsMocks.writeFile.mock.calls.map(([src]) => src);
+    const renamePairs = fsMocks.rename.mock.calls.map(([src, dst]) => ({ src, dst }));
+    const dstPaths = renamePairs.map((pair) => pair.dst);
+    const unlinkedPaths = fsMocks.unlink.mock.calls.map(([p]) => p);
+
+    expect(srcPaths).toHaveLength(3);
+    expect(new Set(srcPaths).size).toBe(3);
+    expect(dstPaths).toHaveLength(3);
+    expect(new Set(dstPaths).size).toBe(3);
+    for (const pair of renamePairs) {
+      expect(srcPaths).toContain(pair.src);
+      expect(unlinkedPaths).toContain(pair.dst);
+    }
+  });
+
+  it('configures sandbox: true, scrubs telemetry from CSP, and sanitizes/redacts console-message logs', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const h = createControllerHarness();
     const mockApp = createMockApp();
 
-    createMainWindow({
-      app: mockApp as any,
-      paths: basePaths as any,
+    h.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
       launchedAfterUpdate: false,
     });
 
-    expect(mocks.BrowserWindowMock).toHaveBeenCalledWith(
+    expect(h.BrowserWindowMock).toHaveBeenCalledWith(
       expect.objectContaining({
         webPreferences: expect.objectContaining({
           preload: basePaths.preloadPath,
@@ -229,210 +359,234 @@ describe('main-window hardening and crash recovery', () => {
       })
     );
 
-    const headersCb = mocks.getHeadersReceivedCb()!;
+    const headersCb = h.sessionHarness.getHeadersReceivedCb()!;
     expect(headersCb).toBeTypeOf('function');
     const cspCallback = vi.fn();
     headersCb({ responseHeaders: {} }, cspCallback);
-    const cspHeader = cspCallback.mock.calls[0][0].responseHeaders['Content-Security-Policy'][0];
+    const cspHeader = cspCallback.mock.calls[0][0].responseHeaders['Content-Security-Policy'][0] as string;
     expect(cspHeader).not.toContain('yumeshelf-telemetry.sayusumat.workers.dev');
     expect(cspHeader).not.toContain('https://translate.googleapis.com');
     expect(cspHeader).toContain("script-src 'self';");
     expect(cspHeader).toContain("img-src 'self' data: game-icon:;");
     expect(cspHeader).toContain("connect-src 'self'");
 
-    const consoleHandler = mocks.webContentsListeners.get('console-message')!;
-    consoleHandler({
+    h.createdWindows[0].emitWebContents('console-message', {
       sender: { isDestroyed: () => false },
       level: 'info',
-      message: 'Error in C:\\Users\\alice\\save.dat',
+      message: 'Error in C:\\Users\\alice\\save.dat api_key=consoleSecret',
     });
-    expect(logSpy).toHaveBeenCalledWith('[RENDERER-LOG] Error in <USER_DIR>\\save.dat');
+    expect(logSpy).toHaveBeenCalledWith(
+      '[RENDERER-LOG] Error in <USER_DIR>\\save.dat api_key=[REDACTED]'
+    );
   });
 
-  it('allows inline React Refresh preamble script in CSP only when unpackaged dev server is active', () => {
-    const prevDevUrl = process.env.VITE_DEV_SERVER_URL;
-    process.env.VITE_DEV_SERVER_URL = 'http://localhost:5173';
-    try {
-      const devApp = { ...createMockApp(), isPackaged: false };
-      createMainWindow({
-        app: devApp as any,
-        paths: basePaths as any,
-        launchedAfterUpdate: false,
-      });
-      const devCb = mocks.getHeadersReceivedCb()!;
-      const devCspCallback = vi.fn();
-      devCb({ responseHeaders: {} }, devCspCallback);
-      const devCspHeader = devCspCallback.mock.calls[0][0].responseHeaders['Content-Security-Policy'][0];
-      expect(devCspHeader).toContain("script-src 'self' 'unsafe-inline';");
+  it('allows inline React Refresh preamble script in CSP only for unpackaged dev server using isolated sessions', () => {
+    vi.stubEnv('VITE_DEV_SERVER_URL', 'http://localhost:5173');
 
-      const prodApp = { ...createMockApp(), isPackaged: true };
-      createMainWindow({
-        app: prodApp as any,
-        paths: basePaths as any,
-        launchedAfterUpdate: false,
-      });
-      const prodCb = mocks.getHeadersReceivedCb()!;
-      const prodCspCallback = vi.fn();
-      prodCb({ responseHeaders: {} }, prodCspCallback);
-      const prodCspHeader = prodCspCallback.mock.calls[0][0].responseHeaders['Content-Security-Policy'][0];
-      expect(prodCspHeader).toContain("script-src 'self';");
-    } finally {
-      if (prevDevUrl === undefined) {
-        delete process.env.VITE_DEV_SERVER_URL;
-      } else {
-        process.env.VITE_DEV_SERVER_URL = prevDevUrl;
-      }
-    }
+    const devHarness = createControllerHarness();
+    devHarness.controller.createMainWindow({
+      app: createMockApp({ isPackaged: false }) as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+    });
+    const devCspCallback = vi.fn();
+    devHarness.sessionHarness.getHeadersReceivedCb()!({ responseHeaders: {} }, devCspCallback);
+    const devCspHeader = devCspCallback.mock.calls[0][0].responseHeaders['Content-Security-Policy'][0] as string;
+    expect(devCspHeader).toContain("script-src 'self' 'unsafe-inline';");
+
+    const prodHarness = createControllerHarness();
+    prodHarness.controller.createMainWindow({
+      app: createMockApp({ isPackaged: true }) as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+    });
+    const prodCspCallback = vi.fn();
+    prodHarness.sessionHarness.getHeadersReceivedCb()!({ responseHeaders: {} }, prodCspCallback);
+    const prodCspHeader = prodCspCallback.mock.calls[0][0].responseHeaders['Content-Security-Policy'][0] as string;
+    expect(prodCspHeader).toContain("script-src 'self';");
+    expect(prodCspHeader).not.toContain("script-src 'self' 'unsafe-inline'");
+  });
+
+  it('attaches onHeadersReceived at most once per Session instance across multiple controllers', () => {
+    const shared = createMockSession();
+    const first = createControllerHarness({ sharedSession: shared.session });
+    const second = createControllerHarness({ sharedSession: shared.session });
+    const mockApp = createMockApp();
+
+    first.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+    });
+    first.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+    });
+    second.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+    });
+
+    expect(shared.onHeadersReceived).toHaveBeenCalledTimes(1);
   });
 
   it('enforces setWindowOpenHandler and will-navigate containment with platform-aware case comparison', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const mockApp = createMockApp();
+    const h = createControllerHarness();
 
-    createMainWindow({
-      app: mockApp as any,
-      paths: basePaths as any,
+    h.controller.createMainWindow({
+      app: createMockApp() as unknown as App,
+      paths: basePaths,
       launchedAfterUpdate: false,
       platform: 'win32',
     });
 
-    const openHandler = mocks.getWindowOpenHandler()!;
+    const openHandler = h.createdWindows[0].getWindowOpenHandler()!;
     expect(openHandler({ url: 'https://example.com/docs' })).toEqual({ action: 'deny' });
-    expect(mocks.shellOpenExternal).toHaveBeenCalledWith('https://example.com/docs');
+    expect(h.shellMock.openExternal).toHaveBeenCalledWith('https://example.com/docs');
 
-    const willNavigate = mocks.winListeners.get('will-navigate') || mocks.webContentsListeners.get('will-navigate')!;
     const allowedEvent = { preventDefault: vi.fn() };
     const winIndexUrl = 'file:///' + basePaths.indexHtmlPath.replace(/\\/g, '/').toUpperCase();
-    willNavigate(allowedEvent, winIndexUrl);
+    h.createdWindows[0].emitWebContents('will-navigate', allowedEvent, winIndexUrl);
     expect(allowedEvent.preventDefault).not.toHaveBeenCalled();
 
     const siblingBypassEvent = { preventDefault: vi.fn() };
-    willNavigate(siblingBypassEvent, 'file:///D:/Projects/YumeShelf/dist/renderer-evil/index.html');
+    h.createdWindows[0].emitWebContents(
+      'will-navigate',
+      siblingBypassEvent,
+      'file:///D:/Projects/YumeShelf/dist/renderer-evil/index.html'
+    );
     expect(siblingBypassEvent.preventDefault).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalled();
   });
 
-  it('handles render-process-gone for unexpected crash (relaunch/exit/dialog-error), clean-exit, and isQuitting', () => {
+  it('handles render-process-gone for unexpected crash, clean-exit, and isQuitting', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    const h = createControllerHarness();
     const mockApp = createMockApp();
 
-    createMainWindow({
-      app: mockApp as any,
-      paths: basePaths as any,
+    h.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
       launchedAfterUpdate: false,
     });
 
-    const goneHandler = mocks.webContentsListeners.get('render-process-gone')!;
+    const winHarness = h.createdWindows[0];
 
     // 1. Clean exit
-    goneHandler({}, { reason: 'clean-exit', exitCode: 0 });
+    winHarness.emitWebContents('render-process-gone', {}, { reason: 'clean-exit', exitCode: 0 });
     expect(mockApp.quit).toHaveBeenCalledTimes(1);
-    expect(mocks.dialogShowMessageBoxSync).not.toHaveBeenCalled();
+    expect(h.dialogMock.showMessageBoxSync).not.toHaveBeenCalled();
 
     // 2. Unexpected crash -> Relaunch (choice 0)
     mockApp.quit.mockClear();
-    mocks.dialogShowMessageBoxSync.mockReturnValueOnce(0);
-    goneHandler({}, { reason: 'crashed', exitCode: 1 });
-    expect(mocks.mockWin.destroy).toHaveBeenCalledTimes(1);
+    h.dialogMock.showMessageBoxSync.mockReturnValueOnce(0);
+    winHarness.emitWebContents('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+    expect(winHarness.win.destroy).toHaveBeenCalledTimes(1);
     expect(mockApp.relaunch).toHaveBeenCalledTimes(1);
     expect(mockApp.exit).toHaveBeenCalledWith(0);
 
     // 3. Unexpected crash -> Dialog throws -> fallback quit
-    mocks.dialogShowMessageBoxSync.mockImplementationOnce(() => {
+    h.dialogMock.showMessageBoxSync.mockImplementationOnce(() => {
       throw new Error('Dialog failure C:\\Users\\alice\\ui');
     });
-    goneHandler({}, undefined);
+    winHarness.emitWebContents('render-process-gone', {}, undefined);
     expect(mockApp.quit).toHaveBeenCalledTimes(1);
 
     // 4. Normal shutdown (isQuitting = true) suppresses dialog
-    mocks.dialogShowMessageBoxSync.mockClear();
+    h.dialogMock.showMessageBoxSync.mockClear();
     mockApp.quit.mockClear();
     mockApp.emit('before-quit');
-    goneHandler({}, { reason: 'killed', exitCode: -1 });
-    expect(mocks.dialogShowMessageBoxSync).not.toHaveBeenCalled();
+    winHarness.emitWebContents('render-process-gone', {}, { reason: 'killed', exitCode: -1 });
+    expect(h.dialogMock.showMessageBoxSync).not.toHaveBeenCalled();
     expect(mockApp.quit).not.toHaveBeenCalled();
   });
 
   it('starts minimized on taskbar without focus steal or tray on post-update relaunch even when minimizeToTray and startMinimized are true', () => {
     vi.useFakeTimers();
-    const dbPath = path.join('D:', 'Projects', 'YumeShelf', 'library_db.json');
-    mocks.existsSyncOverride = (p) => p === dbPath;
-    mocks.readFileSyncOverride = () => JSON.stringify({ config: { minimizeToTray: true } });
+    const h = createControllerHarness();
 
-    createMainWindow({
-      app: createMockApp() as any,
-      paths: { ...basePaths, dbFile: dbPath } as any,
+    h.controller.createMainWindow({
+      app: createMockApp() as unknown as App,
+      paths: basePaths,
       launchedAfterUpdate: true,
       startMinimized: true,
+      initialMinimizeToTray: true,
     });
 
-    expect(mocks.BrowserWindowMock).toHaveBeenCalledWith(
-      expect.objectContaining({ show: false })
-    );
-    expect(mocks.mockWin.minimize).toHaveBeenCalledTimes(1);
-    expect(mocks.mockWin.show).not.toHaveBeenCalled();
-    expect(mocks.mockWin.focus).not.toHaveBeenCalled();
-    expect(mocks.TrayMock).not.toHaveBeenCalled();
+    const winHarness = h.createdWindows[0];
+    expect(h.BrowserWindowMock).toHaveBeenCalledWith(expect.objectContaining({ show: false }));
+    expect(winHarness.win.minimize).toHaveBeenCalledTimes(1);
+    expect(winHarness.win.show).not.toHaveBeenCalled();
+    expect(winHarness.win.focus).not.toHaveBeenCalled();
+    expect(h.TrayMock).not.toHaveBeenCalled();
+    expect(h.controller.isHiddenToTray()).toBe(false);
 
-    // Advance well past legacy 1200ms timer and emit ready-to-show
-    mocks.winListeners.get('ready-to-show')?.();
+    winHarness.emitWin('ready-to-show');
     vi.advanceTimersByTime(5000);
-    expect(mocks.mockWin.show).not.toHaveBeenCalled();
-    expect(mocks.mockWin.focus).not.toHaveBeenCalled();
-    expect(mocks.TrayMock).not.toHaveBeenCalled();
+    expect(winHarness.win.show).not.toHaveBeenCalled();
+    expect(winHarness.win.focus).not.toHaveBeenCalled();
+    expect(h.TrayMock).not.toHaveBeenCalled();
   });
 
-  it('preserves explicit isHiddenToTray semantics across close-to-tray, non-tray hide, and normal startMinimized', () => {
-    const dbPath = path.join('D:', 'Projects', 'YumeShelf', 'library_db.json');
-    mocks.existsSyncOverride = (p) => p === dbPath;
-    mocks.readFileSyncOverride = () => JSON.stringify({ config: { minimizeToTray: true } });
+  it('preserves explicit isHiddenToTray semantics and trayIconPath across close-to-tray, non-tray hide, and normal startMinimized', () => {
+    const h = createControllerHarness();
 
-    // Normal startMinimized + minimizeToTray starts hidden in tray without calling minimize()
-    createMainWindow({
-      app: createMockApp() as any,
-      paths: { ...basePaths, dbFile: dbPath } as any,
+    h.controller.createMainWindow({
+      app: createMockApp() as unknown as App,
+      paths: basePaths,
       launchedAfterUpdate: false,
       startMinimized: true,
+      initialMinimizeToTray: true,
     });
-    expect(mocks.BrowserWindowMock).toHaveBeenCalledWith(
-      expect.objectContaining({ show: false })
-    );
-    expect(mocks.mockWin.minimize).not.toHaveBeenCalled();
-    expect(mocks.TrayMock).toHaveBeenCalledTimes(1);
-    expect(mocks.TrayMock).toHaveBeenCalledWith(basePaths.trayIconPath);
+
+    const winHarness = h.createdWindows[0];
+    expect(h.BrowserWindowMock).toHaveBeenCalledWith(expect.objectContaining({ show: false }));
+    expect(winHarness.win.minimize).not.toHaveBeenCalled();
+    expect(h.controller.isHiddenToTray()).toBe(true);
+    expect(h.TrayMock).toHaveBeenCalledTimes(1);
+    expect(h.TrayMock).toHaveBeenCalledWith(basePaths.trayIconPath);
 
     // Double-click tray restores window and destroys tray
-    mocks.mockWin.isMinimized.mockReturnValue(true);
-    mocks.trayListeners.get('double-click')?.();
-    expect(mocks.mockWin.restore).toHaveBeenCalledTimes(1);
-    expect(mocks.mockWin.show).toHaveBeenCalledTimes(1);
-    expect(mocks.mockWin.focus).toHaveBeenCalledTimes(1);
-    expect(mocks.trayDestroyMock).toHaveBeenCalledTimes(1);
+    winHarness.win.isMinimized.mockReturnValue(true);
+    h.emitTray('double-click');
+    expect(h.controller.isHiddenToTray()).toBe(false);
+    expect(winHarness.win.restore).toHaveBeenCalledTimes(1);
+    expect(winHarness.win.show).toHaveBeenCalledTimes(1);
+    expect(winHarness.win.focus).toHaveBeenCalledTimes(1);
+    expect(h.trayDestroyMock).toHaveBeenCalledTimes(1);
 
     // Non-tray hide does not instantiate Tray
-    mocks.TrayMock.mockClear();
-    mocks.mockWin.isVisible.mockReturnValue(false);
-    mocks.winListeners.get('hide')?.();
-    expect(mocks.TrayMock).not.toHaveBeenCalled();
+    h.TrayMock.mockClear();
+    winHarness.win.isVisible.mockReturnValue(false);
+    winHarness.emitWin('hide');
+    expect(h.TrayMock).not.toHaveBeenCalled();
+    expect(h.controller.isHiddenToTray()).toBe(false);
 
     // Closing the window while !isQuitting && minimizeToTray sets isHiddenToTray and spawns Tray
     const closeEvent = { preventDefault: vi.fn() };
-    mocks.winListeners.get('close')?.(closeEvent);
+    winHarness.emitWin('close', closeEvent);
     expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
-    expect(mocks.mockWin.hide).toHaveBeenCalledTimes(1);
-    expect(mocks.TrayMock).toHaveBeenCalledTimes(1);
+    expect(winHarness.win.hide).toHaveBeenCalledTimes(1);
+    expect(h.controller.isHiddenToTray()).toBe(true);
+    expect(h.TrayMock).toHaveBeenCalledTimes(1);
 
     // Emitting restore clears isHiddenToTray and destroys Tray
-    mocks.trayDestroyMock.mockClear();
-    mocks.winListeners.get('restore')?.();
-    expect(mocks.trayDestroyMock).toHaveBeenCalledTimes(1);
+    h.trayDestroyMock.mockClear();
+    winHarness.emitWin('restore');
+    expect(h.controller.isHiddenToTray()).toBe(false);
+    expect(h.trayDestroyMock).toHaveBeenCalledTimes(1);
   });
 
   it('reveals and focuses windows via revealAndFocusWindow, focusMainWindow, and reports focus via isMainWindowFocused', () => {
+    const h = createControllerHarness();
     expect(revealAndFocusWindow(null)).toBe(false);
     expect(revealAndFocusWindow(undefined)).toBe(false);
-    expect(focusMainWindow()).toBe(false);
-    expect(isMainWindowFocused()).toBe(false);
+    expect(h.controller.focusMainWindow()).toBe(false);
+    expect(h.controller.isMainWindowFocused()).toBe(false);
+    expect(h.controller.getMainWindow()).toBeNull();
 
     const destroyedWin = {
       isDestroyed: () => true,
@@ -440,67 +594,124 @@ describe('main-window hardening and crash recovery', () => {
       restore: vi.fn(),
       show: vi.fn(),
       focus: vi.fn(),
-    } as any;
+    } as unknown as BrowserWindow;
     expect(revealAndFocusWindow(destroyedWin)).toBe(false);
     expect(destroyedWin.show).not.toHaveBeenCalled();
 
-    createMainWindow({
-      app: createMockApp() as any,
-      paths: basePaths as any,
+    const created = h.controller.createMainWindow({
+      app: createMockApp() as unknown as App,
+      paths: basePaths,
       launchedAfterUpdate: false,
       startMinimized: false,
     });
+    const winHarness = h.createdWindows[0];
+    expect(h.controller.getMainWindow()).toBe(created);
 
-    mocks.mockWin.isFocused.mockReturnValue(true);
-    expect(isMainWindowFocused()).toBe(true);
-    mocks.mockWin.isFocused.mockReturnValue(false);
-    expect(isMainWindowFocused()).toBe(false);
+    winHarness.win.isFocused.mockReturnValue(true);
+    expect(h.controller.isMainWindowFocused()).toBe(true);
+    winHarness.win.isFocused.mockReturnValue(false);
+    expect(h.controller.isMainWindowFocused()).toBe(false);
 
-    mocks.mockWin.isMinimized.mockReturnValue(true);
-    expect(focusMainWindow()).toBe(true);
-    expect(mocks.mockWin.restore).toHaveBeenCalledTimes(1);
-    expect(mocks.mockWin.show).toHaveBeenCalledTimes(1);
-    expect(mocks.mockWin.focus).toHaveBeenCalledTimes(1);
+    winHarness.win.isMinimized.mockReturnValue(true);
+    expect(h.controller.focusMainWindow()).toBe(true);
+    expect(winHarness.win.restore).toHaveBeenCalledTimes(1);
+    expect(winHarness.win.show).toHaveBeenCalledTimes(1);
+    expect(winHarness.win.focus).toHaveBeenCalledTimes(1);
   });
 
-  it('guards set-minimize-to-tray fail-closed before createMainWindow and on untrusted frames', () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const handler = mocks.ipcMainListeners.get('set-minimize-to-tray');
-    expect(handler).toBeTypeOf('function');
+  it('binds before-quit once per controller per app, isolates controller state, and tracks quitting after closed -> before-quit', () => {
+    const sharedApp = createMockApp();
+    const first = createControllerHarness();
+    const second = createControllerHarness();
 
-    // Before createMainWindow (senderGuardOptions === null): must fail closed
-    const guardPaths = {
-      ...basePaths,
-      indexHtmlPath: path.resolve('/Projects/YumeShelf/dist/renderer/index.html'),
-    };
-    const allowedUrl = pathToFileURL(guardPaths.indexHtmlPath).href;
-    handler!({ senderFrame: { url: allowedUrl } }, true);
-    expect(warnSpy).toHaveBeenCalled();
-
-    createMainWindow({
-      app: createMockApp() as any,
-      paths: guardPaths as any,
+    first.controller.createMainWindow({
+      app: sharedApp as unknown as App,
+      paths: basePaths,
       launchedAfterUpdate: false,
       startMinimized: false,
     });
+    first.controller.createMainWindow({
+      app: sharedApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+    });
+    expect(
+      sharedApp.on.mock.calls.filter(([event]) => event === 'before-quit')
+    ).toHaveLength(1);
 
-    const closeEvent = { preventDefault: vi.fn() };
-    mocks.winListeners.get('close')!(closeEvent);
-    expect(closeEvent.preventDefault).not.toHaveBeenCalled();
+    // State isolation: mutating first controller does not affect second
+    first.controller.setMinimizeToTray(true);
+    second.controller.createMainWindow({
+      app: sharedApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+    });
+    expect(
+      sharedApp.on.mock.calls.filter(([event]) => event === 'before-quit')
+    ).toHaveLength(2);
 
-    // Missing senderFrame or foreign origin: must fail closed and leave minimizeToTray false
-    warnSpy.mockClear();
-    handler!(undefined, true);
-    handler!({ senderFrame: { url: 'https://evil.example/index.html' } }, true);
-    expect(warnSpy).toHaveBeenCalledTimes(2);
-    const closeAfterRejected = { preventDefault: vi.fn() };
-    mocks.winListeners.get('close')!(closeAfterRejected);
-    expect(closeAfterRejected.preventDefault).not.toHaveBeenCalled();
+    const secondCloseEvent = { preventDefault: vi.fn() };
+    second.createdWindows[0].emitWin('close', secondCloseEvent);
+    expect(secondCloseEvent.preventDefault).not.toHaveBeenCalled();
 
-    // Allowed senderFrame: must enable minimizeToTray
-    handler!({ senderFrame: { url: allowedUrl } }, true);
-    const closeAfterAllowed = { preventDefault: vi.fn() };
-    mocks.winListeners.get('close')!(closeAfterAllowed);
-    expect(closeAfterAllowed.preventDefault).toHaveBeenCalledTimes(1);
+    // Hide first window to tray so we can verify sync tray destruction on before-quit
+    const firstCloseEvent = { preventDefault: vi.fn() };
+    first.createdWindows[1].emitWin('close', firstCloseEvent);
+    expect(firstCloseEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(first.TrayMock).toHaveBeenCalledTimes(1);
+
+    // Close second window completely (0 windows open on second): isQuitting stays false
+    second.createdWindows[0].emitWin('closed');
+    expect(second.controller.getMainWindow()).toBeNull();
+    expect(second.controller.isHiddenToTray()).toBe(false);
+    expect(second.controller.isQuitting()).toBe(false);
+
+    // Emitting before-quit transitions BOTH controllers synchronously and destroys tray
+    sharedApp.emit('before-quit');
+    expect(first.controller.isQuitting()).toBe(true);
+    expect(second.controller.isQuitting()).toBe(true);
+    expect(first.trayDestroyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists live setMinimizeToTray(true) across window close and recreation when initialMinimizeToTray is omitted, and respects explicit false override', () => {
+    const h = createControllerHarness();
+    const mockApp = createMockApp();
+
+    h.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+      initialMinimizeToTray: false,
+    });
+    h.controller.setMinimizeToTray(true);
+    h.createdWindows[0].emitWin('closed');
+
+    // Recreate omitting initialMinimizeToTray: live true state must persist
+    h.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+    });
+    const recreatedClose = { preventDefault: vi.fn() };
+    h.createdWindows[1].emitWin('close', recreatedClose);
+    expect(recreatedClose.preventDefault).toHaveBeenCalledTimes(1);
+    expect(h.createdWindows[1].win.hide).toHaveBeenCalledTimes(1);
+    expect(h.TrayMock).toHaveBeenCalledTimes(1);
+
+    // Recreate with explicit initialMinimizeToTray: false override
+    h.controller.createMainWindow({
+      app: mockApp as unknown as App,
+      paths: basePaths,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+      initialMinimizeToTray: false,
+    });
+    const overriddenClose = { preventDefault: vi.fn() };
+    h.createdWindows[2].emitWin('close', overriddenClose);
+    expect(overriddenClose.preventDefault).not.toHaveBeenCalled();
   });
 });

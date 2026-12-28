@@ -1,5 +1,18 @@
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+
+const startupConfigMocks = vi.hoisted(() => ({
+  readInitialStartupConfig: vi.fn(async (_dbFilePath?: string) => ({
+    minimizeToTray: false,
+    autoLaunch: 'off' as 'off' | 'on' | 'minimized',
+  })),
+}));
+
+vi.mock('../core/startup-config', () => ({
+  readInitialStartupConfig: startupConfigMocks.readInitialStartupConfig,
+}));
+
 import {
+  attachMacActivateHandler,
   createBeforeQuitFlushHandler,
   isPostUpdateRelaunch,
   startMainRuntime,
@@ -8,14 +21,32 @@ import type { AddonHostService } from '../addons/addon-host-service';
 import type { SaveEditorTranslationOrchestrator } from '@yumeshelf/translator';
 
 describe('startMainRuntime', () => {
+  beforeEach(() => {
+    startupConfigMocks.readInitialStartupConfig
+      .mockReset()
+      .mockResolvedValue({ minimizeToTray: false, autoLaunch: 'off' });
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('forwards saveEditorTranslationOrchestrator to registerMainIpc', async () => {
+  it('forwards saveEditorTranslationOrchestrator, startup config, onSetMinimizeToTray, and uses createIpcRegistrar for get-icon', async () => {
+    startupConfigMocks.readInitialStartupConfig.mockResolvedValueOnce({
+      minimizeToTray: true,
+      autoLaunch: 'minimized',
+    });
     const registerMainIpc = vi.fn();
     const createMainWindow = vi.fn();
-    const logStartupDiagnostics = vi.fn();
+    const logStartupDiagnostics = vi.fn(async () => undefined);
+    const onSetMinimizeToTray = vi.fn();
+    const iconHandleListeners = new Map<string, (...args: unknown[]) => unknown>();
+    const ipcMain = {
+      handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+        iconHandleListeners.set(channel, handler);
+      }),
+      on: vi.fn(),
+    };
     const iconPipeline = {
       registerProtocolHandler: vi.fn(),
       registerIpcHandler: vi.fn(),
@@ -31,14 +62,19 @@ describe('startMainRuntime', () => {
     } as unknown as SaveEditorTranslationOrchestrator;
 
     const app = { isPackaged: false };
-    const paths = { defaultGamesDir: '/games' };
+    const paths = {
+      defaultGamesDir: '/games',
+      dbFile: '/userData/library_db.json',
+      indexHtmlPath: '/app/dist/index.html',
+      saveEditorHtmlPath: '/app/dist/save-editor.html',
+    };
 
     await startMainRuntime({
       app: app as any,
       appUpdateServices: {} as any,
       categoryState: {} as any,
       iconPipeline: iconPipeline as any,
-      ipcMain: {} as any,
+      ipcMain: ipcMain as any,
       languagePackServices: {} as any,
       libraryState: {} as any,
       logStartupDiagnostics,
@@ -51,23 +87,106 @@ describe('startMainRuntime', () => {
       shell: {} as any,
       startupServices: {} as any,
       createMainWindow,
+      onSetMinimizeToTray,
     });
 
     expect(iconPipeline.registerProtocolHandler).toHaveBeenCalledTimes(1);
     expect(logStartupDiagnostics).toHaveBeenCalledWith(app);
+    expect(startupConfigMocks.readInitialStartupConfig).toHaveBeenCalledTimes(1);
+    expect(startupConfigMocks.readInitialStartupConfig).toHaveBeenCalledWith(paths.dbFile);
     expect(registerMainIpc).toHaveBeenCalledWith(
       expect.objectContaining({
         saveEditorTranslationOrchestrator,
+        initialAutoLaunch: 'minimized',
+        onSetMinimizeToTray,
       })
     );
-    expect(iconPipeline.registerIpcHandler).toHaveBeenCalledWith({
-      senderGuardOptions: expect.objectContaining({
-        paths,
-        platform: process.platform,
-        isPackaged: false,
-      }),
+    expect(registerMainIpc.mock.calls[0][0].onSetMinimizeToTray).toBe(onSetMinimizeToTray);
+
+    expect(iconPipeline.registerIpcHandler).toHaveBeenCalledTimes(1);
+    const iconOpts = iconPipeline.registerIpcHandler.mock.calls[0][0] as Record<string, unknown>;
+    expect(Object.hasOwn(iconOpts, 'senderGuardOptions')).toBe(false);
+    expect(iconOpts.registerInvoke).toBeTypeOf('function');
+
+    const registerInvoke = iconOpts.registerInvoke as (
+      channel: string,
+      handler: () => Promise<null>
+    ) => void;
+    registerInvoke('get-icon', async () => null);
+    const getIconHandler = iconHandleListeners.get('get-icon')!;
+    const rejected = await getIconHandler({
+      senderFrame: { url: 'https://untrusted.example/index.html' },
     });
+    expect(rejected).toEqual({
+      __yumeshelfIpc: 'err',
+      error: expect.objectContaining({ code: 'IPC_DISALLOWED_SENDER_FRAME' }),
+    });
+
     expect(createMainWindow).toHaveBeenCalledTimes(1);
+    expect(createMainWindow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialMinimizeToTray: true,
+      })
+    );
+  });
+
+  it('awaits async logStartupDiagnostics before readInitialStartupConfig, registerMainIpc, and createMainWindow', async () => {
+    const order: string[] = [];
+    let resolveDiagnostics!: () => void;
+    const diagnosticsGate = new Promise<void>((resolve) => {
+      resolveDiagnostics = resolve;
+    });
+
+    const logStartupDiagnostics = vi.fn(async () => {
+      order.push('logStartupDiagnostics:start');
+      await diagnosticsGate;
+      order.push('logStartupDiagnostics:done');
+    });
+    startupConfigMocks.readInitialStartupConfig.mockImplementationOnce(async () => {
+      order.push('readInitialStartupConfig');
+      return { minimizeToTray: false, autoLaunch: 'off' };
+    });
+    const registerMainIpc = vi.fn(() => {
+      order.push('registerMainIpc');
+    });
+    const createMainWindow = vi.fn(() => {
+      order.push('createMainWindow');
+    });
+
+    const runtimePromise = startMainRuntime({
+      app: { isPackaged: false } as any,
+      appUpdateServices: {} as any,
+      categoryState: {} as any,
+      iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() } as any,
+      ipcMain: { handle: vi.fn(), on: vi.fn() } as any,
+      languagePackServices: {} as any,
+      libraryState: {} as any,
+      logStartupDiagnostics,
+      paths: { defaultGamesDir: '/games', dbFile: '/db.json' } as any,
+      playtimeSessionManager: {} as any,
+      registerMainIpc,
+      saveFolderResolver: {} as any,
+      saveEditorService: {} as any,
+      shell: {} as any,
+      startupServices: {} as any,
+      createMainWindow,
+    });
+
+    await Promise.resolve();
+    expect(startupConfigMocks.readInitialStartupConfig).not.toHaveBeenCalled();
+    expect(registerMainIpc).not.toHaveBeenCalled();
+    expect(createMainWindow).not.toHaveBeenCalled();
+
+    resolveDiagnostics();
+    await runtimePromise;
+
+    expect(order).toEqual([
+      'logStartupDiagnostics:start',
+      'logStartupDiagnostics:done',
+      'readInitialStartupConfig',
+      'registerMainIpc',
+      'createMainWindow',
+    ]);
   });
 
   it('awaits addonHostService.recoverOnStartup() before registerMainIpc and forwards addonHostService', async () => {
@@ -101,7 +220,7 @@ describe('startMainRuntime', () => {
         registerProtocolHandler: vi.fn(),
         registerIpcHandler: vi.fn(),
       } as any,
-      ipcMain: {} as any,
+      ipcMain: { handle: vi.fn(), on: vi.fn() } as any,
       languagePackServices: {} as any,
       libraryState: {} as any,
       logStartupDiagnostics: vi.fn(),
@@ -116,6 +235,7 @@ describe('startMainRuntime', () => {
       createMainWindow,
     });
 
+    await Promise.resolve();
     await Promise.resolve();
     expect(registerMainIpc).not.toHaveBeenCalled();
 
@@ -156,7 +276,7 @@ describe('startMainRuntime', () => {
           registerProtocolHandler: vi.fn(),
           registerIpcHandler: vi.fn(),
         } as any,
-        ipcMain: {} as any,
+        ipcMain: { handle: vi.fn(), on: vi.fn() } as any,
         languagePackServices: {} as any,
         libraryState: {} as any,
         logStartupDiagnostics: vi.fn(),
@@ -197,7 +317,7 @@ describe('startMainRuntime', () => {
       appUpdateServices: {} as any,
       categoryState: {} as any,
       iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() } as any,
-      ipcMain: {} as any,
+      ipcMain: { handle: vi.fn(), on: vi.fn() } as any,
       languagePackServices: {} as any,
       libraryState: {} as any,
       logStartupDiagnostics: vi.fn(),
@@ -234,7 +354,7 @@ describe('startMainRuntime', () => {
         appUpdateServices: {} as any,
         categoryState: {} as any,
         iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() } as any,
-        ipcMain: {} as any,
+        ipcMain: { handle: vi.fn(), on: vi.fn() } as any,
         languagePackServices: {} as any,
         libraryState: {} as any,
         logStartupDiagnostics: vi.fn(),
@@ -272,7 +392,7 @@ describe('startMainRuntime', () => {
       appUpdateServices: {} as any,
       categoryState: {} as any,
       iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() } as any,
-      ipcMain: {} as any,
+      ipcMain: { handle: vi.fn(), on: vi.fn() } as any,
       languagePackServices: {} as any,
       libraryState: {} as any,
       logStartupDiagnostics: vi.fn(),
@@ -438,5 +558,89 @@ describe('createBeforeQuitFlushHandler', () => {
       pendingTasks: ['iconPipeline.dispose'],
     });
     expect(app.quit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('attachMacActivateHandler', () => {
+  function createActivateHarness(overrides: {
+    platform?: NodeJS.Platform;
+    isQuitting?: boolean;
+    isHiddenToTray?: boolean;
+    openWindowCount?: number;
+  } = {}) {
+    const listeners = new Map<string, Array<() => void>>();
+    const app = {
+      on: vi.fn((event: string, cb: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+      }),
+      emit(event: string) {
+        for (const cb of [...(listeners.get(event) ?? [])]) {
+          cb();
+        }
+      },
+    };
+    const browserWindow = {
+      getAllWindows: vi.fn(() => Array.from({ length: overrides.openWindowCount ?? 0 }, () => ({}))),
+    };
+    const mainWindowController = {
+      isQuitting: vi.fn(() => overrides.isQuitting ?? false),
+      isHiddenToTray: vi.fn(() => overrides.isHiddenToTray ?? false),
+      focusMainWindow: vi.fn(() => true),
+      createMainWindow: vi.fn(),
+    };
+    const paths = { defaultGamesDir: '/games', dbFile: '/db.json' };
+
+    attachMacActivateHandler({
+      app: app as any,
+      browserWindow: browserWindow as any,
+      mainWindowController: mainWindowController as any,
+      paths: paths as any,
+      platform: overrides.platform ?? 'darwin',
+    });
+
+    return { app, browserWindow, mainWindowController, paths };
+  }
+
+  it('does not register an activate listener on non-darwin platforms', () => {
+    const h = createActivateHarness({ platform: 'win32' });
+    expect(h.app.on).not.toHaveBeenCalled();
+  });
+
+  it('bails immediately when mainWindowController.isQuitting() is true', () => {
+    const h = createActivateHarness({ isQuitting: true, isHiddenToTray: true, openWindowCount: 0 });
+    h.app.emit('activate');
+    expect(h.mainWindowController.focusMainWindow).not.toHaveBeenCalled();
+    expect(h.mainWindowController.createMainWindow).not.toHaveBeenCalled();
+  });
+
+  it('calls focusMainWindow when hidden to tray even though getAllWindows() is non-empty', () => {
+    const h = createActivateHarness({ isHiddenToTray: true, openWindowCount: 1 });
+    h.app.emit('activate');
+    expect(h.mainWindowController.focusMainWindow).toHaveBeenCalledTimes(1);
+    expect(h.mainWindowController.createMainWindow).not.toHaveBeenCalled();
+  });
+
+  it('recreates the main window without initialMinimizeToTray when zero windows are open', () => {
+    const h = createActivateHarness({ openWindowCount: 0 });
+    h.app.emit('activate');
+    expect(h.mainWindowController.focusMainWindow).not.toHaveBeenCalled();
+    expect(h.mainWindowController.createMainWindow).toHaveBeenCalledTimes(1);
+    const callArg = h.mainWindowController.createMainWindow.mock.calls[0][0] as Record<string, unknown>;
+    expect(callArg).toEqual({
+      app: h.app,
+      paths: h.paths,
+      launchedAfterUpdate: false,
+      startMinimized: false,
+    });
+    expect(Object.hasOwn(callArg, 'initialMinimizeToTray')).toBe(false);
+  });
+
+  it('is a no-op when a visible window is already open', () => {
+    const h = createActivateHarness({ isHiddenToTray: false, openWindowCount: 1 });
+    h.app.emit('activate');
+    expect(h.mainWindowController.focusMainWindow).not.toHaveBeenCalled();
+    expect(h.mainWindowController.createMainWindow).not.toHaveBeenCalled();
   });
 });

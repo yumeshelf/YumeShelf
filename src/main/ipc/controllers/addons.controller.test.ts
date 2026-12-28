@@ -69,12 +69,22 @@ function createSampleTaskRecord(overrides: Partial<AddonTaskRecord> = {}): Addon
 
 function createHarness(overrides: {
   addonHostService?: Partial<AddonHostService>;
+  app?: any;
   dialog?: any;
   browserWindow?: any;
   shell?: any;
   paths?: any;
   platform?: NodeJS.Platform;
 } = {}) {
+  const appListeners = new Map<string, (...args: any[]) => void>();
+  const mockApp = overrides.app ?? {
+    on: vi.fn((event: string, listener: (...args: any[]) => void) => {
+      appListeners.set(event, listener);
+    }),
+    emit: (event: string, ...args: any[]) => {
+      appListeners.get(event)?.(...args);
+    },
+  };
   const handlers = new Map<string, (...args: any[]) => any>();
   const progressListeners = new Set<(event: AddonInstallProgressEvent) => void>();
   const taskEventListeners = new Set<(event: AddonTaskEvent) => void>();
@@ -189,7 +199,7 @@ function createHarness(overrides: {
   });
 
   const controller = new AddonsIpcController({
-    app: {} as any,
+    app: mockApp as any,
     ipcMain,
     ipcRegistrar,
     dialog,
@@ -213,6 +223,7 @@ function createHarness(overrides: {
 
   return {
     controller,
+    app: mockApp,
     handlers,
     rawHandlers,
     addonHostService: addonHostService as unknown as typeof defaultService,
@@ -572,14 +583,14 @@ describe('AddonsIpcController', () => {
       })
     ).rejects.toThrow(/disallowed-settings-key/);
 
-    // Disallowed URL/path payload on addons:get-doc
+    // Passing an object to positional addons:get-doc now rejects with invalid-addon-id
     await expect(
       handlers.get('addons:get-doc')!(event, {
         addonId: 'valid-addon',
         docType: 'readme',
         url: 'http://127.0.0.1:8080/secret',
       })
-    ).rejects.toThrow(/Disallowed property/);
+    ).rejects.toThrow('invalid-addon-id');
     await expect(handlers.get('addons:get-doc')!(event, 'valid-addon', 'secret.txt')).rejects.toThrow(
       'invalid-doc-type'
     );
@@ -1366,5 +1377,59 @@ describe('AddonsIpcController', () => {
     expect(json).not.toContain('runtok2');
     expect(json).not.toContain('failkey3');
     expect(json).not.toContain('qkey4');
+  });
+
+  it('rejects wrong-shape payloads across streamlined positional and object-only handlers', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { handlers, addonHostService } = createHarness();
+    const { event } = createMockEvent();
+
+    // Positional handlers reject object payloads
+    await expect(handlers.get('addons:list-catalog')!(event, { gameKey: 'g1' })).rejects.toThrow('invalid-game-key');
+    await expect(handlers.get('addons:list-for-game')!(event, { gameKey: 'g1' })).rejects.toThrow('invalid-game-key');
+    await expect(handlers.get('addons:install')!(event, { addonId: 'a1' })).rejects.toThrow('invalid-addon-id');
+    await expect(handlers.get('addons:has-data')!(event, { addonId: 'a1' })).rejects.toThrow('invalid-addon-id');
+    await expect(handlers.get('addons:uninstall')!(event, { addonId: 'a1', removeData: true })).rejects.toThrow('invalid-addon-id');
+    await expect(handlers.get('addons:pick-external-executable')!(event, { addonId: 'a1' })).rejects.toThrow('invalid-addon-id');
+    await expect(handlers.get('addons:clear-external-executable')!(event, { addonId: 'a1' })).rejects.toThrow('invalid-addon-id');
+    await expect(handlers.get('addons:get-doc')!(event, { addonId: 'a1', docType: 'readme' })).rejects.toThrow('invalid-addon-id');
+    await expect(handlers.get('sent-requests:delete')!(event, { id: 'req-1' })).rejects.toThrow('invalid-request-id');
+    await expect(handlers.get('addons:credentials-status')!(event, { addonId: 'a1' })).rejects.toThrow('invalid-addon-id');
+
+    // Object-only handlers reject positional arguments
+    await expect(handlers.get('addons:set-pin')!(event, 'a1', true)).rejects.toThrow('invalid-payload');
+    await expect(handlers.get('addons:set-auto-update')!(event, 'a1', false)).rejects.toThrow('invalid-payload');
+    await expect(handlers.get('addons:set-game-config')!(event, 'g1', { addonId: 'a1', enabled: true })).rejects.toThrow('invalid-payload');
+    await expect(handlers.get('addons:remove-game-config')!(event, 'g1', 'a1')).rejects.toThrow('invalid-payload');
+    await expect(handlers.get('sent-requests:update-issue-url')!(event, 'req-1', 'https://example.com')).rejects.toThrow('invalid-payload');
+    await expect(handlers.get('addons:credentials-set')!(event, 'a1', 'k', 'v')).rejects.toThrow('invalid-payload');
+    await expect(handlers.get('addons:credentials-delete')!(event, 'a1', 'k')).rejects.toThrow('invalid-payload');
+    await expect(handlers.get('addons:task-cancel')!(event, 'task-1')).rejects.toThrow('invalid-task-cancel-payload');
+
+    expect(addonHostService.listCatalog).not.toHaveBeenCalled();
+    expect(addonHostService.install).not.toHaveBeenCalled();
+    expect(addonHostService.setPinned).not.toHaveBeenCalled();
+    expect(addonHostService.cancelAddonTask).not.toHaveBeenCalled();
+  });
+
+  it('unsubscribes onTaskEvent on dispose() and before-quit (bound once)', () => {
+    const { controller, app, taskEventListeners } = createHarness();
+    expect(taskEventListeners.size).toBe(1);
+    expect(app.on).toHaveBeenCalledTimes(1);
+    expect(app.on).toHaveBeenCalledWith('before-quit', expect.any(Function));
+
+    // Re-registering does not stack before-quit listeners
+    controller.registerHandlers();
+    expect(app.on).toHaveBeenCalledTimes(1);
+
+    // before-quit unsubscribes cleanly
+    app.emit('before-quit');
+    expect(taskEventListeners.size).toBe(0);
+
+    // Re-subscribing after dispose works and explicit dispose() unsubscribes again
+    controller.registerHandlers();
+    expect(taskEventListeners.size).toBe(1);
+    controller.dispose();
+    expect(taskEventListeners.size).toBe(0);
   });
 });

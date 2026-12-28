@@ -12,13 +12,13 @@ None — can start immediately (upstream Epic `35.1` shipped in `v3.9.0`, `99e56
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Extract Shared IPC Ingress Guards**:
+- [x] 1. **Extract Shared IPC Ingress Guards**:
   - **Files:**
     - **[NEW]** [`src/main/ipc/ingress-guards.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/ingress-guards.ts)
     - **[MODIFY]** [`src/main/ipc/controllers/library.controller.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/library.controller.ts)
   - Re-export/wrap `DANGEROUS_RECORD_KEYS`, `isSafeRecordKey`, and `isPlainObject` from `src/shared/object-guards.ts` and provide `isStrictPlainObject` (rejecting non-null/non-Array objects whose prototype is neither `Object.prototype` nor `null`), `isValidSafeNonEmptyKey`, `isValidGameKey`, and `isValidFileName` (preserving exact regex/length/Windows-reserved-name/traversal checks currently in `save-editor.controller.ts` and `addons.controller.ts`, with JSDoc documenting the intentional strictness gap between `isValidGameKey` and `isValidSafeNonEmptyKey`).
   - Switch duplicate guard checks in `library.controller.ts` (e.g., `launch-yume` plain-object / `isSafeRecordKey` checks) to reuse `ingress-guards.ts` without changing rejection behavior.
-- [ ] 2. **Split `SaveEditorIpcController` Into Three Single-Responsibility Modules, Hoist `activeLoads`, Remove Dual `translate-batch` Branch & Remove `logBuffer`**:
+- [x] 2. **Split `SaveEditorIpcController` Into Three Single-Responsibility Modules, Hoist `activeLoads`, Remove Dual `translate-batch` Branch & Remove `logBuffer`**:
   - **Files:**
     - **[MODIFY]** [`src/main/ipc/controllers/save-editor.controller.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-editor.controller.ts)
     - **[NEW]** [`src/main/ipc/controllers/save-translation.controller.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-translation.controller.ts) *(Replaces translation section of [save-editor.controller.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-editor.controller.ts))*
@@ -40,12 +40,12 @@ None — can start immediately (upstream Epic `35.1` shipped in `v3.9.0`, `99e56
     ```
   - Remove `logBuffer`, `getLogBuffer`, `getLogEntries`, and `diagnosticBufferCapacity` from `save-editor.controller.ts` and `src/main/ipc/types.ts`.
   - Keep `IpcRouter` constructor and `registerMainIpc` returning `void` with zero explicit `any`.
-- [ ] 3. **Delete Orphan `CircularRingBuffer` Utility**:
+- [x] 3. **Delete Orphan `CircularRingBuffer` Utility**:
   - **Files:**
     - **[DELETE]** [`src/shared/ring-buffer.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/shared/ring-buffer.ts)
     - **[DELETE]** [`src/shared/ring-buffer.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/shared/ring-buffer.test.ts)
   - Delete both files once `SaveEditorIpcController.logBuffer` is removed and confirm zero remaining imports across `src/`, `packages/`, and `tests/`.
-- [ ] 4. **Enforce Single Canonical Wire Shapes & Self-Bound `dispose()` on `AddonsIpcController`**:
+- [x] 4. **Enforce Single Canonical Wire Shapes & Self-Bound `dispose()` on `AddonsIpcController`**:
   - **Files:**
     - **[MODIFY]** [`src/main/ipc/controllers/addons.controller.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/addons.controller.ts)
   - Switch local `isStrictPlainObject` / `isValidSafeNonEmptyKey` to import from `../ingress-guards`.
@@ -54,7 +54,7 @@ None — can start immediately (upstream Epic `35.1` shipped in `v3.9.0`, `99e56
     - **Object payload:** `addons:set-pin`, `addons:set-auto-update`, `addons:set-game-config`, `addons:remove-game-config`, `sent-requests:update-issue-url`, `addons:credentials-set`, `addons:credentials-delete`, `addons:task-cancel` (plus already object-only `addons:list-items`, `addons:delete-item`, `addons:clean-deployed`).
   - Add `public dispose(): void` calling `this.unsubscribeTaskEvents?.(); this.unsubscribeTaskEvents = null;` and bind `this.options.app?.on?.('before-quit', () => this.dispose())` once inside `registerHandlers()` (guarded by `private beforeQuitBound = false`, matching `bergamot.controller.ts` and `save-editor.controller.ts`).
   - Keep `this.options.browserWindow ?? electronBrowserWindow` in `broadcastTaskEvent` so unit tests injecting a mock `BrowserWindow` remain hermetic.
-- [ ] 5. **Split Test Suites, Preserve Redaction Oracles & Update `channel-parity.test.ts`**:
+- [x] 5. **Split Test Suites, Preserve Redaction Oracles & Update `channel-parity.test.ts`**:
   - **Files:**
     - **[MODIFY]** [`src/main/ipc/controllers/save-editor.controller.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-editor.controller.test.ts)
     - **[NEW]** [`src/main/ipc/controllers/save-translation.controller.test.ts`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-translation.controller.test.ts)
@@ -68,13 +68,13 @@ None — can start immediately (upstream Epic `35.1` shipped in `v3.9.0`, `99e56
   - Add `src/main/ipc/ingress-guards.ts`, `src/main/ipc/controllers/save-translation.controller.ts`, and `src/main/window/save-editor-window-manager.ts` to `ZERO_ANY_FILES` in `src/main/ipc/channel-parity.test.ts`.
 
 ## Acceptance Criteria
-- [ ] `src/main/ipc/ingress-guards.ts` centralizes shared IPC key/filename/plain-object validation reusing `src/shared/object-guards.ts` across `save-editor`, `save-translation`, `addons`, and `library` controllers.
-- [ ] Save-file/folder CRUD (`SaveEditorIpcController`), translation IPC (`SaveTranslationIpcController`), and save-editor `BrowserWindow` lifecycle (`createSaveEditorWindowManager`, including sanitized/redacted `console-message` `console.log` forwarding) are separated with `getWindow(gameKey)` dialog-parenting preserved and `activeLoads` aborted on `before-quit`.
-- [ ] `save-editor:translate-batch` accepts only `{ texts, targetLang, options? }`, and all 18 streamlined `AddonsIpcController` handlers enforce the exact mixed canonical wire shapes in `src/shared/types/ipc.d.ts`.
-- [ ] `AddonsIpcController.dispose()` unsubscribes task events cleanly on `before-quit` while keeping `registerMainIpc` returning `void`.
-- [ ] `src/shared/ring-buffer.ts` and `src/shared/ring-buffer.test.ts` are deleted with zero dangling references, and all secret/path redaction assertions are preserved via console spies (`console.log`, `console.error`, `console.warn`) and payload checks.
-- [ ] `src/main/ipc/channel-parity.test.ts` passes with updated `ZERO_ANY_FILES` and zero explicit `any`.
-- [ ] Execute automated verification command: workspace builds, strict typecheck, and unit tests pass.
+- [x] `src/main/ipc/ingress-guards.ts` centralizes shared IPC key/filename/plain-object validation reusing `src/shared/object-guards.ts` across `save-editor`, `save-translation`, `addons`, and `library` controllers.
+- [x] Save-file/folder CRUD (`SaveEditorIpcController`), translation IPC (`SaveTranslationIpcController`), and save-editor `BrowserWindow` lifecycle (`createSaveEditorWindowManager`, including sanitized/redacted `console-message` `console.log` forwarding) are separated with `getWindow(gameKey)` dialog-parenting preserved and `activeLoads` aborted on `before-quit`.
+- [x] `save-editor:translate-batch` accepts only `{ texts, targetLang, options? }`, and all 18 streamlined `AddonsIpcController` handlers enforce the exact mixed canonical wire shapes in `src/shared/types/ipc.d.ts`.
+- [x] `AddonsIpcController.dispose()` unsubscribes task events cleanly on `before-quit` while keeping `registerMainIpc` returning `void`.
+- [x] `src/shared/ring-buffer.ts` and `src/shared/ring-buffer.test.ts` are deleted with zero dangling references, and all secret/path redaction assertions are preserved via console spies (`console.log`, `console.error`, `console.warn`) and payload checks.
+- [x] `src/main/ipc/channel-parity.test.ts` passes with updated `ZERO_ANY_FILES` and zero explicit `any`.
+- [x] Execute automated verification command: workspace builds, strict typecheck, and unit tests pass.
 
 ## Verification Command
 ```bash

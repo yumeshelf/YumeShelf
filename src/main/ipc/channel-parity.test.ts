@@ -6,8 +6,6 @@ import type { IpcMain } from 'electron';
 const mockState = vi.hoisted(() => {
   const handleChannels = new Set<string>();
   const onChannels = new Set<string>();
-  const importTimeOnChannels = new Set<string>();
-  let capturingImports = true;
 
   const mockIpcMain = {
     handle: vi.fn((channel: string) => {
@@ -15,19 +13,12 @@ const mockState = vi.hoisted(() => {
     }),
     on: vi.fn((channel: string) => {
       onChannels.add(channel);
-      if (capturingImports) {
-        importTimeOnChannels.add(channel);
-      }
     }),
   };
 
   return {
     handleChannels,
     onChannels,
-    importTimeOnChannels,
-    stopCapturingImports: () => {
-      capturingImports = false;
-    },
     mockIpcMain,
   };
 });
@@ -52,7 +43,6 @@ vi.mock('electron', () => ({
 }));
 
 import { createIconPipeline } from '../icon-pipeline/service';
-import '../window/main-window';
 import { IpcRouter } from './router';
 import type { RegisterIpcOptions } from './types';
 
@@ -71,17 +61,22 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const ZERO_ANY_FILES = [
   'src/main.ts',
   'src/preload.ts',
+  'src/main/core/startup-config.ts',
   'src/main/ipc/types.ts',
+  'src/main/ipc/ingress-guards.ts',
   'src/main/ipc/controllers/addons.controller.ts',
   'src/main/ipc/controllers/app.controller.ts',
   'src/main/ipc/controllers/bergamot.controller.ts',
   'src/main/ipc/controllers/library.controller.ts',
   'src/main/ipc/controllers/save-editor.controller.ts',
+  'src/main/ipc/controllers/save-translation.controller.ts',
   'src/main/ipc/controllers/translation.controller.ts',
   'src/main/startup.ts',
   'src/main/playtime-session-manager.ts',
   'src/main/window/app-lifecycle.ts',
   'src/main/window/broadcast-status.ts',
+  'src/main/window/main-window.ts',
+  'src/main/window/save-editor-window-manager.ts',
   'src/shared/path-sanitizer.ts',
 ] as const;
 
@@ -109,13 +104,8 @@ function registerAllMainChannels(): {
   handleChannels: Set<string>;
   onChannels: Set<string>;
 } {
-  mockState.stopCapturingImports();
   mockState.handleChannels.clear();
   mockState.onChannels.clear();
-
-  for (const ch of mockState.importTimeOnChannels) {
-    mockState.onChannels.add(ch);
-  }
 
   const options = {
     app: {
@@ -173,8 +163,9 @@ function registerAllMainChannels(): {
 }
 
 describe('IPC channel parity & composition root strictness', () => {
-  it('captures set-minimize-to-tray from main-window module import', () => {
-    expect(mockState.importTimeOnChannels.has('set-minimize-to-tray')).toBe(true);
+  it('registers set-minimize-to-tray through IpcRouter (AppIpcController)', () => {
+    const { onChannels } = registerAllMainChannels();
+    expect(onChannels.has('set-minimize-to-tray')).toBe(true);
   });
 
   it('maintains 1-to-1 channel parity between main registrations and src/preload.ts', () => {

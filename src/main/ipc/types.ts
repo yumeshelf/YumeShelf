@@ -6,6 +6,7 @@ import type { AddonHostService } from '../addons/addon-host-service';
 import type { AppUpdateServices } from '../app-updates';
 import type { CategoryStateService } from '../category-state';
 import type { AppPathsInstance } from '../core/app-paths';
+import type { DevAutoLaunchState } from '../core/startup-config';
 import type { LanguagePackServices } from '../language-packs/service';
 import type { LibraryStateService } from '../library-state';
 import type { PlaytimeSessionManager } from '../playtime-session-manager';
@@ -51,7 +52,8 @@ export interface RegisterIpcOptions {
     startupServices: StartupServices;
     defaultGamesDir: string;
     paths: AppPathsInstance;
-    diagnosticBufferCapacity?: number;
+    initialAutoLaunch?: DevAutoLaunchState;
+    onSetMinimizeToTray?: (enabled: boolean) => void;
     platform?: NodeJS.Platform;
     fetchFn?: typeof fetch;
     now?: () => number;
