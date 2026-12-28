@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AddonCleanOnExitGlobalMode,
   ElectronAPI,
@@ -11,7 +11,6 @@ import type {
 import type { PlatformInput } from '../../../shared/path-subsumption';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { CategoryNode } from '../../domain/category-tree';
-import { flattenCategoryTree } from '../../domain/category-tree';
 import { annotateGamesForDisplay } from '../../game-annotations';
 import { useLibrarySelector, useLibraryStore } from '../../hooks/useLibraryState';
 import {
@@ -39,12 +38,12 @@ import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { AppUpdatesMode, LanguagePackUpdatesMode } from '../../../shared/types/game';
 import type { LibraryConfig } from '../../types/game';
 import { applyTheme } from '../../utils/theme';
-import { clearIconUrlCache } from '../GameIcon';
 import { AboutContent, DISCORD_INVITE_URL } from './AboutContent';
 import { Modal } from './Modal';
 import { SettingsAddonsTab } from './SettingsAddonsTab';
 import { SettingsGeneralTab } from './SettingsGeneralTab';
 import { SettingsLibraryTab } from './SettingsLibraryTab';
+import { useSettingsLibraryController } from './useSettingsLibraryController';
 import { SettingsMascotTab } from './SettingsMascotTab';
 import { SettingsSaveEditorTab } from './SettingsSaveEditorTab';
 import { SettingsSystemTab, type MascotPreferences } from './SettingsSystemTab';
@@ -155,7 +154,6 @@ export interface SettingsModalProps {
 }
 
 type SettingsTabId = 'general' | 'system' | 'library' | 'save-editor' | 'addons' | 'mascot' | 'updates' | 'about';
-type AsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
 
 const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
   { id: 'general', label: 'General' },
@@ -263,38 +261,13 @@ export function SettingsModal({
   const mascotSound = mascot ? mascot.sound : standaloneMascotPrefs.sound;
   const mascotVolume = mascot ? mascot.volume : standaloneMascotPrefs.volume;
 
-  // Library path & scan state
-  const [isMutating, setIsMutating] = useState(false);
-  const [isScanning, setIsScanning] = useState(false);
-  const [isAddingGame, setIsAddingGame] = useState(false);
-
-  // Category creation state
-  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
-  const [newCategoryName, setNewCategoryName] = useState('');
-  const [categoryCreateStatus, setCategoryCreateStatus] = useState<AsyncStatus>('idle');
-  const [categoryCreateError, setCategoryCreateError] = useState<string | null>(null);
+  // Refs for deterministic post-CRUD focus retention & lifecycle guards
   const newCategoryInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Category rename state
-  const [renamingCategoryId, setRenamingCategoryId] = useState<string | null>(null);
-  const [renameCategoryDraft, setRenameCategoryDraft] = useState('');
-  const [categoryRenameStatus, setCategoryRenameStatus] = useState<AsyncStatus>('idle');
-  const [categoryRenameError, setCategoryRenameError] = useState<string | null>(null);
-
-  // Category deletion confirmation state
-  const [pendingDeleteCategoryId, setPendingDeleteCategoryId] = useState<string | null>(null);
-  const [isDeletingCategory, setIsDeletingCategory] = useState(false);
-  const [categoryDeleteError, setCategoryDeleteError] = useState<string | null>(null);
-
-  // Refs for deterministic focus retention & lifecycle guards
   const categoryItemRefs = useRef(new Map<string, HTMLElement>());
   const categoryListContainerRef = useRef<HTMLDivElement | null>(null);
   const deleteTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const pathItemRefs = useRef(new Map<string, HTMLElement>());
   const pathListContainerRef = useRef<HTMLDivElement | null>(null);
-  const rescanWatchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const rescanTokenRef = useRef(0);
-  const reorderSeqRef = useRef(0);
   const isMountedRef = useRef(true);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<SettingsTabId, HTMLElement | null>>({
@@ -334,10 +307,6 @@ export function SettingsModal({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (rescanWatchdogTimerRef.current) {
-        clearTimeout(rescanWatchdogTimerRef.current);
-        rescanWatchdogTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -416,13 +385,24 @@ export function SettingsModal({
     };
   }, [isOpen, api]);
 
-  useEffect(() => {
-    if (isCreatingCategory) {
-      newCategoryInputRef.current?.focus();
-    }
-  }, [isCreatingCategory]);
-
-  const flattenedCategories = useMemo(() => flattenCategoryTree(categoryTree), [categoryTree]);
+  const libraryController = useSettingsLibraryController({
+    api,
+    store,
+    config,
+    categoryTree,
+    rescanInactivityTimeoutMs,
+    showToast,
+    onLibraryPathsUpdated,
+    onCategoryTreeUpdated,
+    refs: {
+      newCategoryInputRef,
+      categoryItemRefs,
+      categoryListContainerRef,
+      deleteTriggerRefs,
+      pathItemRefs,
+      pathListContainerRef,
+    },
+  });
 
   const libraryPaths = config?.libraryPaths ?? [];
   const maxDepth = typeof config?.maxDepth === 'number' ? config.maxDepth : 5;
@@ -534,407 +514,6 @@ export function SettingsModal({
       if (isMountedRef.current) {
         setIsUpdatingConfig(false);
       }
-    }
-  };
-
-  // --- Handlers: Library Paths & Rescan Watchdog ---
-
-  const handleAddLibraryPath = async () => {
-    if (isMutating || isScanning) return;
-    let updatedConfig: LibraryConfig | null = null;
-    setIsMutating(true);
-    try {
-      // 1. Native OS picker runs in Main process; returns null if cancelled
-      updatedConfig = (await api?.addLibraryPath?.()) ?? null;
-    } catch (err) {
-      console.error('[SettingsModal] Failed to add library path:', {
-        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-      });
-      showToast('Failed to add library path');
-      return;
-    } finally {
-      if (isMountedRef.current) setIsMutating(false);
-    }
-
-    if (!updatedConfig) return; // User cancelled OS picker; zero timer armed
-
-    // 2. Arm watchdog timer & loading state strictly for subsequent scan
-    setIsScanning(true);
-    const token = ++rescanTokenRef.current;
-    const timeoutMs =
-      typeof rescanInactivityTimeoutMs === 'number'
-        ? rescanInactivityTimeoutMs <= 0
-          ? 0
-          : rescanInactivityTimeoutMs
-        : 30000;
-
-    if (timeoutMs > 0) {
-      rescanWatchdogTimerRef.current = setTimeout(() => {
-        if (isMountedRef.current && rescanTokenRef.current === token) {
-          setIsScanning(false);
-          showToast('Library scan taking longer than expected. Continuing in background...');
-        }
-      }, timeoutMs);
-    }
-
-    try {
-      const [games, checkedConfig] = await Promise.all([
-        api?.getGames?.() ?? [],
-        api?.checkConfig?.() ?? updatedConfig,
-      ]);
-      const resolvedConfig = checkedConfig ?? updatedConfig;
-      if (rescanTokenRef.current === token) {
-        store.setCurrentLibraryConfig(resolvedConfig);
-        clearIconUrlCache();
-        store.setAllGames(
-          annotateGamesForDisplay(
-            games,
-            resolvedConfig,
-            store.getSnapshot().locationDisplayMode
-          )
-        );
-        onLibraryPathsUpdated?.(resolvedConfig.libraryPaths);
-      }
-    } catch (err) {
-      if (rescanTokenRef.current === token) {
-        console.error('[SettingsModal] Library scan failed:', {
-          error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-          stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-        });
-        showToast('Library scan failed');
-      }
-    } finally {
-      if (rescanWatchdogTimerRef.current) {
-        clearTimeout(rescanWatchdogTimerRef.current);
-        rescanWatchdogTimerRef.current = null;
-      }
-      if (isMountedRef.current && rescanTokenRef.current === token) {
-        setIsScanning(false);
-      }
-    }
-  };
-
-  const handleRemovePath = async (pathToRemove: string) => {
-    if (isMutating || isScanning) return;
-    setIsMutating(true);
-
-    const currentPaths = config?.libraryPaths || [];
-    const idx = currentPaths.indexOf(pathToRemove);
-    const neighbor = currentPaths[idx + 1] ?? currentPaths[idx - 1] ?? null;
-
-    try {
-      const updatedConfig = await api?.removeLibraryPath?.(pathToRemove);
-      if (updatedConfig) {
-        if (isMountedRef.current) {
-          if (neighbor && pathItemRefs.current.get(neighbor)) {
-            pathItemRefs.current.get(neighbor)?.focus();
-          } else {
-            pathListContainerRef.current?.focus();
-          }
-        }
-        const [games, tree] = await Promise.all([
-          api?.getGames?.() ?? [],
-          api?.getCategoryTree?.() ?? [],
-        ]);
-        store.setCurrentLibraryConfig(updatedConfig);
-        store.setCategoryTree(tree);
-        clearIconUrlCache();
-        store.setAllGames(
-          annotateGamesForDisplay(
-            games,
-            updatedConfig,
-            store.getSnapshot().locationDisplayMode
-          )
-        );
-        onLibraryPathsUpdated?.(updatedConfig.libraryPaths);
-      }
-    } catch (err) {
-      console.error('[SettingsModal] Failed to remove library path:', {
-        pathToRemove: sanitizeUserPaths(pathToRemove),
-        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-      });
-      showToast('Failed to remove library path');
-    } finally {
-      if (isMountedRef.current) {
-        setIsMutating(false);
-      }
-    }
-  };
-
-  const handleChangePath = async (pathToChange: string) => {
-    if (isMutating || isScanning) return;
-    setIsMutating(true);
-    try {
-      const updatedConfig = await api?.changeLibraryPath?.(pathToChange);
-      if (updatedConfig) {
-        const [games, tree] = await Promise.all([
-          api?.getGames?.() ?? [],
-          api?.getCategoryTree?.() ?? [],
-        ]);
-        store.setCurrentLibraryConfig(updatedConfig);
-        store.setCategoryTree(tree);
-        clearIconUrlCache();
-        store.setAllGames(
-          annotateGamesForDisplay(
-            games,
-            updatedConfig,
-            store.getSnapshot().locationDisplayMode
-          )
-        );
-        onLibraryPathsUpdated?.(updatedConfig.libraryPaths);
-      }
-    } catch (err) {
-      console.error('[SettingsModal] Failed to change library path:', {
-        pathToChange: sanitizeUserPaths(pathToChange),
-        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-      });
-      showToast('Failed to change library path');
-    } finally {
-      if (isMountedRef.current) {
-        setIsMutating(false);
-      }
-    }
-  };
-
-  const handleReorderPaths = async (newPaths: string[]): Promise<void> => {
-    if (isMutating || isScanning) {
-      throw new Error('Cannot reorder library paths while another operation is in progress');
-    }
-    setIsMutating(true);
-    const seq = ++reorderSeqRef.current;
-    try {
-      const updatedConfig = await api?.updateLibraryConfig?.({ libraryPaths: newPaths });
-      const latestConfig = store.getSnapshot().currentLibraryConfig;
-      if (seq === reorderSeqRef.current) {
-        const nextConfig =
-          updatedConfig ?? (latestConfig ? { ...latestConfig, libraryPaths: newPaths } : null);
-        if (nextConfig) {
-          store.setCurrentLibraryConfig(nextConfig);
-          onLibraryPathsUpdated?.(nextConfig.libraryPaths);
-        }
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setIsMutating(false);
-      }
-    }
-  };
-
-  const handleAddManualGame = async () => {
-    if (isMutating || isScanning) return;
-    setIsMutating(true);
-    setIsAddingGame(true);
-    try {
-      const res = await api?.addManualGame?.();
-      if (!res || res.canceled) return;
-      if (!res.ok) {
-        const sanitized = res.error ? sanitizeUserPaths(String(res.error)) : 'Failed to add game';
-        console.error('[SettingsModal] Failed to add manual game:', { error: sanitized });
-        showToast(sanitized);
-        return;
-      }
-      const games = await api?.getGames?.();
-      const snapshot = store.getSnapshot();
-      if (Array.isArray(games)) {
-        store.setAllGames(
-          annotateGamesForDisplay(
-            games,
-            snapshot.currentLibraryConfig ?? '',
-            snapshot.locationDisplayMode
-          )
-        );
-      }
-      showToast('Game added to library');
-    } catch (err) {
-      console.error('[SettingsModal] Failed to add manual game:', {
-        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-      });
-      showToast('Failed to add game');
-    } finally {
-      if (isMountedRef.current) {
-        setIsAddingGame(false);
-        setIsMutating(false);
-      }
-    }
-  };
-
-  // --- Handlers: Categories ---
-
-  const validateCategoryName = (rawName: string, excludeId?: string): string | null => {
-    const trimmed = rawName.trim();
-    if (!trimmed) {
-      return 'Category name cannot be empty';
-    }
-    const lower = trimmed.toLowerCase();
-    const isDuplicate = flattenedCategories.some(
-      (cat) => cat.id !== excludeId && cat.name.trim().toLowerCase() === lower
-    );
-    if (isDuplicate) {
-      return 'A category with this name already exists';
-    }
-    return null;
-  };
-
-  const handleCreateCategorySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (categoryCreateStatus === 'submitting') return;
-
-    const validationError = validateCategoryName(newCategoryName);
-    if (validationError) {
-      setCategoryCreateError(validationError);
-      setCategoryCreateStatus('error');
-      showToast(validationError);
-      return;
-    }
-
-    setCategoryCreateStatus('submitting');
-    setCategoryCreateError(null);
-    const trimmedName = newCategoryName.trim();
-
-    try {
-      const res = await api?.createCategory?.({ name: trimmedName });
-      if (!res?.ok) {
-        const reason = sanitizeUserPaths(res?.reason || res?.error || 'Failed to create category');
-        if (isMountedRef.current) {
-          setCategoryCreateStatus('error');
-          setCategoryCreateError(reason);
-        }
-        showToast(reason);
-        return;
-      }
-      const updatedTree = res.tree ?? res.categoryTree;
-      if (Array.isArray(updatedTree)) {
-        store.setCategoryTree(updatedTree);
-        onCategoryTreeUpdated?.(updatedTree);
-      }
-      if (isMountedRef.current) {
-        setCategoryCreateStatus('success');
-        setNewCategoryName('');
-        setIsCreatingCategory(false);
-      }
-      showToast('Category created');
-    } catch (err) {
-      const reason = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
-      console.error('[SettingsModal] Failed to create category:', {
-        error: reason,
-        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-      });
-      if (isMountedRef.current) {
-        setCategoryCreateStatus('error');
-        setCategoryCreateError(reason || 'Failed to create category');
-      }
-      showToast(reason || 'Failed to create category');
-    }
-  };
-
-  const handleRenameCategorySubmit = async (e: React.FormEvent, categoryId: string) => {
-    e.preventDefault();
-    if (categoryRenameStatus === 'submitting') return;
-
-    const validationError = validateCategoryName(renameCategoryDraft, categoryId);
-    if (validationError) {
-      setCategoryRenameError(validationError);
-      setCategoryRenameStatus('error');
-      showToast(validationError);
-      return;
-    }
-
-    setCategoryRenameStatus('submitting');
-    setCategoryRenameError(null);
-    const trimmedName = renameCategoryDraft.trim();
-
-    try {
-      const res = await api?.renameCategory?.({ categoryId, name: trimmedName });
-      if (!res?.ok) {
-        const reason = sanitizeUserPaths(res?.reason || res?.error || 'Failed to rename category');
-        if (isMountedRef.current) {
-          setCategoryRenameStatus('error');
-          setCategoryRenameError(reason);
-        }
-        showToast(reason);
-        return;
-      }
-      const updatedTree = res.tree ?? res.categoryTree;
-      if (Array.isArray(updatedTree)) {
-        store.setCategoryTree(updatedTree);
-        onCategoryTreeUpdated?.(updatedTree);
-      }
-      if (isMountedRef.current) {
-        setCategoryRenameStatus('success');
-        setRenamingCategoryId(null);
-        setRenameCategoryDraft('');
-      }
-      showToast('Category renamed');
-    } catch (err) {
-      const reason = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
-      console.error('[SettingsModal] Failed to rename category:', {
-        categoryId,
-        error: reason,
-        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-      });
-      if (isMountedRef.current) {
-        setCategoryRenameStatus('error');
-        setCategoryRenameError(reason || 'Failed to rename category');
-      }
-      showToast(reason || 'Failed to rename category');
-    }
-  };
-
-  const handleRequestDeleteCategory = (categoryId: string) => {
-    setPendingDeleteCategoryId(categoryId);
-    setCategoryDeleteError(null);
-  };
-
-  const handleCancelDeleteCategory = (categoryId: string) => {
-    if (isDeletingCategory) return;
-    setPendingDeleteCategoryId(null);
-    setCategoryDeleteError(null);
-    // Restore focus to delete trigger button that opened prompt
-    deleteTriggerRefs.current.get(categoryId)?.focus();
-  };
-
-  const handleConfirmDeleteCategory = async (categoryId: string, index: number) => {
-    if (isDeletingCategory) return;
-    setIsDeletingCategory(true);
-    setCategoryDeleteError(null);
-
-    // Resolve adjacent surviving category before deletion mutation
-    const survivingCategory = flattenedCategories[index + 1] ?? flattenedCategories[index - 1];
-
-    try {
-      const res = await api?.deleteCategory?.(categoryId);
-      if (!res?.ok) {
-        throw new Error(res?.reason || 'Failed to delete category');
-      }
-      const updatedTree = res?.tree ?? res?.categoryTree;
-      if (updatedTree) {
-        store.setCategoryTree(updatedTree);
-        onCategoryTreeUpdated?.(updatedTree);
-      }
-      setPendingDeleteCategoryId(null);
-      // Symmetrical focus handoff to adjacent surviving row or container fallback
-      queueMicrotask(() => {
-        if (survivingCategory && categoryItemRefs.current.get(survivingCategory.id)) {
-          categoryItemRefs.current.get(survivingCategory.id)?.focus();
-        } else {
-          categoryListContainerRef.current?.focus();
-        }
-      });
-    } catch (err) {
-      console.error('[SettingsModal] Failed to delete category:', {
-        categoryId,
-        error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
-      });
-      setCategoryDeleteError(
-        sanitizeUserPaths(err instanceof Error ? err.message : 'Failed to delete category')
-      );
-    } finally {
-      setIsDeletingCategory(false);
     }
   };
 
@@ -1473,83 +1052,44 @@ export function SettingsModal({
               <SettingsLibraryTab
                 language={language}
                 strings={strings}
-                electronAPI={api}
-                libraryPaths={libraryPaths}
-                folderAliases={config?.folderAliases}
-                targetPlatform={targetPlatform}
                 exposeBetaOptions={exposeBetaOptions}
-                locationDisplayMode={locationDisplayMode}
-                titleDisplayMode={titleDisplayMode}
-                displayProductCodes={displayProductCodes}
-                maxDepth={maxDepth}
-                isUpdatingConfig={isUpdatingConfig}
-                onLocationDisplayModeChange={handleLocationDisplayModeChange}
-                onUpdateDisplayConfig={(updates) => void handleUpdateDisplayConfig(updates)}
-                onMaxDepthChange={(nextDepth) => void handleMaxDepthChange(nextDepth)}
-                isMutating={isMutating}
-                isScanning={isScanning}
-                isAddingGame={isAddingGame}
-                onAddLibraryPath={handleAddLibraryPath}
-                onAddManualGame={handleAddManualGame}
-                onOpenPath={(dirPath) => void api?.openPath?.(dirPath)}
-                onChangePath={(dirPath) => void handleChangePath(dirPath)}
-                onRemovePath={(dirPath) => void handleRemovePath(dirPath)}
-                onReorderPaths={handleReorderPaths}
+                electronAPI={api}
                 onShowToast={showToast}
-                pathListContainerRef={pathListContainerRef}
-                pathItemRefs={pathItemRefs}
-                flattenedCategories={flattenedCategories}
-                isCreatingCategory={isCreatingCategory}
-                newCategoryName={newCategoryName}
-                categoryCreateStatus={categoryCreateStatus}
-                categoryCreateError={categoryCreateError}
-                newCategoryInputRef={newCategoryInputRef}
-                onStartCreateCategory={() => {
-                  setIsCreatingCategory(true);
-                  setCategoryCreateError(null);
-                  setCategoryCreateStatus('idle');
+                paths={{
+                  libraryPaths,
+                  folderAliases: config?.folderAliases,
+                  targetPlatform,
+                  isMutating: libraryController.isMutating,
+                  isScanning: libraryController.isScanning,
+                  isAddingGame: libraryController.isAddingGame,
+                  onAddLibraryPath: libraryController.onAddLibraryPath,
+                  onAddManualGame: libraryController.onAddManualGame,
+                  onOpenPath: (dirPath) => void api?.openPath?.(dirPath),
+                  onChangePath: (dirPath) => void libraryController.onChangePath(dirPath),
+                  onRemovePath: (dirPath) => void libraryController.onRemovePath(dirPath),
+                  onReorderPaths: libraryController.onReorderPaths,
+                  pathListContainerRef,
+                  pathItemRefs,
                 }}
-                onCancelCreateCategory={() => {
-                  setIsCreatingCategory(false);
-                  setNewCategoryName('');
-                  setCategoryCreateError(null);
-                  setCategoryCreateStatus('idle');
+                display={{
+                  locationDisplayMode,
+                  titleDisplayMode,
+                  displayProductCodes,
+                  maxDepth,
+                  isUpdatingConfig,
+                  onLocationDisplayModeChange: handleLocationDisplayModeChange,
+                  onUpdateDisplayConfig: (updates) => void handleUpdateDisplayConfig(updates),
+                  onMaxDepthChange: (nextDepth) => void handleMaxDepthChange(nextDepth),
                 }}
-                onNewCategoryNameChange={(name) => {
-                  setNewCategoryName(name);
-                  if (categoryCreateError) setCategoryCreateError(null);
+                categories={{
+                  flattenedCategories: libraryController.flattenedCategories,
+                  create: libraryController.createCategory,
+                  rename: libraryController.renameCategory,
+                  remove: libraryController.deleteCategory,
+                  listContainerRef: categoryListContainerRef,
+                  itemRefs: categoryItemRefs,
+                  deleteTriggerRefs,
                 }}
-                onCreateCategorySubmit={handleCreateCategorySubmit}
-                renamingCategoryId={renamingCategoryId}
-                renameCategoryDraft={renameCategoryDraft}
-                categoryRenameStatus={categoryRenameStatus}
-                categoryRenameError={categoryRenameError}
-                onStartRenameCategory={(categoryId, currentName) => {
-                  setRenamingCategoryId(categoryId);
-                  setRenameCategoryDraft(currentName);
-                  setCategoryRenameError(null);
-                  setCategoryRenameStatus('idle');
-                }}
-                onCancelRenameCategory={() => {
-                  setRenamingCategoryId(null);
-                  setRenameCategoryDraft('');
-                  setCategoryRenameError(null);
-                  setCategoryRenameStatus('idle');
-                }}
-                onRenameCategoryDraftChange={(draft) => {
-                  setRenameCategoryDraft(draft);
-                  if (categoryRenameError) setCategoryRenameError(null);
-                }}
-                onRenameCategorySubmit={handleRenameCategorySubmit}
-                pendingDeleteCategoryId={pendingDeleteCategoryId}
-                isDeletingCategory={isDeletingCategory}
-                categoryDeleteError={categoryDeleteError}
-                onRequestDeleteCategory={handleRequestDeleteCategory}
-                onCancelDeleteCategory={handleCancelDeleteCategory}
-                onConfirmDeleteCategory={handleConfirmDeleteCategory}
-                categoryListContainerRef={categoryListContainerRef}
-                categoryItemRefs={categoryItemRefs}
-                deleteTriggerRefs={deleteTriggerRefs}
               />
             </section>
 
