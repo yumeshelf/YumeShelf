@@ -240,8 +240,18 @@ export function SaveFileListView({
         : null;
       setRenamingFileName((prev) => (prev === fileName ? null : prev));
       setRenameError(null);
-    } catch (err: any) {
-      setRenameError(sanitizeUserPaths(err?.message || 'Failed to rename save file'));
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : typeof err === 'object' &&
+              err !== null &&
+              'message' in err &&
+              typeof (err as { message?: unknown }).message === 'string' &&
+              (err as { message: string }).message
+            ? (err as { message: string }).message
+            : 'Failed to rename save file';
+      setRenameError(sanitizeUserPaths(message));
       renameInputRef.current?.focus();
     } finally {
       isCommittingRef.current = false;
@@ -659,7 +669,7 @@ export function SaveFileList(props: SaveFileListProps) {
       });
       if (loadToken !== currentLoadTokenRef.current) return;
       dispatch.setFileLoaded(res, allowLargeSaves ? { allowLargeSaves: true } : undefined);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (loadToken !== currentLoadTokenRef.current) return;
       if (isCancellationError(err)) {
         dispatch.setFileIdle();

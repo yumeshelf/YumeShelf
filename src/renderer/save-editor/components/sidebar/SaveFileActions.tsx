@@ -105,9 +105,18 @@ export const SaveFileActions: React.FC<SaveFileActionsProps> = ({
         setIsDeleting(false);
         setConfirmOpen(false);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (isMountedRef.current) {
-        const rawMsg = err?.message || 'Failed to delete save slot.';
+        const rawMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : typeof err === 'object' &&
+                err !== null &&
+                'message' in err &&
+                typeof (err as { message?: unknown }).message === 'string' &&
+                (err as { message: string }).message
+              ? (err as { message: string }).message
+              : 'Failed to delete save slot.';
         setDeleteError(sanitizeUserPaths(rawMsg));
         setIsDeleting(false);
       }
