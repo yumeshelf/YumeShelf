@@ -6,6 +6,19 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.10.0] - 2026-12-28 — released
+
+### What Changed
+- Bergamot save translator can be ~3.2x faster as you can now run up to 4 concurrent instances.
+- Clicking the macOS dock icon now restores or reopens the window.
+
+### For the Nerds
+- [translator] Refactored `BergamotWorkerHost` into a bounded 4-slot pool (`1`-`4`, default `1`) with synchronous slot reservation, host-level FIFO queueing, per-slot idle timers, crash isolation, and parallel teardown on `dispose()`, plus opt-in ascending UTF-16 length sorting per `ScriptBucket` for Bergamot (`sortByLength: true`).
+- [settings] Added a Bergamot-only Worker Concurrency selector (`1`-`4`) with `~0.9 GB RAM/worker` and CPU core guidance in Save Editor settings, validated as an integer in `[1, 4]` at IPC ingress.
+- [main] Added a macOS `activate` handler to restore a hidden-to-tray window or recreate a closed window without launching minimized, encapsulated window and tray lifecycle in `createMainWindowController`, decomposed save-editor IPC into CRUD/translation/window-manager modules, enforced canonical wire shapes and `before-quit` unsubscribe in add-on IPC, switched startup config reads and writability probes to async I/O, routed `get-icon` and `set-minimize-to-tray` through `IpcRegistrar`, and removed the unused ring-buffer utility.
+
+---
+
 ## [3.9.0] - 2026-12-27 — released
 
 ### What Changed
