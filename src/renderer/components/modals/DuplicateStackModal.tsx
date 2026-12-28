@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type React from 'react';
 import { type StackLibraryViewItem, resolveStackByGroupKey } from '../../library-stacks';
-import { useAllGames } from '../../hooks/useLibraryState';
+import { useAllGames, useLibraryStore } from '../../hooks/useLibraryState';
 import { getGameKey } from '../../library-order';
 import type { GameEntry } from '../../types/game';
 import { GameCard, type GameCardMenuAction, type GameCardMenuPayload } from '../GameCard';
@@ -76,6 +76,7 @@ export function DuplicateStackModalContent({
   fallbackFocusRef,
   ...cardProps
 }: DuplicateStackModalContentProps) {
+  const store = useLibraryStore();
   const allGames = useAllGames();
   const stack = stackProp ?? (groupKey ? resolveStackByGroupKey(allGames, groupKey) : null);
   const instanceRefs = useRef(new Map<string, HTMLElement>());
@@ -113,18 +114,18 @@ export function DuplicateStackModalContent({
   // When stack dissolves to <= 1 instance, trigger close with surviving game key
   useEffect(() => {
     if (!stack) {
-      const survivingGame = allGames.find((g) => {
-        const k = getGameKey(g);
-        if (k && knownInstanceKeysRef.current.has(k)) return true;
-        return g.instances?.some((inst) => {
-          const ik = typeof inst === 'string' ? inst : getGameKey(inst);
-          return ik && knownInstanceKeysRef.current.has(ik);
-        });
-      });
+      let survivingGame: GameEntry | undefined;
+      for (const k of knownInstanceKeysRef.current) {
+        const match = store.getGameByKey(k);
+        if (match) {
+          survivingGame = match;
+          break;
+        }
+      }
       const targetKey = survivingGame ? getGameKey(survivingGame) : undefined;
       onClose(targetKey);
     }
-  }, [stack, allGames, onClose]);
+  }, [stack, allGames, store, onClose]);
 
   if (!stack) {
     return null;

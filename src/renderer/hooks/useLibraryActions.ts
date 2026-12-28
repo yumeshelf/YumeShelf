@@ -7,7 +7,6 @@ import { getGameKey, readStoredCustomOrder, resolveCustomOrder } from '../librar
 import {
   buildGroupKey,
   buildLibraryViewItems,
-  findGameEntryByKey,
   resolveFavoriteLockKey,
 } from '../library-stacks';
 import type { OverlayContextValue } from '../providers/OverlayProvider';
@@ -260,7 +259,7 @@ export function useLibraryActions({
               backendState: res,
             }
           );
-          const latestEntry = findGameEntryByKey(store.getSnapshot().allGames, key);
+          const latestEntry = store.getGameByKey(key);
           if (latestEntry && latestEntry.favorite !== res) {
             store.updateGame(key, { favorite: res });
           }
@@ -459,7 +458,7 @@ export function useLibraryActions({
               return;
             }
             try {
-              const currentGame = findGameEntryByKey(store.getSnapshot().allGames, key);
+              const currentGame = store.getGameByKey(key);
               const existing = currentGame?.addons?.find((a) => a.addonId === addonId);
               const updatedAddons = await api.setGameAddonConfig(key, {
                 addonId,

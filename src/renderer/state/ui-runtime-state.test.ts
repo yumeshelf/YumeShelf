@@ -424,6 +424,37 @@ describe('ObservableUiRuntimeStore (createUiRuntimeState)', () => {
     expect(restoredStore.getSnapshot().currentSort).toBe('folder');
   });
 
+  it('getGameByKey resolves gameKey, gameId, instanceId, game: prefixes, and returns the parent stack entry for child aliases', () => {
+    const store = createUiRuntimeState(createMemoryStorage());
+    const single = makeSingleGame({
+      gameKey: 'solo-key',
+      gameId: '9001',
+      instanceId: 'solo-inst',
+      name: 'Solo Game',
+    });
+    const stack = makeMultiInstanceStack();
+    store.setAllGames([single, stack]);
+
+    expect(store.getGameByKey('solo-key')).toBe(single);
+    expect(store.getGameByKey('9001')).toBe(single);
+    expect(store.getGameByKey('solo-inst')).toBe(single);
+    expect(store.getGameByKey('game:solo-key')).toBe(single);
+    expect(store.getGameByKey('game:9001')).toBe(single);
+
+    expect(store.getGameByKey('stack-root')).toBe(stack);
+    expect(store.getGameByKey('5000')).toBe(stack);
+    expect(store.getGameByKey('game:stack-root')).toBe(stack);
+    expect(store.getGameByKey('game:5000')).toBe(stack);
+
+    const childAliasEntry = store.getGameByKey('stack-inst-2');
+    expect(childAliasEntry).toBe(stack);
+    expect(childAliasEntry?.gameKey).toBe('stack-root');
+    expect(store.getGameByKey('inst-2')).toBe(stack);
+
+    expect(store.getGameByKey('')).toBeUndefined();
+    expect(store.getGameByKey('non-existent')).toBeUndefined();
+  });
+
   it('contracts LegacyUiRuntimeShim getters and drag stubs from the store surface', () => {
     const store = createUiRuntimeState(createMemoryStorage()) as unknown as Record<string, unknown>;
     expect(store.getAllGames).toBeUndefined();

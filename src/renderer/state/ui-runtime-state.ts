@@ -36,6 +36,7 @@ export interface UiRuntimeSnapshot {
 export interface ObservableUiRuntimeStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): UiRuntimeSnapshot;
+  getGameByKey(key: string): GameEntry | undefined;
   setAllGames(games: GameEntry[]): void;
   updateGame(gameKey: string, patch: Partial<GameEntry>): void;
   setGameRunning(gameKey: string, isRunning: boolean): void;
@@ -217,6 +218,12 @@ export function createUiRuntimeState(
 
     getSnapshot(): UiRuntimeSnapshot {
       return currentSnapshot;
+    },
+
+    getGameByKey(key: string): GameEntry | undefined {
+      if (!key || typeof key !== 'string') return undefined;
+      const idx = allGamesIndexMap.get(key);
+      return idx !== undefined ? allGames[idx] : undefined;
     },
 
     setAllGames(games: GameEntry[]): void {
