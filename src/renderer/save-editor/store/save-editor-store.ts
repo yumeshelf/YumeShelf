@@ -203,7 +203,7 @@ class SaveEditorStore implements ObservableSaveEditorStore {
   private isTranslating = false;
   private isMutatingFile = false;
   private modifiedFields: SaveUpdatesPayload = {};
-  private readonly dirtyKeys = new Set<string>();
+  private dirtyKeys = new Set<string>();
   private pristineFieldsByTab = new Map<string, SaveFieldDto[]>();
   private pristineFieldsById = new Map<string, SaveFieldDto>();
   private readonly listeners = new Set<() => void>();
@@ -236,8 +236,8 @@ class SaveEditorStore implements ObservableSaveEditorStore {
       translations: this.translations,
       isTranslating: this.isTranslating,
       isMutatingFile: this.isMutatingFile,
-      dirtyKeys: new Set(this.dirtyKeys),
-      modifiedFields: { ...this.modifiedFields },
+      dirtyKeys: this.dirtyKeys,
+      modifiedFields: this.modifiedFields,
       pristineFieldsByTab: this.pristineFieldsByTab,
       pristineFieldsById: this.pristineFieldsById,
     };
@@ -262,8 +262,10 @@ class SaveEditorStore implements ObservableSaveEditorStore {
   }
 
   setFileLoading(fileName: string): void {
-    this.modifiedFields = {};
-    this.dirtyKeys.clear();
+    if (this.dirtyKeys.size > 0) {
+      this.modifiedFields = {};
+      this.dirtyKeys = new Set();
+    }
     this.searchQuery = '';
     this.isTranslating = false;
     this.isMutatingFile = false;
@@ -297,8 +299,10 @@ class SaveEditorStore implements ObservableSaveEditorStore {
       this.pristineFieldsByTab.set(tabId, list);
     }
 
-    this.modifiedFields = {};
-    this.dirtyKeys.clear();
+    if (this.dirtyKeys.size > 0) {
+      this.modifiedFields = {};
+      this.dirtyKeys = new Set();
+    }
     this.searchQuery = '';
     this.isTranslating = false;
     this.isMutatingFile = false;
@@ -307,8 +311,13 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     }
 
     const tabs = dto.tabs || [];
-    const hasMatchingPins =
-      this.pinnedIds.size > 0 && normalizedFields.some((f) => this.pinnedIds.has(f.id));
+    let hasMatchingPins = false;
+    for (const id of this.pinnedIds) {
+      if (this.pristineFieldsById.has(id)) {
+        hasMatchingPins = true;
+        break;
+      }
+    }
     const hasValidActiveTab =
       (this.activeTabId === 'all' && tabs.length > 0) ||
       (this.activeTabId === 'pinned' && hasMatchingPins) ||
@@ -343,8 +352,10 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     this.isTranslating = false;
     this.isMutatingFile = false;
     this.searchQuery = '';
-    this.modifiedFields = {};
-    this.dirtyKeys.clear();
+    if (this.dirtyKeys.size > 0) {
+      this.modifiedFields = {};
+      this.dirtyKeys = new Set();
+    }
     this.pristineFieldsById = new Map();
     this.pristineFieldsByTab = new Map();
     this.invalidateSnapshot();
@@ -431,9 +442,15 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     writePinnedIds(this.gameKey, nextPins, this.storage, this.onStorageError);
 
     if (this.activeTabId === 'pinned') {
-      const hasRemaining =
-        this.fileStatus.state === 'loaded' &&
-        this.fileStatus.dto.fields.some((f) => nextPins.has(f.id));
+      let hasRemaining = false;
+      if (this.fileStatus.state === 'loaded') {
+        for (const id of nextPins) {
+          if (this.pristineFieldsById.has(id)) {
+            hasRemaining = true;
+            break;
+          }
+        }
+      }
       if (!hasRemaining) {
         this.activeTabId = this.fileStatus.state === 'loaded' && this.fileStatus.dto.tabs.length > 0 ? 'all' : '';
       }
@@ -518,30 +535,63 @@ class SaveEditorStore implements ObservableSaveEditorStore {
       normalizedVal = String(value);
     }
 
+    const wasDirty = this.dirtyKeys.has(fieldId);
+    let dirtyChanged = false;
+
     if (Object.is(normalizedVal, pristine.value)) {
-      delete this.modifiedFields[fieldId];
-      this.dirtyKeys.delete(fieldId);
+      if (wasDirty) {
+        const nextModified = { ...this.modifiedFields };
+        delete nextModified[fieldId];
+        this.modifiedFields = nextModified;
+        const nextDirty = new Set(this.dirtyKeys);
+        nextDirty.delete(fieldId);
+        this.dirtyKeys = nextDirty;
+        dirtyChanged = true;
+      }
+    } else if (wasDirty) {
+      if (!Object.is(this.modifiedFields[fieldId], normalizedVal)) {
+        this.modifiedFields = { ...this.modifiedFields, [fieldId]: normalizedVal };
+        dirtyChanged = true;
+      }
     } else {
-      this.modifiedFields[fieldId] = normalizedVal;
-      this.dirtyKeys.add(fieldId);
+      this.modifiedFields = { ...this.modifiedFields, [fieldId]: normalizedVal };
+      const nextDirty = new Set(this.dirtyKeys);
+      nextDirty.add(fieldId);
+      this.dirtyKeys = nextDirty;
+      dirtyChanged = true;
     }
 
-    if (this.saveStatus.state === 'saved') {
+    const statusChanged = this.saveStatus.state === 'saved';
+    if (statusChanged) {
       this.saveStatus = { state: 'idle' };
+    }
+
+    if (!dirtyChanged && !statusChanged) {
+      return;
     }
 
     this.invalidateSnapshot();
   }
 
   resetField(fieldId: string): void {
-    delete this.modifiedFields[fieldId];
-    this.dirtyKeys.delete(fieldId);
+    if (!this.dirtyKeys.has(fieldId)) {
+      return;
+    }
+    const nextModified = { ...this.modifiedFields };
+    delete nextModified[fieldId];
+    this.modifiedFields = nextModified;
+    const nextDirty = new Set(this.dirtyKeys);
+    nextDirty.delete(fieldId);
+    this.dirtyKeys = nextDirty;
     this.invalidateSnapshot();
   }
 
   clearDirty(): void {
+    if (this.dirtyKeys.size === 0) {
+      return;
+    }
     this.modifiedFields = {};
-    this.dirtyKeys.clear();
+    this.dirtyKeys = new Set();
     this.invalidateSnapshot();
   }
 
@@ -558,20 +608,44 @@ class SaveEditorStore implements ObservableSaveEditorStore {
       return;
     }
 
+    let nextDirtyKeys: Set<string> | null = null;
+    let nextModifiedFields: SaveUpdatesPayload | null = null;
+
     for (const [key, committedVal] of Object.entries(committedUpdates)) {
       const prevPristine = this.pristineFieldsById.get(key);
       if (!prevPristine) continue;
-      const currentEffectiveVal = this.dirtyKeys.has(key)
-        ? this.modifiedFields[key]
+      const isDirty = (nextDirtyKeys ?? this.dirtyKeys).has(key);
+      const currentEffectiveVal = isDirty
+        ? (nextModifiedFields ?? this.modifiedFields)[key]
         : prevPristine.value;
 
       if (Object.is(currentEffectiveVal, committedVal)) {
-        delete this.modifiedFields[key];
-        this.dirtyKeys.delete(key);
+        if (isDirty) {
+          if (!nextDirtyKeys) nextDirtyKeys = new Set(this.dirtyKeys);
+          if (!nextModifiedFields) nextModifiedFields = { ...this.modifiedFields };
+          nextDirtyKeys.delete(key);
+          delete nextModifiedFields[key];
+        }
       } else {
-        this.modifiedFields[key] = currentEffectiveVal;
-        this.dirtyKeys.add(key);
+        if (!isDirty) {
+          if (!nextDirtyKeys) nextDirtyKeys = new Set(this.dirtyKeys);
+          nextDirtyKeys.add(key);
+        }
+        if (
+          !isDirty ||
+          !Object.is((nextModifiedFields ?? this.modifiedFields)[key], currentEffectiveVal)
+        ) {
+          if (!nextModifiedFields) nextModifiedFields = { ...this.modifiedFields };
+          nextModifiedFields[key] = currentEffectiveVal;
+        }
       }
+    }
+
+    if (nextDirtyKeys) {
+      this.dirtyKeys = nextDirtyKeys;
+    }
+    if (nextModifiedFields) {
+      this.modifiedFields = nextModifiedFields;
     }
 
     const committedFields = this.fileStatus.dto.fields.map((field) =>

@@ -67,6 +67,7 @@ export function SaveEditorContent({
   latestFileStatusRef.current = fileStatus;
   const gameKey = useSaveGameKey();
   const pristineFieldsByTab = useSaveEditorSelector((s) => s.pristineFieldsByTab);
+  const pristineFieldsById = useSaveEditorSelector((s) => s.pristineFieldsById);
   const activeTabId = useActiveSaveTabId();
   const searchQuery = useSaveSearchQuery();
   const filters = useSaveFilters();
@@ -151,6 +152,7 @@ export function SaveEditorContent({
     return buildVirtualRows({
       dto: fileStatus.dto,
       pristineFieldsByTab,
+      pristineFieldsById,
       activeTabId,
       query: searchQuery,
       filters,
@@ -164,6 +166,7 @@ export function SaveEditorContent({
   }, [
     fileStatus,
     pristineFieldsByTab,
+    pristineFieldsById,
     activeTabId,
     searchQuery,
     filters,
