@@ -78,7 +78,7 @@ None — can start immediately
     ```
   - Do NOT introduce a monolithic `UiPreferencesStore` class, and do NOT pull backend-owned `35.1` keys (`yumeshelf_app_updates_pref`, `yumeshelf_language_pack_updates_pref`) into client storage.
   - Keep `CURRENT_UI_STORAGE_VERSION = 1` in `src/renderer/state/ui-storage-migrations.ts:4`: this is a pure helper extraction preserving the existing `{ schemaVersion: 1, ... }` envelope format with zero on-disk schema change, leaving `App.test.tsx:91`, `entrypoint-cutover.test.tsx:138`, and `ui-storage-migrations.test.ts:154` untouched. Preserve `readStoredCustomOrder` behavior for direct callers/tests.
-- [ ] 2. **Run `migrateUiPreferences` on Standalone Save Editor Boot & Remove Dead Option**:
+- [x] 2. **Run `migrateUiPreferences` on Standalone Save Editor Boot & Remove Dead Option**:
   - **Files:**
     - **[MODIFY]** [`src/save-editor.tsx`](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/save-editor.tsx)
   - Call `migrateUiPreferences(window.localStorage)` before `applyTheme(...)` during `mountStandaloneSaveEditor` (guarded when `window` / `localStorage` is defined), and remove dead `StandaloneMountOptions.controllerFactory`. Do NOT mount `MascotProvider` in `src/save-editor.tsx`.
@@ -113,7 +113,7 @@ None — can start immediately
 - [x] Envelope validation, integer `schemaVersion` future-version write protection, and `*_corrupt_*` quarantine share `src/renderer/state/versioned-string-list.ts` with discriminated `VersionedStringListReadResult`, sanitized `console.warn` on `storage.getItem` throw (preserving exact caller read-failure templates), `readVersionedStringList` wrapper, and `boolean`-returning `writeVersionedStringList`, preserving exact `console.warn` wording expected by existing tests.
 - [x] `ui-storage-migrations.ts` step 5 upgrades only `status === 'legacy'` and returns early without bumping `yumeshelf_storage_version` when `status === 'error'` or legacy write-back returns `false`.
 - [x] `CURRENT_UI_STORAGE_VERSION` remains `1` with zero schema drift and existing `'1'` assertions passing untouched.
-- [ ] `src/save-editor.tsx` runs `migrateUiPreferences` before `applyTheme`, dead `controllerFactory` is removed, and `vitest.config.ts:16` discovers and executes `src/save-editor.test.tsx` under `renderer` (`happy-dom`).
+- [x] `src/save-editor.tsx` runs `migrateUiPreferences` before `applyTheme`, dead `controllerFactory` is removed, and `vitest.config.ts:16` discovers and executes `src/save-editor.test.tsx` under `renderer` (`happy-dom`).
 - [ ] `mascot-domain.ts` retains `export interface MascotAudioPlayer` and contains zero static `.mp3` imports and zero `AudioContext` / `HTMLAudioElement` code (moved to `mascot-audio.ts`); `vite.config.ts` disables `.mp3` `data:` URI inlining via `build.assetsInlineLimit` so emitted `.mp3` files exist under `dist/renderer/assets/` with zero `data:audio/` URIs in built renderer JS chunks; all 6 audio tests run in `src/renderer/mascot/mascot-audio.test.ts`.
 - [ ] Backend-owned `35.1` update-mode keys remain untouched in `LibraryConfig`.
 - [ ] Execute automated verification command: `npm run typecheck && npm run build:vite && npm run test:vitest && npx vitest run --project renderer src/save-editor.test.tsx`.
