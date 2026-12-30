@@ -1108,10 +1108,18 @@ describe('createSaveEditorService translation lifecycle', () => {
     const savePath = path.join(saveDir, 'slot1.json');
     const es3Path = path.join(saveDir, 'locked.es3');
 
+    const makeSlotPad = (prefix: string, n: number) => {
+      const obj: Record<string, number> = {};
+      for (let i = 0; i < n; i += 1) obj[`${prefix}_${i}`] = i;
+      return obj;
+    };
     const mem = createMemoryFsPromises({
       [exePath]: Buffer.from('MZ'),
       [savePath]: JSON.stringify({
-        save: [{ gold: 10 }, { gold: 25 }],
+        save: [
+          { gold: 10, ...makeSlotPad('p0', 5_100) },
+          { gold: 25, ...makeSlotPad('p1', 5_100) },
+        ],
       }),
       [es3Path]: encryptEs3('{"gold":{"__type":"System.Int32","value":10}}', 'real-pw'),
     });
@@ -1134,7 +1142,7 @@ describe('createSaveEditorService translation lifecycle', () => {
 
     const tabRes = await service.loadSaveTab('tab-game', 'slot1.json', 'slot_save_1');
     expect(tabRes.tabId).toBe('slot_save_1');
-    expect(tabRes.count).toBe(1);
+    expect(tabRes.count).toBe(5_101);
     expect(tabRes.fields[0].value).toBe(25);
 
     // Warm hit does not re-read savePath
