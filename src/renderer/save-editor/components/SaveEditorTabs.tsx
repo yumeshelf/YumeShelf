@@ -2,25 +2,36 @@ import React, { useCallback, useContext, useEffect, useRef, useState } from 'rea
 import type { SaveTabDto } from '@yumeshelf/engine/types';
 import {
   SaveEditorElectronApiContext,
+  useSaveBulkLoadState,
   useSaveFileStatus,
   useActiveSaveTabId,
   useSaveEditorDispatch,
   useSaveElectronAPI,
   useSavePinnedIds,
+  type SaveBulkLoadState,
 } from '../store/save-editor-store';
 import { useLocaleStrings } from '../../i18n/locale-strings';
 import { buildVisibleTabs } from '../domain/save-view-model';
+import { useProgressiveTabLoader } from '../hooks/useProgressiveTabLoader';
 
 export interface SaveEditorTabsViewProps {
   tabs?: readonly SaveTabDto[];
   activeTabId?: string;
   onSelectTab?: (tabId: string) => void;
+  bulkLoadState?: SaveBulkLoadState;
+  onCancelBulkLoad?: () => void;
+  onRetryBulkLoad?: () => void;
+  onDismissBulkLoadError?: () => void;
 }
 
 export const SaveEditorTabsView: React.FC<SaveEditorTabsViewProps> = ({
   tabs = [],
   activeTabId = '',
   onSelectTab,
+  bulkLoadState,
+  onCancelBulkLoad,
+  onRetryBulkLoad,
+  onDismissBulkLoadError,
 }) => {
   const contextApi = useContext(SaveEditorElectronApiContext) ?? null;
   const strings = useLocaleStrings(undefined, contextApi);
@@ -52,41 +63,101 @@ export const SaveEditorTabsView: React.FC<SaveEditorTabsViewProps> = ({
     return undefined;
   }, [safeTabs, updateShadows]);
 
+  const isBulkLoading = bulkLoadState?.status === 'loading';
+
   return (
-    <div className="save-editor-tabs-container">
-      <nav
-        ref={tabsRef}
-        className={containerClassName}
-        aria-label={strings.save_editor_categories_aria || 'Save categories'}
-        onScroll={updateShadows}
-      >
-        {safeTabs.map((tab) => {
-          const isActive = tab.id === activeTabId;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              className={isActive ? 'save-tab active' : 'save-tab'}
-              onClick={() => onSelectTab?.(tab.id)}
-              aria-current={isActive ? 'page' : undefined}
-            >
-              <span className="save-tab-label">{tab.label}</span>
-              {typeof tab.count === 'number' && (
-                <span className="save-tab-count">({tab.count})</span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
-      <div
-        className={`tabs-shadow tabs-shadow-left${shadows.left ? ' visible' : ''}`}
-        aria-hidden="true"
-      />
-      <div
-        className={`tabs-shadow tabs-shadow-right${shadows.right ? ' visible' : ''}`}
-        aria-hidden="true"
-      />
-    </div>
+    <>
+      <div className="save-editor-tabs-container">
+        <nav
+          ref={tabsRef}
+          className={containerClassName}
+          aria-label={strings.save_editor_categories_aria || 'Save categories'}
+          onScroll={updateShadows}
+        >
+          {safeTabs.map((tab) => {
+            const isActive = tab.id === activeTabId;
+            const isPendingAll = tab.id === 'all' && isBulkLoading;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={isActive ? 'save-tab active' : 'save-tab'}
+                onClick={() => {
+                  if (!isPendingAll) {
+                    onSelectTab?.(tab.id);
+                  }
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                aria-disabled={isPendingAll || undefined}
+              >
+                <span className="save-tab-label">{tab.label}</span>
+                {typeof tab.count === 'number' && (
+                  <span className="save-tab-count">({tab.count})</span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+        <div
+          className={`tabs-shadow tabs-shadow-left${shadows.left ? ' visible' : ''}`}
+          aria-hidden="true"
+        />
+        <div
+          className={`tabs-shadow tabs-shadow-right${shadows.right ? ' visible' : ''}`}
+          aria-hidden="true"
+        />
+      </div>
+      {bulkLoadState?.status === 'loading' && (
+        <div className="save-bulk-load-banner" role="status" aria-live="polite">
+          <span className="save-bulk-load-text">
+            {(strings.save_editor_bulk_load_progress || 'Loading tabs ({loaded}/{total})...')
+              .replace('{loaded}', String(bulkLoadState.loadedCount))
+              .replace('{total}', String(bulkLoadState.totalCount))}
+          </span>
+          <button
+            type="button"
+            className="secondary-btn save-bulk-load-cancel-btn"
+            aria-label={strings.save_editor_cancel_bulk_load_aria || 'Cancel loading tabs'}
+            onClick={onCancelBulkLoad}
+          >
+            {strings.save_editor_cancel || 'Cancel'}
+          </button>
+        </div>
+      )}
+      {bulkLoadState?.status === 'error' && (
+        <div className="save-bulk-load-banner save-bulk-load-banner--error" role="alert">
+          <span className="save-bulk-load-text">
+            {(
+              strings.save_editor_bulk_load_error ||
+              'Failed to load remaining tabs ({loaded}/{total}): {error}'
+            )
+              .replace('{loaded}', String(bulkLoadState.loadedCount))
+              .replace('{total}', String(bulkLoadState.totalCount))
+              .replace('{error}', bulkLoadState.errorMessage)}
+          </span>
+          <div className="save-bulk-load-actions">
+            {onRetryBulkLoad && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={onRetryBulkLoad}
+              >
+                {strings.save_editor_retry || 'Retry'}
+              </button>
+            )}
+            {onDismissBulkLoadError && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={onDismissBulkLoadError}
+              >
+                {strings.save_editor_dismiss || 'Dismiss'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </>
   );
 };
 
@@ -104,9 +175,16 @@ export const SaveEditorTabs: React.FC<SaveEditorTabsProps> = ({
   const fileStatus = useSaveFileStatus();
   const storeActiveTabId = useActiveSaveTabId();
   const pinnedIds = useSavePinnedIds();
+  const bulkLoadState = useSaveBulkLoadState();
   const dispatch = useSaveEditorDispatch();
   const contextApi = useSaveElectronAPI();
   const strings = useLocaleStrings(undefined, contextApi ?? null);
+  const {
+    loadTab,
+    ensureAllTabsLoaded,
+    cancelBulkLoad,
+    dismissBulkLoadError,
+  } = useProgressiveTabLoader();
 
   const tabs = propTabs
     ? propTabs.map((tab) => {
@@ -124,14 +202,36 @@ export const SaveEditorTabs: React.FC<SaveEditorTabsProps> = ({
         )
       : [];
   const activeTabId = propActiveTabId ?? storeActiveTabId;
-  const onSelectTab =
-    propOnSelectTab ?? ((tabId: string) => dispatch.setActiveTab(tabId));
+  const handleSelectTab = (tabId: string) => {
+    if (propOnSelectTab) {
+      propOnSelectTab(tabId);
+      return;
+    }
+    dispatch.setActiveTab(tabId);
+    if (fileStatus.state !== 'loaded') return;
+    if (tabId === 'all') {
+      if (fileStatus.dto.tabs.some((t) => t.loaded === false)) {
+        void ensureAllTabsLoaded().catch(() => {});
+      }
+      return;
+    }
+    if (tabId !== 'pinned') {
+      const targetTab = fileStatus.dto.tabs.find((t) => t.id === tabId);
+      if (targetTab && targetTab.loaded === false) {
+        void loadTab(tabId);
+      }
+    }
+  };
 
   return (
     <SaveEditorTabsView
       tabs={tabs}
       activeTabId={activeTabId}
-      onSelectTab={onSelectTab}
+      onSelectTab={handleSelectTab}
+      bulkLoadState={bulkLoadState}
+      onCancelBulkLoad={cancelBulkLoad}
+      onRetryBulkLoad={() => void ensureAllTabsLoaded().catch(() => {})}
+      onDismissBulkLoadError={dismissBulkLoadError}
     />
   );
 };

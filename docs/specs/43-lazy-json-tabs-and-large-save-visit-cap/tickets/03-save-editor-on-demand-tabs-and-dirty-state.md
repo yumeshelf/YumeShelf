@@ -4,7 +4,7 @@
 PRD: Lazy JSON Tab Extraction and Large-Save Node Visit Cap
 
 ## Status
-planned
+done
 
 ## Blocked by
 - `02` — Lazy Per-Tab / Per-Slot Extraction, Main Cache & In-Place Delta Contract
@@ -14,7 +14,7 @@ planned
 
 Connect the Save Editor renderer to `save-editor:load-tab` with explicit per-tab loading/error state management, immutable `setTabLoaded` transitions, stale-response guarding, `allowLargeSaves` session preservation, cross-tab dirty preservation on save, `NaN`-free tab count badges, and progressive loading of remaining unloaded tabs when the user explicitly triggers `All`, global `Search`, `Translate`, or `Export JSON` / `Copy JSON`.
 
-- [ ] 1. **Per-Tab State Machine & Cross-Tab Dirty Tracking (`SaveEditorStore` & View Model)**:
+- [x] 1. **Per-Tab State Machine & Cross-Tab Dirty Tracking (`SaveEditorStore` & View Model)**:
   - **Files:** **[MODIFY]** [save-editor-store.ts](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/store/save-editor-store.ts), [save-view-model.ts](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/domain/save-view-model.ts)
   - Define discriminated unions for per-tab and bulk load state and add them symmetrically across **both** `SaveEditorStoreState` (`src/renderer/save-editor/store/save-editor-store.ts:42-58`, mutable `tabLoadStates: Map<string, SaveTabLoadState>; bulkLoadState: SaveBulkLoadState;` — using `Map`, not a plain object) and `SaveEditorStoreSnapshot` (`:60-76`, `readonly tabLoadStates: ReadonlyMap<string, SaveTabLoadState>; readonly bulkLoadState: SaveBulkLoadState;`), plus `buildSnapshot()` (`:226-244`):
     ```ts
@@ -49,7 +49,7 @@ Connect the Save Editor renderer to `save-editor:load-tab` with explicit per-tab
     - Keep `setSaved(committedUpdates, fileName)` updating only loaded pristine rows while preserving unloaded tabs' `{ status: 'idle' }` state.
   - In `buildVisibleTabs` (`save-view-model.ts`), preserve unloaded tabs and compute the `'all'` tab badge count without `NaN` or misleading partial totals: if any tab has `tab.loaded === false`, sum `tab.count` only when **every** tab has a finite numeric `count`, otherwise set `count: undefined` (omitting the badge rather than displaying partial `fields.length` or `NaN`); preserve `count: fields.length` when all tabs are loaded.
 
-- [ ] 2. **On-Demand Tab Switching UI & Progressive Bulk-Load Triggers**:
+- [x] 2. **On-Demand Tab Switching UI & Progressive Bulk-Load Triggers**:
   - **Files:** **[NEW]** [useProgressiveTabLoader.ts](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/hooks/useProgressiveTabLoader.ts), **[MODIFY]** [SaveEditorTabs.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorTabs.tsx), [SaveEditorContent.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorContent.tsx), [SaveEditorSearchBar.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorSearchBar.tsx), [useSaveTranslationJob.ts](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/hooks/useSaveTranslationJob.ts), [SaveEditorFooter.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorFooter.tsx), [en.json](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/locales/builtins/en.json), [ja.json](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/locales/builtins/ja.json), [zh.json](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/locales/builtins/zh.json), [vi.json](file:///D:/Projects/YumeShelf-Org/YumeShelf/language-packs/packs/vi.json), [en.sample.json](file:///D:/Projects/YumeShelf-Org/YumeShelf/language-packs/templates/en.sample.json)
   - Keep sidebar strictly 1-to-1 with physical save files; render slot/tab switches inside `SaveEditorTabs` (maintaining 100% key parity across all 5 packs — `en.json`, `ja.json`, `zh.json`, `language-packs/packs/vi.json`, and `language-packs/templates/en.sample.json` — and matching fallback strings verbatim).
   - Centralize single-tab and progressive bulk loading in the canonical `useProgressiveTabLoader` hook (`src/renderer/save-editor/hooks/useProgressiveTabLoader.ts`, shared across `SaveEditorTabs`, `SaveEditorSearchBar`, `useSaveTranslationJob`, and `SaveEditorContent`):
@@ -62,7 +62,7 @@ Connect the Save Editor renderer to `save-editor:load-tab` with explicit per-tab
     - In `handleCopyJson` / `handleExportJson`: add `isCopyingJson` state and `aria-disabled={isJsonActionDisabled || isCopyingJson}` on `.copy-save-json-btn` (resetting `isCopyingJson` in **both** `finally` and the file-switch `useEffect`). After `await`ing `useProgressiveTabLoader`, read a fresh `const freshSnap = store.getSnapshot()`, abort/skip `setCopiedJson` and error banner updates if `freshSnap.fileStatus.state !== 'loaded' || freshSnap.fileStatus.dto.fileName !== targetFileName`, invoke `buildCurrentExportPayload(freshSnap)`, and pass `defaultFileName: \`${freshSnap.fileStatus.dto.fileName}.fields.json\`` in `handleExportJson` (never closure `fileStatus.dto.fileName`). Handle `isCancellationError(err)` silently without copying/exporting partial fields, and surface user-visible error feedback plus sanitized `console.warn` on non-cancellation failures without dropping focus.
   - Forward `allowLargeSaves: true` on `loadSaveTab` when `fileStatus.allowLargeSaves === true`, and keep `SaveEditorFooter` saving all accumulated `modifiedFields` across loaded tabs in one atomic `writeSaveData` call.
 
-- [ ] 3. **Renderer Integration & Async Race Tests**:
+- [x] 3. **Renderer Integration & Async Race Tests**:
   - **Files:** **[MODIFY]** [save-editor-store.test.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/store/save-editor-store.test.tsx), [save-view-model.test.ts](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/domain/save-view-model.test.ts), [SaveEditorTabs.test.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorTabs.test.tsx), [SaveEditorContent.test.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorContent.test.tsx), [SaveEditorSearchBar.test.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorSearchBar.test.tsx), [SaveEditorFooter.test.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/components/SaveEditorFooter.test.tsx), [useSaveTranslationJob.test.ts](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/hooks/useSaveTranslationJob.test.ts), [save-editor-integration.test.tsx](file:///D:/Projects/YumeShelf-Org/YumeShelf/src/renderer/save-editor/__tests__/save-editor-integration.test.tsx)
   - In `save-editor-store.test.tsx`, verify through the public `ObservableSaveEditorStore` / `useSaveEditorDispatch` / `useSaveEditorSelector` seam:
     - Lazy save resets `activeTabId` to `tabs[0].id` even when switching from an eager save on `'all'`, `togglePin` falls back to `tabs[0].id` on lazy saves, and `renameActiveFile`, `setSaved`, and `setTabLoaded` all preserve `allowLargeSaves: true`.
@@ -75,14 +75,14 @@ Connect the Save Editor renderer to `save-editor:load-tab` with explicit per-tab
   - Combinatorial visit-cap, opaque-blob, and root-key collision matrices remain scoped to Ticket `01`/`02` unit tests.
 
 ## Acceptance Criteria
-- [ ] Sidebar continues mapping 1-to-1 with physical save files on disk.
-- [ ] Lazy saves reset `activeTabId` to the first content tab (`tabs[0].id`), preserve `allowLargeSaves: true` across save, rename, reload, and `setTabLoaded`, and fetch only the requested tab via `save-editor:load-tab` when switching tabs.
-- [ ] `SaveEditorStore` updates `SaveEditorStoreState`, `SaveEditorStoreSnapshot`, `buildSnapshot()`, `ObservableSaveEditorStore`, `SaveEditorActionDispatchers`, `SaveEditorStoreProvider`, and `useSaveTabLoadState`/`useSaveBulkLoadState` symmetrically; `setTabLoaded` immutably updates `dto.tabs` (`loaded: true`, exact `count` including `0`), deduplicates `dto.fields` on reload/retry without scanning on first load, clones exposed `Map`s, normalizes labels to NFC, discards stale responses without invalidating snapshots, and preserves cross-tab `modifiedFields`/`dirtyKeys`.
-- [ ] Rapid tab switches and file switches discard stale/out-of-order `loadSaveTab` responses, and failed tab loads show a recoverable error with retry.
-- [ ] `buildVisibleTabs` renders `NaN`-free tab badges (`count: undefined` on `'all'` while any tab is unloaded without finite count; `fields.length` when all tabs are loaded).
-- [ ] Dirty edits across multiple loaded tabs are preserved across tab switches and persisted together in one `writeSaveData` call on save.
-- [ ] Selecting `All`, global `Search`, `Translate`, or `Export JSON` / `Copy JSON` progressively loads remaining unloaded tabs via `useProgressiveTabLoader` with visible progress + Cancel control, guards concurrent clicks, aborts cleanly if the user switches files or cancels, and builds Copy/Export JSON payloads from the post-`await` `freshSnap.fileStatus.dto` (including fields from all progressively loaded tabs).
-- [ ] Full-stack terminal cutover compilation (`typecheck`, `build:preload`, `build:main`, `copy:assets`, `build:vite`) and renderer Vitest suites pass with zero failures (verifying `dist/` artifact parity across preload, main, locale assets, and Vite renderer; if an Electron runtime smoke harness is available, verify opening a multi-slot JSON save cleanly).
+- [x] Sidebar continues mapping 1-to-1 with physical save files on disk.
+- [x] Lazy saves reset `activeTabId` to the first content tab (`tabs[0].id`), preserve `allowLargeSaves: true` across save, rename, reload, and `setTabLoaded`, and fetch only the requested tab via `save-editor:load-tab` when switching tabs.
+- [x] `SaveEditorStore` updates `SaveEditorStoreState`, `SaveEditorStoreSnapshot`, `buildSnapshot()`, `ObservableSaveEditorStore`, `SaveEditorActionDispatchers`, `SaveEditorStoreProvider`, and `useSaveTabLoadState`/`useSaveBulkLoadState` symmetrically; `setTabLoaded` immutably updates `dto.tabs` (`loaded: true`, exact `count` including `0`), deduplicates `dto.fields` on reload/retry without scanning on first load, clones exposed `Map`s, normalizes labels to NFC, discards stale responses without invalidating snapshots, and preserves cross-tab `modifiedFields`/`dirtyKeys`.
+- [x] Rapid tab switches and file switches discard stale/out-of-order `loadSaveTab` responses, and failed tab loads show a recoverable error with retry.
+- [x] `buildVisibleTabs` renders `NaN`-free tab badges (`count: undefined` on `'all'` while any tab is unloaded without finite count; `fields.length` when all tabs are loaded).
+- [x] Dirty edits across multiple loaded tabs are preserved across tab switches and persisted together in one `writeSaveData` call on save.
+- [x] Selecting `All`, global `Search`, `Translate`, or `Export JSON` / `Copy JSON` progressively loads remaining unloaded tabs via `useProgressiveTabLoader` with visible progress + Cancel control, guards concurrent clicks, aborts cleanly if the user switches files or cancels, and builds Copy/Export JSON payloads from the post-`await` `freshSnap.fileStatus.dto` (including fields from all progressively loaded tabs).
+- [x] Full-stack terminal cutover compilation (`typecheck`, `build:preload`, `build:main`, `copy:assets`, `build:vite`) and renderer Vitest suites pass with zero failures (verifying `dist/` artifact parity across preload, main, locale assets, and Vite renderer; if an Electron runtime smoke harness is available, verify opening a multi-slot JSON save cleanly).
 
 ## Verification Command
 ```bash

@@ -22,6 +22,7 @@ import {
 import {
   getTranslation,
   useActiveSaveTabId,
+  useSaveBulkLoadState,
   useSaveCollapsedSections,
   useSaveDirtyKeys,
   useSaveEditorDispatch,
@@ -33,8 +34,10 @@ import {
   useSaveModifiedFields,
   useSavePinnedIds,
   useSaveSearchQuery,
+  useSaveTabLoadState,
   useSaveTranslations,
 } from '../store/save-editor-store';
+import { useProgressiveTabLoader } from '../hooks/useProgressiveTabLoader';
 import { SaveFieldRow } from './SaveFieldRow';
 
 export interface SaveEditorContentProps {
@@ -74,6 +77,9 @@ export function SaveEditorContent({
   const pristineFieldsByTab = useSaveEditorSelector((s) => s.pristineFieldsByTab);
   const pristineFieldsById = useSaveEditorSelector((s) => s.pristineFieldsById);
   const activeTabId = useActiveSaveTabId();
+  const activeTabLoadState = useSaveTabLoadState(activeTabId);
+  const bulkLoadState = useSaveBulkLoadState();
+  const { loadTab } = useProgressiveTabLoader();
   const searchQuery = useSaveSearchQuery();
   const filters = useSaveFilters();
   const pinnedIds = useSavePinnedIds();
@@ -762,6 +768,44 @@ export function SaveEditorContent({
         );
       }
     }
+  } else if (activeTabLoadState.status === 'loading') {
+    content = (
+      <div className="loading" role="status" aria-live="polite" aria-busy="true">
+        <div className="loading-spinner" aria-hidden="true" />
+        <span>{strings.save_editor_loading_tab || 'Loading tab...'}</span>
+      </div>
+    );
+  } else if (activeTabLoadState.status === 'error') {
+    content = (
+      <div className="save-editor-error-box" role="alert">
+        <div className="save-editor-error-title">
+          {(strings.save_editor_tab_load_error || 'Failed to load tab: {error}').replace(
+            '{error}',
+            activeTabLoadState.errorMessage
+          )}
+        </div>
+        <div className="save-editor-error-actions">
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => void loadTab(activeTabId)}
+          >
+            {strings.save_editor_retry || 'Retry'}
+          </button>
+        </div>
+      </div>
+    );
+  } else if (totalFilteredFields === 0 && bulkLoadState.status === 'loading') {
+    content = (
+      <div className="loading" role="status" aria-live="polite" aria-busy="true">
+        <div className="loading-spinner" aria-hidden="true" />
+        <span>
+          {(strings.save_editor_bulk_load_progress || 'Loading tabs ({loaded}/{total})...')
+            .replace('{loaded}', String(bulkLoadState.loadedCount))
+            .replace('{total}', String(bulkLoadState.totalCount))}
+        </span>
+      </div>
+    );
   } else if (totalFilteredFields === 0) {
     content =
       searchQuery.trim().length > 0 ? (

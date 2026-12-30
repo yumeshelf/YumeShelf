@@ -1824,5 +1824,70 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
       expect(updateLibraryConfig).toHaveBeenCalledWith({ autoAllowLargeSaves: true });
       expect(onRetryLoad).toHaveBeenLastCalledWith('multi-slot.json', { allowLargeSaves: true });
     });
+
+    it('renders inline tab loading indicator and recoverable tab error with Retry button', async () => {
+      const store = createSaveEditorStore('game-lazy');
+      store.setFileLoaded({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        strategy: 'json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'slot_0', label: 'Slot 1', count: 0, loaded: true },
+          { id: 'slot_1', label: 'Slot 2', count: undefined, loaded: false },
+        ],
+        fields: [],
+      });
+
+      const loadSaveTab = vi.fn().mockResolvedValueOnce({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        tabId: 'slot_1',
+        fields: [
+          { id: 'slot_1:hp', tabId: 'slot_1', key: 'hp', label: 'Hero HP', value: 120, type: 'number' },
+        ],
+        count: 1,
+      });
+      const mockApi = { loadSaveTab } as unknown as ElectronAPI;
+
+      render(
+        <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+          <SaveEditorContent />
+        </SaveEditorStoreProvider>
+      );
+
+      act(() => {
+        store.setActiveTab('slot_1');
+        store.setTabLoading('slot_1', 'slots.json');
+      });
+      expect(screen.getByRole('status').textContent).toContain('Loading tab...');
+
+      act(() => {
+        store.setTabError('slot_1', 'IPC read failed', 'slots.json');
+      });
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain('Failed to load tab: IPC read failed');
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(loadSaveTab).toHaveBeenCalledWith({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        tabId: 'slot_1',
+      });
+      expect(store.getSnapshot().tabLoadStates.get('slot_1')).toEqual({ status: 'loaded' });
+      expect(store.getSnapshot().pristineFieldsById.get('slot_1:hp')?.value).toBe(120);
+
+      // Bulk loading empty view shows progress instead of empty-state message
+      act(() => {
+        store.setActiveTab('slot_0');
+        store.setBulkLoadState({ status: 'loading', loadedCount: 1, totalCount: 3 });
+      });
+      expect(screen.getByRole('status').textContent).toContain('Loading tabs (1/3)...');
+    });
   });
 });

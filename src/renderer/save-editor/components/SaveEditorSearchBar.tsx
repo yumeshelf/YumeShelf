@@ -3,6 +3,7 @@ import {
   getTranslation,
   useActiveSaveTabId,
   useIsTranslating,
+  useSaveBulkLoadState,
   useSaveEditorDispatch,
   useSaveEditorStore,
   useSaveElectronAPI,
@@ -10,7 +11,9 @@ import {
   useSaveGameKey,
   useSaveSearchQuery,
   useSaveTranslations,
+  type SaveEditorStoreSnapshot,
 } from '../store/save-editor-store';
+import { useProgressiveTabLoader } from '../hooks/useProgressiveTabLoader';
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
@@ -57,6 +60,8 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
   const storeSearchQuery = useSaveSearchQuery();
   const translations = useSaveTranslations();
   const isTranslating = useIsTranslating();
+  const bulkLoadState = useSaveBulkLoadState();
+  const isBulkLoading = bulkLoadState.status === 'loading';
   const dispatch = useSaveEditorDispatch();
   const contextElectronAPI = useSaveElectronAPI();
 
@@ -66,6 +71,12 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     (typeof window !== 'undefined' ? window.electronAPI : undefined);
   const apiRef = useRef(api);
   apiRef.current = api;
+
+  const { ensureAllTabsLoaded } = useProgressiveTabLoader({
+    store,
+    dispatch,
+    api,
+  });
 
   const resolvedStorage =
     storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
@@ -135,6 +146,14 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     };
   }, [currentLang, api, dispatch]);
 
+  const triggerBulkLoadForSearch = (query: string) => {
+    if (query.trim().length === 0) return;
+    const live = store.getSnapshot().fileStatus;
+    if (live.state === 'loaded' && live.dto.tabs.some((t) => t.loaded === false)) {
+      void ensureAllTabsLoaded().catch(() => {});
+    }
+  };
+
   const flushSearchQuery = (query: string) => {
     if (searchDebounceTimerRef.current) {
       clearTimeout(searchDebounceTimerRef.current);
@@ -142,6 +161,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     }
     lastDispatchedQueryRef.current = query;
     dispatch.setSearchQuery(query);
+    triggerBulkLoadForSearch(query);
   };
 
   // 1. Synchronize ONLY when storeSearchQuery was modified externally
@@ -228,6 +248,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
       searchDebounceTimerRef.current = null;
       lastDispatchedQueryRef.current = value;
       dispatch.setSearchQuery(value);
+      triggerBulkLoadForSearch(value);
     }, 150);
   };
 
@@ -253,13 +274,18 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     const currentApi = apiRef.current ?? api;
     if (typeof currentApi?.loadSaveData !== 'function') return;
     const targetGameKey = gameKey || fileStatus.dto.gameKey;
+    const allowLargeSaves = fileStatus.allowLargeSaves === true;
     dispatch.setFileLoading(targetFileName);
     try {
       const reloaded = await currentApi.loadSaveData({
         gameKey: targetGameKey,
         fileName: targetFileName,
+        ...(allowLargeSaves ? { options: { allowLargeSaves: true } } : {}),
       });
-      dispatch.setFileLoaded(reloaded);
+      dispatch.setFileLoaded(
+        reloaded,
+        allowLargeSaves ? { allowLargeSaves: true } : undefined
+      );
     } catch (err) {
       if (isCancellationError(err)) {
         dispatch.setFileIdle();
@@ -275,14 +301,18 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
   };
 
   const [copiedJson, setCopiedJson] = useState(false);
+  const [isCopyingJson, setIsCopyingJson] = useState(false);
   const [isExportingJson, setIsExportingJson] = useState(false);
+  const [jsonActionError, setJsonActionError] = useState<string | null>(null);
   const [isAiDialogOpen, setIsAiDialogOpen] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const aiPatchBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setCopiedJson(false);
+    setIsCopyingJson(false);
     setIsExportingJson(false);
+    setJsonActionError(null);
     setIsAiDialogOpen(false);
     if (copiedTimerRef.current !== null) {
       clearTimeout(copiedTimerRef.current);
@@ -301,23 +331,49 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
 
   const isJsonActionDisabled = fileStatus.state !== 'loaded';
 
-  const buildCurrentExportPayload = () => {
-    if (fileStatus.state !== 'loaded') return null;
-    const snap = store.getSnapshot();
+  const buildCurrentExportPayload = (
+    snapshot: SaveEditorStoreSnapshot = store.getSnapshot()
+  ): string | null => {
+    if (snapshot.fileStatus.state !== 'loaded') return null;
     return buildSaveFieldsExportJson({
-      dto: fileStatus.dto,
-      filters: snap.filters,
-      translations: snap.translations,
-      modifiedFields: snap.modifiedFields,
+      dto: snapshot.fileStatus.dto,
+      filters: snapshot.filters,
+      translations: snapshot.translations,
+      modifiedFields: snapshot.modifiedFields,
       getTranslationFn: getTranslation,
     });
   };
 
   const handleCopyJson = async () => {
-    const content = buildCurrentExportPayload();
-    if (!content || !navigator.clipboard?.writeText) return;
+    if (fileStatus.state !== 'loaded' || isCopyingJson || isBulkLoading) return;
+    const targetFileName = fileStatus.dto.fileName;
+    setIsCopyingJson(true);
+    setJsonActionError(null);
     try {
+      const preSnap = store.getSnapshot();
+      if (
+        preSnap.fileStatus.state === 'loaded' &&
+        preSnap.fileStatus.dto.tabs.some((t) => t.loaded === false)
+      ) {
+        await ensureAllTabsLoaded();
+      }
+      const freshSnap = store.getSnapshot();
+      if (
+        freshSnap.fileStatus.state !== 'loaded' ||
+        freshSnap.fileStatus.dto.fileName !== targetFileName
+      ) {
+        return;
+      }
+      const content = buildCurrentExportPayload(freshSnap);
+      if (!content || !navigator.clipboard?.writeText) return;
       await navigator.clipboard.writeText(content);
+      const postCopySnap = store.getSnapshot();
+      if (
+        postCopySnap.fileStatus.state !== 'loaded' ||
+        postCopySnap.fileStatus.dto.fileName !== targetFileName
+      ) {
+        return;
+      }
       setCopiedJson(true);
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current);
@@ -327,25 +383,59 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
         setCopiedJson(false);
       }, 1500);
     } catch (err) {
-      console.warn('[SaveEditorSearchBar] Clipboard copy failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+      if (isCancellationError(err)) return;
+      const sanitized = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+      console.warn('[SaveEditorSearchBar] Clipboard copy failed:', sanitized);
+      const live = store.getSnapshot().fileStatus;
+      if (live.state === 'loaded' && live.dto.fileName === targetFileName) {
+        setJsonActionError(
+          strings.save_editor_json_action_error || 'Failed to load all tabs for JSON export.'
+        );
+      }
+    } finally {
+      setIsCopyingJson(false);
     }
   };
 
   const handleExportJson = async () => {
-    if (fileStatus.state !== 'loaded' || isExportingJson) return;
-    const content = buildCurrentExportPayload();
-    if (!content) return;
-    const exportFn = apiRef.current?.exportSaveJson;
-    if (!exportFn) return;
+    if (fileStatus.state !== 'loaded' || isExportingJson || isBulkLoading) return;
+    const targetFileName = fileStatus.dto.fileName;
     setIsExportingJson(true);
+    setJsonActionError(null);
     try {
+      const preSnap = store.getSnapshot();
+      if (
+        preSnap.fileStatus.state === 'loaded' &&
+        preSnap.fileStatus.dto.tabs.some((t) => t.loaded === false)
+      ) {
+        await ensureAllTabsLoaded();
+      }
+      const freshSnap = store.getSnapshot();
+      if (
+        freshSnap.fileStatus.state !== 'loaded' ||
+        freshSnap.fileStatus.dto.fileName !== targetFileName
+      ) {
+        return;
+      }
+      const content = buildCurrentExportPayload(freshSnap);
+      if (!content) return;
+      const exportFn = apiRef.current?.exportSaveJson;
+      if (!exportFn) return;
       await exportFn({
-        gameKey,
-        defaultFileName: `${fileStatus.dto.fileName}.fields.json`,
+        gameKey: gameKey || freshSnap.fileStatus.dto.gameKey,
+        defaultFileName: `${freshSnap.fileStatus.dto.fileName}.fields.json`,
         content,
       });
     } catch (err) {
-      console.warn('[SaveEditorSearchBar] Export JSON failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+      if (isCancellationError(err)) return;
+      const sanitized = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+      console.warn('[SaveEditorSearchBar] Export JSON failed:', sanitized);
+      const live = store.getSnapshot().fileStatus;
+      if (live.state === 'loaded' && live.dto.fileName === targetFileName) {
+        setJsonActionError(
+          strings.save_editor_json_action_error || 'Failed to load all tabs for JSON export.'
+        );
+      }
     } finally {
       setIsExportingJson(false);
     }
@@ -388,9 +478,9 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
               : strings.save_editor_copy_json_tooltip || 'Copy fields JSON'
           }
           data-tooltip-compact="true"
-          aria-disabled={isJsonActionDisabled}
+          aria-disabled={isJsonActionDisabled || isCopyingJson || isBulkLoading}
           style={{
-            pointerEvents: isJsonActionDisabled ? 'none' : undefined,
+            pointerEvents: isJsonActionDisabled || isCopyingJson || isBulkLoading ? 'none' : undefined,
           }}
           onClick={handleCopyJson}
         >
@@ -431,9 +521,9 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           aria-label={strings.save_editor_export_json_tooltip || 'Export fields JSON'}
           data-tooltip={strings.save_editor_export_json_tooltip || 'Export fields JSON'}
           data-tooltip-compact="true"
-          aria-disabled={isJsonActionDisabled || isExportingJson}
+          aria-disabled={isJsonActionDisabled || isExportingJson || isBulkLoading}
           style={{
-            pointerEvents: isJsonActionDisabled || isExportingJson ? 'none' : undefined,
+            pointerEvents: isJsonActionDisabled || isExportingJson || isBulkLoading ? 'none' : undefined,
           }}
           onClick={handleExportJson}
         >
@@ -515,9 +605,9 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           className={isTranslating ? 'translate-btn loading' : 'translate-btn'}
           aria-label={strings.save_editor_translate_aria || 'Translate save fields'}
           title={strings.save_editor_translate_title || 'Translate to app language'}
-          aria-disabled={isTranslateDisabled}
+          aria-disabled={isTranslateDisabled || isBulkLoading}
           style={{
-            pointerEvents: isTranslateDisabled ? 'none' : undefined,
+            pointerEvents: isTranslateDisabled || isBulkLoading ? 'none' : undefined,
           }}
           onClick={handleTranslate}
         >
@@ -566,6 +656,11 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           {!isTranslating && jobState.status === 'error' && (
             <span className="translation-error-text" role="alert">
               {jobState.message}
+            </span>
+          )}
+          {jsonActionError && (
+            <span className="translation-error-text json-action-error-text" role="alert">
+              {jsonActionError}
             </span>
           )}
         </div>

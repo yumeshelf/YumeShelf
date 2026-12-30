@@ -704,6 +704,10 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
       setSaving: () => baseStore.setSaving(),
       setSaved: (updates, fileName) => baseStore.setSaved(updates, fileName),
       setSaveError: (msg, fileName) => baseStore.setSaveError(msg, fileName),
+      setTabLoading: (tabId, fileName) => baseStore.setTabLoading(tabId, fileName),
+      setTabLoaded: (tabId, fields, fileName) => baseStore.setTabLoaded(tabId, fields, fileName),
+      setTabError: (tabId, errorMessage, fileName) => baseStore.setTabError(tabId, errorMessage, fileName),
+      setBulkLoadState: (state) => baseStore.setBulkLoadState(state),
     };
 
     render(
@@ -1257,5 +1261,85 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
       expect(store.getSnapshot().pristineFieldsById.get('variables:1')?.value).toBe(4242);
     });
     expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+  });
+
+  it('opens lazy multi-slot JSON on first tab, preserves cross-tab dirty edits across on-demand loadSaveTab, and persists both in one writeSaveData call', async () => {
+    const store = createSaveEditorStore('game-lazy');
+    const loadSaveTab = vi.fn().mockResolvedValue({
+      gameKey: 'game-lazy',
+      fileName: 'slots.json',
+      tabId: 'slot_save_1',
+      fields: [
+        { id: 'slot_save_1:mp', tabId: 'slot_save_1', key: 'mp', label: 'Mana', value: 30, type: 'number' },
+      ],
+      count: 1,
+    });
+    const writeSaveData = vi.fn().mockResolvedValue({ ok: true });
+    const mockApi = createMockElectronAPI({
+      listSaveFiles: vi.fn().mockResolvedValue(['slots.json']),
+      loadSaveData: vi.fn().mockResolvedValue({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        strategy: 'json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'slot_save_0', label: 'Save 1', count: 1, loaded: true },
+          { id: 'slot_save_1', label: 'Save 2', count: undefined, loaded: false },
+        ],
+        fields: [
+          { id: 'slot_save_0:gold', tabId: 'slot_save_0', key: 'gold', label: 'Gold', value: 100, type: 'number' },
+        ],
+      }),
+      loadSaveTab,
+      writeSaveData,
+    });
+
+    render(
+      <SaveEditorApp
+        gameKey="game-lazy"
+        initialFile="slots.json"
+        store={store}
+        electronAPI={mockApi}
+      />
+    );
+
+    await waitFor(() => {
+      expect(store.getSnapshot().fileStatus.state).toBe('loaded');
+    });
+    expect(store.getSnapshot().activeTabId).toBe('slot_save_0');
+
+    // All tab badge omits count (never NaN) while Save 2 is unloaded
+    const allTab = screen.getByRole('button', { name: /^All$/i });
+    expect(allTab.querySelector('.save-tab-count')).toBeNull();
+
+    // Edit tab 0
+    const goldInput = await screen.findByRole('textbox', { name: 'Gold' });
+    fireEvent.change(goldInput, { target: { value: '500' } });
+    expect(store.getSnapshot().modifiedFields).toEqual({ 'slot_save_0:gold': 500 });
+
+    // Switch to unloaded tab 1 -> fetches on demand
+    fireEvent.click(screen.getByRole('button', { name: /Save 2/i }));
+    await waitFor(() => {
+      expect(loadSaveTab).toHaveBeenCalledTimes(1);
+    });
+    const manaInput = await screen.findByRole('textbox', { name: 'Mana' });
+    fireEvent.change(manaInput, { target: { value: '75' } });
+
+    // All tab now displays exact total once all tabs are loaded
+    expect(screen.getByRole('button', { name: /^All/i }).querySelector('.save-tab-count')?.textContent).toBe('(2)');
+
+    // Save commits both tabs in a single writeSaveData call
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => {
+      expect(writeSaveData).toHaveBeenCalledTimes(1);
+    });
+    expect(writeSaveData).toHaveBeenCalledWith({
+      gameKey: 'game-lazy',
+      fileName: 'slots.json',
+      updates: {
+        'slot_save_0:gold': 500,
+        'slot_save_1:mp': 75,
+      },
+    });
   });
 });

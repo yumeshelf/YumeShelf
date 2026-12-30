@@ -216,3 +216,103 @@ describe('Save Editor Stylesheet Contract (AC-UXUI-4)', () => {
     expect(container.querySelector('.tabs-shadow.tabs-shadow-right')).not.toBeNull();
   });
 });
+
+describe('SaveEditorTabs Lazy Tab & Progressive Bulk Loading', () => {
+  it('loads unloaded tab once with allowLargeSaves forwarding, ignores stale retry response, and handles progressive All bulk load + Cancel', async () => {
+    const store = createSaveEditorStore('game-lazy');
+    store.setFileLoaded(
+      {
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        strategy: 'json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'slot_save_0', label: 'Save 1', count: 1, loaded: true },
+          { id: 'slot_save_1', label: 'Save 2', count: undefined, loaded: false },
+          { id: 'slot_save_2', label: 'Save 3', count: undefined, loaded: false },
+        ],
+        fields: [
+          { id: 'slot_save_0:gold', tabId: 'slot_save_0', key: 'gold', label: 'Gold', value: 10, type: 'number' },
+        ],
+      },
+      { allowLargeSaves: true }
+    );
+
+    const pending: Array<{
+      tabId: string;
+      resolve: (val: { gameKey: string; fileName: string; tabId: string; fields: NormalizedSaveDto['fields']; count: number }) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+
+    const loadSaveTab = vi.fn((args: { tabId: string }) => {
+      return new Promise<{ gameKey: string; fileName: string; tabId: string; fields: NormalizedSaveDto['fields']; count: number }>(
+        (resolve, reject) => {
+          pending.push({ tabId: args.tabId, resolve, reject });
+        }
+      );
+    });
+
+    const api = { loadSaveTab } as unknown as import('../../../shared/types/ipc').ElectronAPI;
+    const user = userEvent.setup();
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={api}>
+        <SaveEditorTabs />
+      </SaveEditorStoreProvider>
+    );
+
+    const save2Btn = screen.getByRole('button', { name: /Save 2/i });
+    await user.click(save2Btn);
+    await user.click(save2Btn);
+
+    expect(loadSaveTab).toHaveBeenCalledTimes(1);
+    expect(loadSaveTab).toHaveBeenCalledWith({
+      gameKey: 'game-lazy',
+      fileName: 'slots.json',
+      tabId: 'slot_save_1',
+      options: { allowLargeSaves: true },
+    });
+    expect(store.getSnapshot().tabLoadStates.get('slot_save_1')).toEqual({ status: 'loading' });
+
+    // Switch files before response settles -> stale response is discarded
+    act(() => {
+      store.setFileLoaded({
+        gameKey: 'game-lazy',
+        fileName: 'other.json',
+        strategy: 'json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'slot_save_0', label: 'Save 1', count: 0, loaded: true },
+          { id: 'slot_save_1', label: 'Save 2', count: undefined, loaded: false },
+          { id: 'slot_save_2', label: 'Save 3', count: undefined, loaded: false },
+        ],
+        fields: [],
+      });
+    });
+
+    await act(async () => {
+      pending[0].resolve({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        tabId: 'slot_save_1',
+        fields: [{ id: 'slot_save_1:hp', tabId: 'slot_save_1', key: 'hp', label: 'HP', value: 99, type: 'number' }],
+        count: 1,
+      });
+      await Promise.resolve();
+    });
+    expect(store.getSnapshot().pristineFieldsById.has('slot_save_1:hp')).toBe(false);
+
+    // Click All on other.json -> progressive bulk load + progress banner + Cancel
+    const allBtn = screen.getByRole('button', { name: /^All/i });
+    await user.click(allBtn);
+
+    expect(allBtn).toHaveAttribute('aria-disabled', 'true');
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('Loading tabs (1/3)...');
+
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel loading tabs' });
+    await user.click(cancelBtn);
+    expect(store.getSnapshot().bulkLoadState).toEqual({ status: 'idle' });
+    expect(allBtn).not.toHaveAttribute('aria-disabled');
+  });
+});

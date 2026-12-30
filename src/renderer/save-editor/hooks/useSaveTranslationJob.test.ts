@@ -457,4 +457,62 @@ describe('useSaveTranslationJob', () => {
 
     errorSpy.mockRestore();
   });
+
+  it('progressively loads unloaded tabs before translating labels across all tabs', async () => {
+    const store = createSaveEditorStore('game-lazy');
+    store.setFileLoaded({
+      gameKey: 'game-lazy',
+      fileName: 'multi.json',
+      strategy: 'json',
+      lazyTabs: true,
+      tabs: [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: undefined, loaded: false },
+      ],
+      fields: [
+        { id: 'slot_0:gold', tabId: 'slot_0', key: 'gold', label: 'Gold', value: 100, type: 'number' },
+      ],
+    });
+
+    const loadSaveTab = vi.fn().mockResolvedValue({
+      gameKey: 'game-lazy',
+      fileName: 'multi.json',
+      tabId: 'slot_1',
+      fields: [
+        { id: 'slot_1:hp', tabId: 'slot_1', key: 'hp', label: 'Health', value: 50, type: 'number' },
+      ],
+      count: 1,
+    });
+    const { api } = createApi({
+      loadSaveTab,
+      translateBatch: vi.fn().mockResolvedValue({ Gold: 'Or', Health: 'Sante' }),
+    });
+
+    const { result } = renderHook(() =>
+      useSaveTranslationJob({
+        gameKey: 'game-lazy',
+        activeFileName: 'multi.json',
+        store,
+        dispatch: store,
+        isTranslating: false,
+        translations: {},
+        strings: EMPTY_STRINGS,
+        currentLang: 'fr',
+        targetLang: 'fr',
+        api,
+      })
+    );
+
+    await act(async () => {
+      await result.current.handleTranslate();
+    });
+
+    expect(loadSaveTab).toHaveBeenCalledTimes(1);
+    expect(api.translateBatch).toHaveBeenCalledWith(
+      ['Gold', 'Health'],
+      'fr',
+      expect.objectContaining({ jobId: expect.any(String) })
+    );
+    expect(store.getSnapshot().translations).toEqual({ Gold: 'Or', Health: 'Sante' });
+  });
 });

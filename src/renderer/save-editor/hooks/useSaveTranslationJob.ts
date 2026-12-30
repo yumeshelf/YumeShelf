@@ -10,6 +10,7 @@ import {
   type ObservableSaveEditorStore,
   type SaveEditorActionDispatchers,
 } from '../store/save-editor-store';
+import { useProgressiveTabLoader } from './useProgressiveTabLoader';
 
 export const DEFAULT_WATCHDOG_TIMEOUT_MS = 30_000;
 export const DEFAULT_RETRY_AFTER_MAX_MS = 60_000;
@@ -114,6 +115,12 @@ export function useSaveTranslationJob({
   const isWatchdogTimeoutRef = useRef(false);
   const activeJobIdRef = useRef<string | null>(null);
   const jobCounterRef = useRef<number>(0);
+  const ownsBulkLoadRef = useRef(false);
+  const { ensureAllTabsLoaded, cancelBulkLoad } = useProgressiveTabLoader({
+    store,
+    dispatch,
+    api,
+  });
 
   const cancelActiveTranslationJob = () => {
     const jobId = activeJobIdRef.current;
@@ -201,6 +208,10 @@ export function useSaveTranslationJob({
     isWatchdogTimeoutRef.current = false;
     restoreFocusToTranslateTriggerIfOwned();
     cancelActiveTranslationJob();
+    if (ownsBulkLoadRef.current) {
+      ownsBulkLoadRef.current = false;
+      cancelBulkLoad();
+    }
     translateAbortRef.current?.abort();
     translateAbortRef.current = null;
     dispatch.setTranslating(false);
@@ -228,13 +239,31 @@ export function useSaveTranslationJob({
     setJobState({ status: 'idle' });
 
     const targetFileName = initialStatus.dto.fileName;
-    const loadedFields = initialStatus.dto.fields;
+    let loadedFields = initialStatus.dto.fields;
     let liveLang = currentLang;
     const baseWatchdogMs = normalizeTimeoutMs(watchdogTimeoutMs, DEFAULT_WATCHDOG_TIMEOUT_MS);
     const maxRetryAfterMs = normalizeTimeoutMs(retryAfterMaxMs, DEFAULT_RETRY_AFTER_MAX_MS);
     let lastArmedWatchdogMs = baseWatchdogMs;
 
     try {
+      if (initialStatus.dto.tabs.some((t) => t.loaded === false)) {
+        ownsBulkLoadRef.current = true;
+        try {
+          await raceWithSignal(ensureAllTabsLoaded(), controller.signal);
+        } finally {
+          ownsBulkLoadRef.current = false;
+        }
+        const postTabLoadStatus = store.getSnapshot().fileStatus;
+        if (
+          controller.signal.aborted ||
+          postTabLoadStatus.state !== 'loaded' ||
+          postTabLoadStatus.dto.fileName !== targetFileName
+        ) {
+          return;
+        }
+        loadedFields = postTabLoadStatus.dto.fields;
+      }
+
       const liveRawLang = targetLang || storage?.getItem('yumeshelf_lang') || 'en';
       liveLang = resolveLang(liveRawLang);
       const currentTranslations = store.getSnapshot().translations;
