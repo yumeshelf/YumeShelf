@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MAX_DROPDOWN_RESULTS, SearchBar, type SearchBarGameItem } from './SearchBar';
 import { MASCOT_CARD_KEY, MASCOT_STORAGE_KEYS } from '../mascot/mascot-domain';
+import type { LanguagePackMeta, LanguageState } from '../../shared/types/ipc';
 import type { UiStorageAdapter } from '../state/ui-runtime-state';
 import {
   MascotProvider,
@@ -410,6 +411,28 @@ describe('SearchBar', () => {
     window.localStorage.setItem('yumeshelf_lang', 'ja');
     (window as unknown as { electronAPI?: unknown }).electronAPI = {
       getLanguageState: vi.fn().mockResolvedValue({
+        repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+        manifestUrl: 'https://example.com/manifest.json',
+        appVersion: '3.10.2',
+        builtIn: [
+          {
+            code: 'en',
+            bcp47: 'en',
+            englishName: 'English',
+            nativeName: 'English',
+            packVersion: '1.0.0',
+            source: 'built-in',
+          } satisfies LanguagePackMeta,
+          {
+            code: 'ja',
+            bcp47: 'ja',
+            englishName: 'Japanese',
+            nativeName: '日本語',
+            packVersion: '1.0.0',
+            source: 'built-in',
+          } satisfies LanguagePackMeta,
+        ],
+        installed: [],
         locales: {
           en: {
             no_results: 'Nobody here but us chickens!',
@@ -420,7 +443,7 @@ describe('SearchBar', () => {
             placeholders: ['早く入力しなさいよ！'],
           },
         },
-      }),
+      } satisfies LanguageState),
     };
 
     const { container } = render(

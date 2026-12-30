@@ -9,7 +9,7 @@ import { NotificationProvider } from '../../providers/NotificationProvider';
 import { createUiRuntimeState, type UiStorageAdapter } from '../../state/ui-runtime-state';
 import enLocale from '../../../locales/builtins/en.json';
 import type { LocaleStrings } from '../../i18n/locale-strings';
-import type { ElectronAPI } from '../../../shared/types/ipc';
+import type { ElectronAPI, LanguagePackMeta, LanguageState } from '../../../shared/types/ipc';
 import type { GameEntry, LibraryConfig } from '../../types/game';
 
 const strings = enLocale.strings as LocaleStrings;
@@ -84,7 +84,23 @@ async function keyboardDrag(handle: HTMLElement, direction: 'ArrowDown' | 'Arrow
 function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAPI {
   return {
     getAppVersion: vi.fn().mockResolvedValue('2.2.9'),
-    getLanguageState: vi.fn().mockResolvedValue({ builtIn: [{ code: 'en', nativeName: 'English' }], installed: [] }),
+    getLanguageState: vi.fn().mockResolvedValue({
+      repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+      manifestUrl: 'https://example.com/manifest.json',
+      appVersion: '2.2.9',
+      builtIn: [
+        {
+          code: 'en',
+          bcp47: 'en',
+          englishName: 'English',
+          nativeName: 'English',
+          packVersion: '1.0.0',
+          source: 'built-in',
+        } satisfies LanguagePackMeta,
+      ],
+      installed: [],
+      locales: {},
+    } satisfies LanguageState),
     updateLibraryConfig: vi.fn(async (partial) => ({
       libraryPaths: partial.libraryPaths ?? [],
       libraryPath: partial.libraryPaths?.[0] ?? '',
@@ -99,7 +115,6 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     getGames: vi.fn().mockResolvedValue([]),
     getCategoryTree: vi.fn().mockResolvedValue([]),
     checkConfig: vi.fn().mockResolvedValue(null),
-    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

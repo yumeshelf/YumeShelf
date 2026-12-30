@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GameAddonConfig } from '@yumeshelf/addons';
-import type { ElectronAPI } from '../../shared/types/ipc';
+import type { ElectronAPI, LanguagePackMeta, LanguageState } from '../../shared/types/ipc';
 import type { OverlayContextValue } from '../providers/OverlayProvider';
 import { createUiRuntimeState, type UiStorageAdapter } from '../state/ui-runtime-state';
 import type { GameEntry } from '../types/game';
@@ -63,12 +63,33 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     selectSaveFolder: vi.fn().mockResolvedValue({ canceled: false, folderPath: 'C:\\Saves\\g1' }),
     setSaveFolderOverride: vi.fn().mockResolvedValue({ ok: true }),
     getLanguageState: vi.fn().mockResolvedValue({
-      builtIn: [{ code: 'en', name: 'English' }],
-      installed: [{ code: 'ja', name: 'Japanese' }],
-    }),
+      repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+      manifestUrl: 'https://example.com/manifest.json',
+      appVersion: '3.10.2',
+      builtIn: [
+        {
+          code: 'en',
+          bcp47: 'en',
+          englishName: 'English',
+          nativeName: 'English',
+          packVersion: '1.0.0',
+          source: 'built-in',
+        } satisfies LanguagePackMeta,
+      ],
+      installed: [
+        {
+          code: 'ja',
+          bcp47: 'ja',
+          englishName: 'Japanese',
+          nativeName: '日本語',
+          packVersion: '1.0.0',
+          source: 'downloaded',
+        } satisfies LanguagePackMeta,
+      ],
+      locales: {},
+    } satisfies LanguageState),
     deleteGame: vi.fn().mockResolvedValue({ ok: true }),
     openSaveEditorWindow: vi.fn().mockResolvedValue({ ok: true }),
-    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

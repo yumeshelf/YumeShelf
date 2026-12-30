@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ElectronAPI } from '../../../shared/types/ipc';
+import type { ElectronAPI, LanguageState } from '../../../shared/types/ipc';
 import { NotificationProvider } from '../../providers/NotificationProvider';
 import { OverlayProvider, useOverlay } from '../../providers/OverlayProvider';
 import { UpdatesReviewModal } from './UpdatesReviewModal';
@@ -31,11 +31,13 @@ function createMockElectronAPI() {
     scheduleAppUpdateNextLaunch: vi.fn().mockResolvedValue(undefined),
     openExternalUrl: vi.fn().mockResolvedValue({ ok: true }),
     getLanguageState: vi.fn().mockResolvedValue({
-      activeLocale: 'en',
-      fallbackLocale: 'en',
+      repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+      manifestUrl: 'https://example.com/manifest.json',
+      appVersion: '3.10.2',
       builtIn: [],
       installed: [],
-    }),
+      locales: {},
+    } satisfies LanguageState),
   } as unknown as ElectronAPI;
 
   return {
