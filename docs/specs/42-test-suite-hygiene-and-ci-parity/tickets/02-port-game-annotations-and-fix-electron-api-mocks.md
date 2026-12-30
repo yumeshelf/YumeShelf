@@ -14,7 +14,7 @@ planned
 
 Port the final uncovered root-resolution assertions from the sole `.ts`-importing legacy JS test into Vitest, fix live phantom/stale `ElectronAPI` mock shapes across all drifted renderer test sites, and strip unused copy-pasted `clearSaveEs3Password` stubs without introducing a monolithic shared mock.
 
-- [ ] 1. **Port uncovered `annotateGamesForDisplay` cases and delete `tests/game-annotations.test.js`**:
+- [x] 1. **Port uncovered `annotateGamesForDisplay` cases and delete `tests/game-annotations.test.js`**:
   - **Files:**
     - **[MODIFY]** [game-annotations.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/game-annotations.test.ts)
     - **[DELETE]** [game-annotations.test.js](file:///d:/Projects/YumeShelf-Org/YumeShelf/tests/game-annotations.test.js)
@@ -27,7 +27,7 @@ Port the final uncovered root-resolution assertions from the sole `.ts`-importin
     6. Defensive `null` / `undefined` inputs returning `[]`, `null` elements preserved, and recursive annotation propagation to `primaryInstance` and `instances[]`.
   - Also add `parentLocationLabel` (`'H Games/Action'`) and `relativePathFullDisplay` (`'/H Games/Action/Game1'`) assertions to the existing single-library case in `src/renderer/game-annotations.test.ts` for 100% assertion parity with `tests/game-annotations.test.js:21-22`.
   - Keep existing `buildDuplicateChipLabel`, `buildPathSubtitle`, `buildDuplicateSignature`, and Linux case-sensitive tests intact.
-- [ ] 2. **Fix drifted phantom methods and stale `LanguageState` shapes across all 7 renderer mock sites**:
+- [x] 2. **Fix drifted phantom methods and stale `LanguageState` shapes across all 7 renderer mock sites**:
   - **Files:**
     - **[MODIFY]** [entrypoint-cutover.test.tsx](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/entrypoint-cutover.test.tsx)
     - **[MODIFY]** [UpdatesReviewModal.test.tsx](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/UpdatesReviewModal.test.tsx)
@@ -54,7 +54,7 @@ Port the final uncovered root-resolution assertions from the sole `.ts`-importin
     - Complete the `getLanguageState` payload (`repoUrl`, `manifestUrl`, `appVersion`, and `LanguagePackMeta` fields `bcp47`, `packVersion`, `source`) and validate via `satisfies LanguageState`.
   - In `SearchBar.test.tsx` (lines 412-423):
     - Keep the existing inline `(window as unknown as { electronAPI?: unknown }).electronAPI` assignment (no helper rewrite) and update `.mockResolvedValue({ ... } satisfies LanguageState)` with required `repoUrl`, `manifestUrl`, `appVersion`, `builtIn`, `installed` (using valid `LanguagePackMeta` fields), and `locales`.
-- [ ] 3. **Remove unused copy-pasted `clearSaveEs3Password` stubs from 12 unrelated renderer test files**:
+- [x] 3. **Remove unused copy-pasted `clearSaveEs3Password` stubs from 12 unrelated renderer test files**:
   - **Files (8 remaining files; the other 4 are updated alongside Deliverable 2 above):**
     - **[MODIFY]** [AboutModal.test.tsx](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/AboutModal.test.tsx)
     - **[MODIFY]** [LanguagePackModal.test.tsx](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/renderer/components/modals/LanguagePackModal.test.tsx)
@@ -69,11 +69,11 @@ Port the final uncovered root-resolution assertions from the sole `.ts`-importin
   - Do NOT introduce a shared 137-member `createMockElectronAPI` helper. Keep minimal per-file stubs and existing `satisfies Partial<ElectronAPI>` / `Pick<ElectronAPI, ...>` conventions.
 
 ## Acceptance Criteria
-- [ ] All 6 uncovered `annotateGamesForDisplay` scenarios (plus `parentLocationLabel` and `relativePathFullDisplay` assertions on the existing single-library case) from `tests/game-annotations.test.js` pass in `src/renderer/game-annotations.test.ts`, and `tests/game-annotations.test.js` is deleted.
-- [ ] Zero occurrences of phantom IPC names (`getLibraryConfig`, `onGameStarted`, `onPlaytimeUpdated`, `onLibraryUpdated`) remain in `src/renderer/entrypoint-cutover.test.tsx`.
-- [ ] All 7 renderer `getLanguageState` mock sites (`entrypoint-cutover.test.tsx`, `UpdatesReviewModal.test.tsx`, `useLibraryActions.test.ts`, `path-dnd.test.tsx`, `save-editor-integration.test.tsx`, `WelcomeScreen.test.tsx`, `SearchBar.test.tsx`) return schema-valid `LanguageState` objects validated via `satisfies LanguageState` (and `satisfies LanguagePackMeta` for pack entries) imported strictly from `src/shared/types/ipc` (with `save-editor-integration.test.tsx` placing `viPack.strings` under `locales: { vi: viPack.strings }` and `UpdatesReviewModal.test.tsx` preserving its `openExternalUrl: undefined` fallback test).
-- [ ] `clearSaveEs3Password` appears in renderer tests only inside `src/renderer/save-editor/components/SaveEditorContent.test.tsx`.
-- [ ] Execute automated verification command and confirm zero failures in `typecheck`, `test:vitest`, and `test:node`.
+- [x] All 6 uncovered `annotateGamesForDisplay` scenarios (plus `parentLocationLabel` and `relativePathFullDisplay` assertions on the existing single-library case) from `tests/game-annotations.test.js` pass in `src/renderer/game-annotations.test.ts`, and `tests/game-annotations.test.js` is deleted.
+- [x] Zero occurrences of phantom IPC names (`getLibraryConfig`, `onGameStarted`, `onPlaytimeUpdated`, `onLibraryUpdated`) remain in `src/renderer/entrypoint-cutover.test.tsx`.
+- [x] All 7 renderer `getLanguageState` mock sites (`entrypoint-cutover.test.tsx`, `UpdatesReviewModal.test.tsx`, `useLibraryActions.test.ts`, `path-dnd.test.tsx`, `save-editor-integration.test.tsx`, `WelcomeScreen.test.tsx`, `SearchBar.test.tsx`) return schema-valid `LanguageState` objects validated via `satisfies LanguageState` (and `satisfies LanguagePackMeta` for pack entries) imported strictly from `src/shared/types/ipc` (with `save-editor-integration.test.tsx` placing `viPack.strings` under `locales: { vi: viPack.strings }` and `UpdatesReviewModal.test.tsx` preserving its `openExternalUrl: undefined` fallback test).
+- [x] `clearSaveEs3Password` appears in renderer tests only inside `src/renderer/save-editor/components/SaveEditorContent.test.tsx`.
+- [x] Execute automated verification command and confirm zero failures in `typecheck`, `test:vitest`, and `test:node`.
 
 ## Verification Command
 ```bash
