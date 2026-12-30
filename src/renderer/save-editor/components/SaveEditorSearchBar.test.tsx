@@ -97,7 +97,6 @@ function createMockElectronAPI(
     testTranslationProvider: vi.fn().mockResolvedValue({ ok: true, latencyMs: 10 } satisfies TestSaveEditorTranslationResult),
     getTranslationCacheStats: vi.fn().mockResolvedValue(defaultCacheStats),
     clearTranslationCache: vi.fn().mockResolvedValue({ ok: true, clearedEntries: 0 }),
-    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
   } satisfies Partial<ElectronAPI>;
 
   return {
