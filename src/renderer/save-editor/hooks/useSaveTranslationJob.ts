@@ -271,7 +271,7 @@ export function useSaveTranslationJob({
         new Set(
           loadedFields
             .map((f) =>
-              (f.label || '')
+              (f.contextLabel || f.label || '')
                 .replace(/[\r\n]+/g, ' ')
                 .trim()
                 .normalize('NFC')

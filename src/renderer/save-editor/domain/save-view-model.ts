@@ -102,6 +102,40 @@ function compareNumericRelation(left: number, op: string, right: number): boolea
 }
 
 /**
+ * Resolves the display label for a save field, translating only `contextLabel`
+ * when present so technical key suffixes (e.g. ` · id`, ` · db_field_123`) are
+ * never sent to translation providers or duplicated in translation caches.
+ */
+export function resolveFieldDisplayLabel(
+  field: SaveFieldDto,
+  translations: Readonly<Record<string, string>> | null | undefined,
+  getTranslationFn: TranslationLookupFn
+): { readonly label: string; readonly isTranslated: boolean } {
+  const rawLabel = field.label || '';
+  const normLabel = rawLabel.normalize('NFC');
+  const normContext = field.contextLabel ? field.contextLabel.normalize('NFC') : '';
+  if (normContext && normLabel.startsWith(normContext)) {
+    const translatedContext = getTranslationFn(
+      translations as Record<string, string>,
+      normContext
+    );
+    if (translatedContext && translatedContext !== normContext) {
+      const suffix = normLabel.slice(normContext.length);
+      return { label: `${translatedContext}${suffix}`, isTranslated: true };
+    }
+    return { label: rawLabel, isTranslated: false };
+  }
+  const translatedLabel = getTranslationFn(
+    translations as Record<string, string>,
+    normLabel
+  );
+  if (translatedLabel && translatedLabel !== rawLabel) {
+    return { label: translatedLabel, isTranslated: true };
+  }
+  return { label: rawLabel, isTranslated: false };
+}
+
+/**
  * Evaluates a SaveFieldDto against empty/important rules, switch state filter,
  * relational expressions (e.g. ">100"), exact/substring matching, and search scopes.
  */
@@ -176,8 +210,10 @@ export function matchesSaveFieldFilter(
   if (checkName) {
     const normLabel = (field.label || '').normalize('NFC');
     const rawLower = normLabel.toLowerCase();
-    const translated = getTranslationFn(translations as Record<string, string>, normLabel);
-    const transLower = translated ? translated.normalize('NFC').toLowerCase() : '';
+    const resolved = resolveFieldDisplayLabel(field, translations, getTranslationFn);
+    const transLower = resolved.isTranslated
+      ? resolved.label.normalize('NFC').toLowerCase()
+      : '';
     if (matchText(rawLower) || (transLower !== '' && matchText(transLower))) {
       return true;
     }

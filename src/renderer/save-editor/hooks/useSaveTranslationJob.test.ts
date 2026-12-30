@@ -515,4 +515,62 @@ describe('useSaveTranslationJob', () => {
     );
     expect(store.getSnapshot().translations).toEqual({ Gold: 'Or', Health: 'Sante' });
   });
+
+  it('deduplicates and sends only contextLabel to translateBatch when fields carry contextLabel', async () => {
+    const store = createSaveEditorStore('game-ctx');
+    store.setFileLoaded({
+      gameKey: 'game-ctx',
+      fileName: 'save.json',
+      strategy: 'pure-json',
+      tabs: [{ id: 'cg', label: 'cg', count: 2 }],
+      fields: [
+        {
+          id: 'cg:[0].id',
+          tabId: 'cg',
+          key: '[0].id',
+          label: '羅慕希亞調教 · id',
+          contextLabel: '羅慕希亞調教',
+          value: 1,
+          type: 'number',
+        },
+        {
+          id: 'cg:[0].unlock',
+          tabId: 'cg',
+          key: '[0].unlock',
+          label: '羅慕希亞調教 · unlock',
+          contextLabel: '羅慕希亞調教',
+          value: true,
+          type: 'boolean',
+        },
+      ],
+    });
+    const { api } = createApi({
+      translateBatch: vi.fn().mockResolvedValue({ '羅慕希亞調教': 'Romuxia Training' }),
+    });
+
+    const { result } = renderHook(() =>
+      useSaveTranslationJob({
+        gameKey: 'game-ctx',
+        activeFileName: 'save.json',
+        store,
+        dispatch: store,
+        isTranslating: false,
+        translations: {},
+        strings: EMPTY_STRINGS,
+        currentLang: 'en',
+        targetLang: 'en',
+        api,
+      })
+    );
+
+    await act(async () => {
+      await result.current.handleTranslate();
+    });
+
+    expect(api.translateBatch).toHaveBeenCalledWith(
+      ['羅慕希亞調教'],
+      'en',
+      expect.objectContaining({ jobId: expect.any(String) })
+    );
+  });
 });

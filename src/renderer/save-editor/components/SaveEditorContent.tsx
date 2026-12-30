@@ -17,6 +17,7 @@ import { useLocaleStrings } from '../../i18n/locale-strings';
 import {
   buildVirtualRows,
   computeGridColumnCount,
+  resolveFieldDisplayLabel,
   type SaveVirtualRow,
 } from '../domain/save-view-model';
 import {
@@ -961,12 +962,11 @@ export function SaveEditorContent({
                               ? rawModified
                               : field.value;
                           const isDirty = dirtyKeys.has(field.id);
-                          const normLabel = (field.label || '').normalize('NFC');
-                          const translatedLabel = getTranslation(translations, normLabel);
-                          const isTranslated = Boolean(
-                            translatedLabel && translatedLabel !== field.label
+                          const { label, isTranslated } = resolveFieldDisplayLabel(
+                            field,
+                            translations,
+                            getTranslation
                           );
-                          const label = translatedLabel ?? field.label;
 
                           return (
                             <SaveFieldRow

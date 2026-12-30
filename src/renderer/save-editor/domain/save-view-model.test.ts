@@ -12,6 +12,7 @@ import {
   computeGridColumnCount,
   DEFAULT_SAVE_EDITOR_FILTERS,
   matchesSaveFieldFilter,
+  resolveFieldDisplayLabel,
 } from './save-view-model';
 
 const lookupTranslation = (
@@ -587,5 +588,37 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
       {}
     );
     expect(allLoadedTabs[0]).toEqual({ id: 'all', label: 'All', count: 1 });
+  });
+
+  it('translates only contextLabel prefix when present and keeps search aligned with translated display label', () => {
+    const field: SaveFieldDto = {
+      id: 'cg:[0].id',
+      tabId: 'cg',
+      key: '[0].id',
+      label: '羅慕希亞調教 · id',
+      contextLabel: '羅慕希亞調教',
+      value: 1,
+      type: 'number',
+    };
+    const translations = { '羅慕希亞調教': 'Romuxia Training' };
+
+    expect(resolveFieldDisplayLabel(field, translations, lookupTranslation)).toEqual({
+      label: 'Romuxia Training · id',
+      isTranslated: true,
+    });
+    expect(resolveFieldDisplayLabel(field, {}, lookupTranslation)).toEqual({
+      label: '羅慕希亞調教 · id',
+      isTranslated: false,
+    });
+    expect(
+      matchesSaveFieldFilter(
+        field,
+        'romuxia',
+        DEFAULT_SAVE_EDITOR_FILTERS,
+        translations,
+        false,
+        lookupTranslation
+      )
+    ).toBe(true);
   });
 });
