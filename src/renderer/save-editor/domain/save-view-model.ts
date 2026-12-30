@@ -203,11 +203,28 @@ export function buildVisibleTabs(
     label: readLocalizedString(strings, `save_editor_${tab.id}`, tab.label),
   }));
 
+  const hasUnloadedTab = dtoTabs.some((tab) => tab.loaded === false);
+  let allCount: number | undefined;
+  if (hasUnloadedTab) {
+    let sum = 0;
+    let allFinite = true;
+    for (const tab of dtoTabs) {
+      if (typeof tab.count !== 'number' || !Number.isFinite(tab.count)) {
+        allFinite = false;
+        break;
+      }
+      sum += tab.count;
+    }
+    allCount = allFinite ? sum : undefined;
+  } else {
+    allCount = fields.length;
+  }
+
   const result: SaveTabDto[] = [
     {
       id: 'all',
       label: readLocalizedString(strings, 'save_editor_all', 'All'),
-      count: fields.length,
+      count: allCount,
     },
   ];
 

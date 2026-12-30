@@ -39,6 +39,22 @@ export type SaveOperationStatus =
   | { readonly state: 'saved' }
   | { readonly state: 'error'; readonly errorMessage: string };
 
+export type SaveTabLoadState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'loading' }
+  | { readonly status: 'loaded' }
+  | { readonly status: 'error'; readonly errorMessage: string };
+
+export type SaveBulkLoadState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'loading'; readonly loadedCount: number; readonly totalCount: number }
+  | { readonly status: 'error'; readonly loadedCount: number; readonly totalCount: number; readonly errorMessage: string };
+
+export const IDLE_TAB_LOAD_STATE: SaveTabLoadState = { status: 'idle' };
+const LOADING_TAB_LOAD_STATE: SaveTabLoadState = { status: 'loading' };
+const LOADED_TAB_LOAD_STATE: SaveTabLoadState = { status: 'loaded' };
+const IDLE_BULK_LOAD_STATE: SaveBulkLoadState = { status: 'idle' };
+
 export interface SaveEditorStoreState {
   readonly gameKey: string;
   fileStatus: SaveFileStatus;
@@ -55,6 +71,8 @@ export interface SaveEditorStoreState {
   dirtyKeys: Set<string>;
   pristineFieldsByTab: Map<string, SaveFieldDto[]>;
   pristineFieldsById: Map<string, SaveFieldDto>;
+  tabLoadStates: Map<string, SaveTabLoadState>;
+  bulkLoadState: SaveBulkLoadState;
 }
 
 export interface SaveEditorStoreSnapshot {
@@ -73,6 +91,8 @@ export interface SaveEditorStoreSnapshot {
   readonly modifiedFields: Readonly<SaveUpdatesPayload>;
   readonly pristineFieldsByTab: ReadonlyMap<string, readonly SaveFieldDto[]>;
   readonly pristineFieldsById: ReadonlyMap<string, SaveFieldDto>;
+  readonly tabLoadStates: ReadonlyMap<string, SaveTabLoadState>;
+  readonly bulkLoadState: SaveBulkLoadState;
 }
 
 export interface ObservableSaveEditorStore {
@@ -101,6 +121,10 @@ export interface ObservableSaveEditorStore {
   setSaving(): void;
   setSaved(committedUpdates: SaveUpdatesPayload, fileName: string): void;
   setSaveError(errorMessage: string, fileName?: string): void;
+  setTabLoading(tabId: string, fileName: string): void;
+  setTabLoaded(tabId: string, fields: SaveFieldDto[], fileName: string): void;
+  setTabError(tabId: string, errorMessage: string, fileName: string): void;
+  setBulkLoadState(state: SaveBulkLoadState): void;
 }
 
 export interface SaveEditorActionDispatchers {
@@ -127,6 +151,10 @@ export interface SaveEditorActionDispatchers {
   setSaving: () => void;
   setSaved: (committedUpdates: SaveUpdatesPayload, fileName: string) => void;
   setSaveError: (errorMessage: string, fileName?: string) => void;
+  setTabLoading: (tabId: string, fileName: string) => void;
+  setTabLoaded: (tabId: string, fields: SaveFieldDto[], fileName: string) => void;
+  setTabError: (tabId: string, errorMessage: string, fileName: string) => void;
+  setBulkLoadState: (state: SaveBulkLoadState) => void;
 }
 
 export type SaveEditorContextValue = ObservableSaveEditorStore;
@@ -206,6 +234,8 @@ class SaveEditorStore implements ObservableSaveEditorStore {
   private dirtyKeys = new Set<string>();
   private pristineFieldsByTab = new Map<string, SaveFieldDto[]>();
   private pristineFieldsById = new Map<string, SaveFieldDto>();
+  private tabLoadStates = new Map<string, SaveTabLoadState>();
+  private bulkLoadState: SaveBulkLoadState = IDLE_BULK_LOAD_STATE;
   private readonly listeners = new Set<() => void>();
   private currentSnapshot: SaveEditorStoreSnapshot;
 
@@ -240,6 +270,8 @@ class SaveEditorStore implements ObservableSaveEditorStore {
       modifiedFields: this.modifiedFields,
       pristineFieldsByTab: this.pristineFieldsByTab,
       pristineFieldsById: this.pristineFieldsById,
+      tabLoadStates: this.tabLoadStates,
+      bulkLoadState: this.bulkLoadState,
     };
   }
 
@@ -271,6 +303,8 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     this.isMutatingFile = false;
     this.pristineFieldsById = new Map();
     this.pristineFieldsByTab = new Map();
+    this.tabLoadStates = new Map();
+    this.bulkLoadState = IDLE_BULK_LOAD_STATE;
     this.saveStatus = { state: 'idle' };
     this.fileStatus = { state: 'loading', fileName };
     this.invalidateSnapshot();
@@ -311,6 +345,21 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     }
 
     const tabs = dto.tabs || [];
+    if (dto.lazyTabs === true) {
+      this.activeTabId = tabs[0]?.id ?? '';
+      const nextTabLoadStates = new Map<string, SaveTabLoadState>();
+      for (const tab of tabs) {
+        nextTabLoadStates.set(
+          tab.id,
+          tab.loaded === false ? IDLE_TAB_LOAD_STATE : LOADED_TAB_LOAD_STATE
+        );
+      }
+      this.tabLoadStates = nextTabLoadStates;
+    } else {
+      this.tabLoadStates = new Map();
+    }
+    this.bulkLoadState = IDLE_BULK_LOAD_STATE;
+
     let hasMatchingPins = false;
     for (const id of this.pinnedIds) {
       if (this.pristineFieldsById.has(id)) {
@@ -336,6 +385,8 @@ class SaveEditorStore implements ObservableSaveEditorStore {
   }
 
   setFileError(fileName: string, errorMessage: string, meta?: SetFileErrorOptions): void {
+    this.tabLoadStates = new Map();
+    this.bulkLoadState = IDLE_BULK_LOAD_STATE;
     this.fileStatus = {
       state: 'error',
       fileName,
@@ -358,6 +409,8 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     }
     this.pristineFieldsById = new Map();
     this.pristineFieldsByTab = new Map();
+    this.tabLoadStates = new Map();
+    this.bulkLoadState = IDLE_BULK_LOAD_STATE;
     this.invalidateSnapshot();
   }
 
@@ -387,6 +440,7 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     this.fileStatus = {
       state: 'loaded',
       dto: { ...this.fileStatus.dto, fileName: trimmed },
+      ...(this.fileStatus.allowLargeSaves ? { allowLargeSaves: true } : {}),
     };
     this.invalidateSnapshot();
   }
@@ -452,7 +506,13 @@ class SaveEditorStore implements ObservableSaveEditorStore {
         }
       }
       if (!hasRemaining) {
-        this.activeTabId = this.fileStatus.state === 'loaded' && this.fileStatus.dto.tabs.length > 0 ? 'all' : '';
+        if (this.fileStatus.state === 'loaded' && this.fileStatus.dto.tabs.length > 0) {
+          this.activeTabId = this.fileStatus.dto.lazyTabs
+            ? (this.fileStatus.dto.tabs[0]?.id ?? '')
+            : 'all';
+        } else {
+          this.activeTabId = '';
+        }
       }
     }
     this.invalidateSnapshot();
@@ -658,6 +718,7 @@ class SaveEditorStore implements ObservableSaveEditorStore {
     this.fileStatus = {
       state: 'loaded',
       dto: { ...this.fileStatus.dto, fields: committedFields },
+      ...(this.fileStatus.allowLargeSaves ? { allowLargeSaves: true } : {}),
     };
     this.pristineFieldsById = new Map(committedFields.map((f) => [f.id, f]));
 
@@ -681,6 +742,104 @@ class SaveEditorStore implements ObservableSaveEditorStore {
       return;
     }
     this.saveStatus = { state: 'error', errorMessage };
+    this.invalidateSnapshot();
+  }
+
+  setTabLoading(tabId: string, fileName: string): void {
+    if (
+      this.fileStatus.state !== 'loaded' ||
+      this.fileStatus.dto.fileName !== fileName
+    ) {
+      return;
+    }
+    if (this.tabLoadStates.get(tabId)?.status === 'loading') {
+      return;
+    }
+    const nextTabLoadStates = new Map(this.tabLoadStates);
+    nextTabLoadStates.set(tabId, LOADING_TAB_LOAD_STATE);
+    this.tabLoadStates = nextTabLoadStates;
+    this.invalidateSnapshot();
+  }
+
+  setTabLoaded(tabId: string, fields: SaveFieldDto[], fileName: string): void {
+    if (
+      this.fileStatus.state !== 'loaded' ||
+      this.fileStatus.dto.fileName !== fileName
+    ) {
+      return;
+    }
+
+    const normalizedFields = (fields || []).map((f) => ({
+      ...f,
+      label: (f.label || '').normalize('NFC'),
+    }));
+
+    const nextById = new Map(this.pristineFieldsById);
+    const nextByTab = new Map(this.pristineFieldsByTab);
+    const nextTabLoadStates = new Map(this.tabLoadStates);
+
+    const prevTabFields = this.pristineFieldsByTab.get(tabId);
+    const hadPrevTabFields = Boolean(prevTabFields && prevTabFields.length > 0);
+    if (prevTabFields) {
+      for (const prevField of prevTabFields) {
+        if ((prevField.tabId || 'general') === tabId) {
+          nextById.delete(prevField.id);
+        }
+      }
+    }
+    for (const field of normalizedFields) {
+      nextById.set(field.id, field);
+    }
+    nextByTab.set(tabId, normalizedFields);
+
+    const existingFields = this.fileStatus.dto.fields;
+    const nextFields = !hadPrevTabFields
+      ? [...existingFields, ...normalizedFields]
+      : [
+          ...existingFields.filter((f) => (f.tabId || 'general') !== tabId),
+          ...normalizedFields,
+        ];
+
+    const nextTabs = this.fileStatus.dto.tabs.map((tab) =>
+      tab.id === tabId
+        ? { ...tab, loaded: true, count: normalizedFields.length }
+        : tab
+    );
+
+    this.fileStatus = {
+      state: 'loaded',
+      dto: {
+        ...this.fileStatus.dto,
+        tabs: nextTabs,
+        fields: nextFields,
+      },
+      ...(this.fileStatus.allowLargeSaves ? { allowLargeSaves: true } : {}),
+    };
+    nextTabLoadStates.set(tabId, LOADED_TAB_LOAD_STATE);
+    this.pristineFieldsById = nextById;
+    this.pristineFieldsByTab = nextByTab;
+    this.tabLoadStates = nextTabLoadStates;
+    this.invalidateSnapshot();
+  }
+
+  setTabError(tabId: string, errorMessage: string, fileName: string): void {
+    if (
+      this.fileStatus.state !== 'loaded' ||
+      this.fileStatus.dto.fileName !== fileName
+    ) {
+      return;
+    }
+    const nextTabLoadStates = new Map(this.tabLoadStates);
+    nextTabLoadStates.set(tabId, { status: 'error', errorMessage });
+    this.tabLoadStates = nextTabLoadStates;
+    this.invalidateSnapshot();
+  }
+
+  setBulkLoadState(state: SaveBulkLoadState): void {
+    if (this.bulkLoadState.status === 'idle' && state.status === 'idle') {
+      return;
+    }
+    this.bulkLoadState = state;
     this.invalidateSnapshot();
   }
 }
@@ -753,6 +912,12 @@ export function SaveEditorStoreProvider({
         resolvedStore.setSaved(committedUpdates, fileName),
       setSaveError: (errorMessage, fileName) =>
         resolvedStore.setSaveError(errorMessage, fileName),
+      setTabLoading: (tabId, fileName) => resolvedStore.setTabLoading(tabId, fileName),
+      setTabLoaded: (tabId, fields, fileName) =>
+        resolvedStore.setTabLoaded(tabId, fields, fileName),
+      setTabError: (tabId, errorMessage, fileName) =>
+        resolvedStore.setTabError(tabId, errorMessage, fileName),
+      setBulkLoadState: (state) => resolvedStore.setBulkLoadState(state),
     }),
     [resolvedStore]
   );
@@ -847,6 +1012,14 @@ export function useSaveModifiedFields(): Readonly<SaveUpdatesPayload> {
 
 export function useSaveDirtyKeys(): ReadonlySet<string> {
   return useSaveEditorSelector((s) => s.dirtyKeys);
+}
+
+export function useSaveTabLoadState(tabId: string): SaveTabLoadState {
+  return useSaveEditorSelector((s) => s.tabLoadStates.get(tabId) ?? IDLE_TAB_LOAD_STATE);
+}
+
+export function useSaveBulkLoadState(): SaveBulkLoadState {
+  return useSaveEditorSelector((s) => s.bulkLoadState);
 }
 
 export function useSaveDirtyState(): { dirtyCount: number; isDirty: boolean } {

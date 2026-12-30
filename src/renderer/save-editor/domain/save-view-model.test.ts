@@ -545,4 +545,47 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
       { id: 'variables:3', tabId: 'variables', key: '3', label: 'Checksum', type: 'number', value: 42, readOnly: true },
     ]);
   });
+
+  it('computes NaN-free All badge count when tabs are unloaded and switches to fields.length once all tabs are loaded', () => {
+    const fields: SaveFieldDto[] = [
+      { id: 'slot_0:gold', tabId: 'slot_0', key: 'gold', label: 'Gold', value: 100, type: 'number' },
+    ];
+
+    // Unloaded tab with undefined count -> 'all' count is undefined (never NaN or partial fields.length)
+    const unknownTabs = buildVisibleTabs(
+      [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: undefined, loaded: false },
+      ],
+      fields,
+      new Set(),
+      {}
+    );
+    expect(unknownTabs[0]).toEqual({ id: 'all', label: 'All', count: undefined });
+    expect(Number.isNaN(unknownTabs[0].count as number)).toBe(false);
+
+    // Unloaded tab with finite count -> 'all' sums all finite tab counts
+    const finiteUnloadedTabs = buildVisibleTabs(
+      [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: 42, loaded: false },
+      ],
+      fields,
+      new Set(),
+      {}
+    );
+    expect(finiteUnloadedTabs[0]).toEqual({ id: 'all', label: 'All', count: 43 });
+
+    // Once all tabs are loaded -> 'all' uses exact fields.length
+    const allLoadedTabs = buildVisibleTabs(
+      [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: 0, loaded: true },
+      ],
+      fields,
+      new Set(),
+      {}
+    );
+    expect(allLoadedTabs[0]).toEqual({ id: 'all', label: 'All', count: 1 });
+  });
 });
