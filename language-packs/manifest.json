@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-28T17:34:54.501Z",
+  "generatedAt": "2026-12-30T15:57:35.531Z",
   "packs": [
     {
       "code": "vi",
@@ -8,7 +8,7 @@
       "nativeName": "Tiếng Việt",
       "packVersion": "1.0.2",
       "minAppVersion": "1.3.0",
-      "reviewedForAppVersion": "3.10.1",
+      "reviewedForAppVersion": "3.10.2",
       "aliases": [
         "vi",
         "viet",
@@ -21,7 +21,7 @@
         "southeast asia"
       ],
       "downloadUrl": "https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/packs/vi.json",
-      "sha256": "d4d349b5a125af6457f3b77c33f0fdb922c72d431f253b6d1f8352ab7e942207"
+      "sha256": "00ef965d2485113fa4735f59b908401cc07b651a9df3895ceb5729515aeaec2a"
     }
   ]
 }

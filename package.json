@@ -1,6 +1,6 @@
 {
   "name": "yumeshelf",
-  "version": "3.10.1",
+  "version": "3.10.2",
   "author": "loerei",
   "description": "YumeShelf Game Library Launcher",
   "main": "dist/main.js",

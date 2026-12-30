@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.10.2] - 2026-12-30 — released
+
+### What Changed
+- Fixed JSON saves with a UTF-8 BOM failing to open.
+- Fixed add-on prerelease version comparisons.
+- Save Editor searchbar reload now asks before discarding edits.
+
+### For the Nerds
+- [save-codecs] Stripped a single leading UTF-8 BOM (`0xFEFF`) in `safeJsonParse` (with a `typeof text === 'string'` guard) so BOM-prefixed JSON saves decode through `PureJsonSaveCodec` and other JSON codecs/loaders without affecting byte-level `hasOuterBom`/`hasInnerBom` metadata in `unity-aes-json` and `unity-es3`.
+- [renderer] Added LRU eviction (`250` entries) and refresh invalidation for the `GameIcon` data-URL cache, validated `http:`/`https:` schemes on the `UpdatesReviewModal` fallback `window.open` branch, and split mascot audio assets into `mascot-audio.ts` (disabling `.mp3` data-URI inlining under CSP).
+- [addons] Replaced numeric-only `compareSemverLite` in `useAddonsManager` with shared Node-free prerelease-aware `compareSemver` in `src/shared/version-utils.ts`.
+- [save-editor] Enabled `migrateUiPreferences` on standalone Save Editor startup, preserved `dirtyKeys`/`modifiedFields` reference stability on non-edit store updates, unified searchbar reload through `handleRetryLoad` (honoring unsaved-changes confirmation and password handoff), and extracted `useSaveTranslationJob`.
+- [refactor] Exposed `UiRuntimeStore.getGameByKey`, extracted `versioned-string-list` and `useSettingsLibraryController`, shared `executeOptimisticFavoriteToggle`, removed dead code (`DefaultLibraryPathsList`, `controllerFactory`, unused `GameCard` seams), and replaced remaining async multi-boolean states with discriminated unions across settings, save editor, and `AppErrorBoundary`.
+
+---
+
 ## [3.10.1] - 2026-12-28 — released
 
 ### What Changed
