@@ -1233,7 +1233,15 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
         slot_save_0: { realRoot: 99 },
       };
 
-      const discovered = discoverGenericJsonTabs(small);
+      const discoveredDefault = discoverGenericJsonTabs(small);
+      assert.equal(discoveredDefault.shouldUseLazyTabs, false);
+      assert.equal(discoveredDefault.slotDescriptors.size, 0);
+      assert.equal(
+        discoveredDefault.tabs.some((t) => t.id === 'save' && t.kind === 'root'),
+        true
+      );
+
+      const discovered = discoverGenericJsonTabs(small, { minArrayNodeCount: 0 });
       assert.equal(discovered.shouldUseLazyTabs, false);
       assert.equal(discovered.slotDescriptors.size, 2);
       assert.deepEqual(discovered.slotDescriptors.get('slot_save_0'), { rootKey: 'save', index: 0 });
@@ -1274,6 +1282,7 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
       };
       const reservedDiscovered = discoverGenericJsonTabs(withReserved, {
         excludedRootKeys: new Set(['customExcluded']),
+        minArrayNodeCount: 0,
       });
       assert.equal(reservedDiscovered.slotDescriptors.size, 2);
       assert.equal(
@@ -1343,6 +1352,10 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
         '#變數 · db_field_1640315803820'
       );
       assert.equal(
+        byId.get('db:db_table_kxjtli91zz0m[0].db_field_1640315803820')?.contextLabel,
+        '#變數'
+      );
+      assert.equal(
         byId.get('db:db_table_kxjtli91zz0m[0].id')?.label,
         '#變數 · id'
       );
@@ -1353,6 +1366,10 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
       assert.equal(
         byId.get('db:db_table_kxjtli91zz0m[0].name')?.label,
         'Variable db_table_kxjtli91zz0m[0].name'
+      );
+      assert.equal(
+        byId.get('db:db_table_kxjtli91zz0m[0].name')?.contextLabel,
+        undefined
       );
       assert.equal(
         byId.get('db:db_table_kxjtli91zz0m[0].t[0].value')?.label,
@@ -1379,6 +1396,36 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
         mappedById.get('db:db_table_kxjtli91zz0m[0].db_field_1640315796302')?.label,
         'My Custom Var'
       );
+      assert.equal(
+        mappedById.get('db:db_table_kxjtli91zz0m[0].db_field_1640315796302')?.contextLabel,
+        undefined
+      );
+    });
+
+    it('splits only oversized top-level arrays and keeps small arrays as single tabs', () => {
+      const makeLargeSlot = (prefix: string, n: number) => {
+        const obj: Record<string, number> = {};
+        for (let i = 0; i < n; i += 1) obj[`${prefix}_${i}`] = i;
+        return obj;
+      };
+      const mixed = {
+        cg: [{ id: 1, name: 'CG1' }, { id: 2, name: 'CG2' }],
+        game_log: [{ msg: 'a' }, { msg: 'b' }, { msg: 'c' }],
+        save: [
+          makeLargeSlot('s0', 3_000),
+          makeLargeSlot('s1', 3_000),
+          makeLargeSlot('s2', 3_000),
+          makeLargeSlot('s3', 3_000),
+        ],
+      };
+
+      const discovered = discoverGenericJsonTabs(mixed);
+      assert.equal(discovered.shouldUseLazyTabs, true);
+      assert.deepEqual(
+        discovered.tabs.map((t) => t.id),
+        ['cg', 'game_log', 'slot_save_0', 'slot_save_1', 'slot_save_2', 'slot_save_3']
+      );
+      assert.equal(discovered.slotDescriptors.size, 4);
     });
   });
 });

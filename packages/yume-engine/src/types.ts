@@ -247,7 +247,8 @@ export type AddSaveFieldFn = (
   defaultType: 'number' | 'string' | 'boolean',
   customLabel?: string,
   readOnly?: boolean,
-  fallbackLabel?: string
+  fallbackLabel?: string,
+  contextLabel?: string
 ) => void;
 
 /**
@@ -506,6 +507,8 @@ export interface SaveFieldDto {
   tabId: string;
   key: string;
   label: string;
+  /** Optional translatable object/row name prefix extracted from a sibling `name` field (excludes the key suffix). */
+  contextLabel?: string;
   value: number | string | boolean;
   type: 'number' | 'string' | 'boolean';
   readOnly?: boolean;

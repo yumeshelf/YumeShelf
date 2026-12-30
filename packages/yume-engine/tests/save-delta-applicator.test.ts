@@ -417,13 +417,18 @@ describe('Surgical Save Delta Applicator (applySaveUpdates)', () => {
     });
 
     it('mutates array-slot targets via hot-cache and cold-cache applySaveUpdates while preserving all other slots verbatim', async () => {
+      const makeSlotExtras = (prefix: string, count: number) => {
+        const extras: Record<string, number> = {};
+        for (let i = 0; i < count; i += 1) extras[`${prefix}_${i}`] = i;
+        return extras;
+      };
       const payload = {
         header: { version: 3, author: 'tester' },
         save: [
-          { gold: 10, hp: 100 },
-          { gold: 20, hp: 200, bag: { potions: 2 } },
-          { gold: 30, hp: 300 },
-          { gold: 40, hp: 400 },
+          { gold: 10, hp: 100, ...makeSlotExtras('s0', 2_600) },
+          { gold: 20, hp: 200, bag: { potions: 2 }, ...makeSlotExtras('s1', 2_600) },
+          { gold: 30, hp: 300, ...makeSlotExtras('s2', 2_600) },
+          { gold: 40, hp: 400, ...makeSlotExtras('s3', 2_600) },
         ],
       };
       const raw = Buffer.from(JSON.stringify(payload), 'utf8');

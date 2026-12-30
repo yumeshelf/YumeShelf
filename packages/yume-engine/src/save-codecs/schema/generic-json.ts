@@ -245,6 +245,8 @@ function estimateBoundedNodeCount(
 export interface DiscoverGenericJsonTabsOptions {
   readonly reservedTabIds?: ReadonlySet<string>;
   readonly excludedRootKeys?: ReadonlySet<string>;
+  /** Minimum bounded node estimate required to split a top-level array into per-slot tabs (defaults to 10_000). */
+  readonly minArrayNodeCount?: number;
 }
 
 export interface DiscoverGenericJsonTabsResult {
@@ -264,6 +266,12 @@ export function discoverGenericJsonTabs(
 
   const excludedRootKeys = options?.excludedRootKeys;
   const callerReserved = options?.reservedTabIds;
+  const minArrayNodeCount =
+    typeof options?.minArrayNodeCount === 'number' &&
+    Number.isFinite(options.minArrayNodeCount) &&
+    options.minArrayNodeCount >= 0
+      ? Math.trunc(options.minArrayNodeCount)
+      : LAZY_TAB_ESTIMATED_NODE_THRESHOLD;
   const rootKeys = Object.keys(rawData);
   const splitMap = new Map<string, number[]>();
   const syntheticSlotIds = new Set<string>();
@@ -278,6 +286,13 @@ export function discoverGenericJsonTabs(
     }
     const indices = getSplittableContainerIndices(rawData[propKey]);
     if (!indices) continue;
+    if (
+      minArrayNodeCount > 0 &&
+      estimateBoundedNodeCount({ [propKey]: rawData[propKey] }, undefined, minArrayNodeCount) <
+        minArrayNodeCount
+    ) {
+      continue;
+    }
     const encoded = encodeSlotRootKey(propKey);
     splitMap.set(propKey, indices);
     for (const idx of indices) {
@@ -760,7 +775,8 @@ function visitGenericJsonNode(
             defaultType,
             undefined,
             undefined,
-            fallbackLabel
+            fallbackLabel,
+            contextLabel
           );
         } else if (isContainer(childVal)) {
           visitGenericJsonNode(
@@ -802,7 +818,8 @@ function visitGenericJsonNode(
           defaultType,
           undefined,
           undefined,
-          fallbackLabel
+          fallbackLabel,
+          fallbackLabel ? contextLabel : undefined
         );
       } else if (isContainer(childVal)) {
         visitGenericJsonNode(

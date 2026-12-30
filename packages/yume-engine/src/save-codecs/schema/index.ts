@@ -217,7 +217,8 @@ export function createSaveFieldCollector(
     defaultType,
     customLabel,
     readOnly,
-    fallbackLabel
+    fallbackLabel,
+    contextLabel
   ) => {
     if (shouldCancel?.()) {
       throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
@@ -250,6 +251,8 @@ export function createSaveFieldCollector(
       label = resolveMetadataLabel(metadata?.variables, key, userMappings, safeFallback ?? `Variable ${key}`);
     }
 
+    const safeContext =
+      typeof contextLabel === 'string' && contextLabel.length > 0 ? contextLabel : undefined;
     const field: SaveFieldDto = {
       id: fieldId,
       tabId,
@@ -258,6 +261,15 @@ export function createSaveFieldCollector(
       value: coerced.value,
       type: coerced.type,
     };
+    if (
+      customLabel === undefined &&
+      safeContext !== undefined &&
+      safeFallback !== undefined &&
+      label === safeFallback &&
+      label.startsWith(safeContext)
+    ) {
+      field.contextLabel = safeContext;
+    }
     if (coerced.forceReadOnly === true || readOnly === true) {
       field.readOnly = true;
     } else if (readOnly !== undefined) {
@@ -278,7 +290,8 @@ export function createSaveFieldCollector(
     defaultType,
     customLabel,
     readOnly,
-    fallbackLabel
+    fallbackLabel,
+    contextLabel
   ) => {
     if (typeof tabId !== 'string' || typeof key !== 'string' || !tabId || tabId.includes(':')) {
       if (logger) {
@@ -305,7 +318,8 @@ export function createSaveFieldCollector(
       defaultType,
       typeof customLabel === 'string' ? customLabel : undefined,
       typeof readOnly === 'boolean' ? readOnly : undefined,
-      typeof fallbackLabel === 'string' ? fallbackLabel : undefined
+      typeof fallbackLabel === 'string' ? fallbackLabel : undefined,
+      typeof contextLabel === 'string' ? contextLabel : undefined
     );
   };
 
