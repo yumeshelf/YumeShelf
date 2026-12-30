@@ -67,6 +67,23 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
       assert.equal(({} as any).hacked, undefined);
     });
 
+    it('safeJsonParse strips a single leading UTF-8 BOM and enforces boundary behavior', () => {
+      const sanitizedBom = safeJsonParse('\uFEFF{"ok":true,"__proto__":{"polluted":true}}');
+      assert.deepEqual(sanitizedBom, { ok: true });
+      assert.equal((sanitizedBom as any).__proto__?.polluted, undefined);
+      assert.equal(({} as any).polluted, undefined);
+
+      assert.deepEqual(safeJsonParse('\uFEFF   {"ok":true}'), { ok: true });
+
+      assert.throws(() => safeJsonParse('\uFEFF\uFEFF{}'), SyntaxError);
+      assert.throws(() => safeJsonParse('\uFEFF{invalid'), SyntaxError);
+      assert.throws(() => safeJsonParse(''), SyntaxError);
+      assert.throws(() => safeJsonParse(' \uFEFF{}'), SyntaxError);
+
+      assert.throws(() => safeJsonParse(undefined as unknown as string), SyntaxError);
+      assert.equal(safeJsonParse(null as unknown as string), null);
+    });
+
     it('sanitizeDeep recursively strips dangerous keys across nested structures and arrays', () => {
       const complexObject: any = {
         name: 'GameSave',
@@ -171,6 +188,30 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
           return true;
         }
       );
+    });
+
+    it('decodes UTF-8 BOM-prefixed pure JSON saves and encodes without re-emitting BOM', async () => {
+      const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+      const sampleData = { cg: [1, 2], env: [{ lang: 'en-US' }], gold: 250 };
+      const rawBuffer = Buffer.concat([bom, Buffer.from(JSON.stringify(sampleData), 'utf8')]);
+
+      const decoded = await YumeEngine.decodeSaveFile('pure-json', rawBuffer);
+      assert.equal(decoded.$type, 'PureJsonSave');
+      assert.deepEqual(decoded.cg, [1, 2]);
+      assert.deepEqual(decoded.env, [{ lang: 'en-US' }]);
+      assert.equal(decoded.gold, 250);
+
+      const encodedBuffer = await YumeEngine.encodeSaveFile('pure-json', decoded);
+      assert.equal(
+        encodedBuffer.length >= 3 &&
+          encodedBuffer[0] === 0xef &&
+          encodedBuffer[1] === 0xbb &&
+          encodedBuffer[2] === 0xbf,
+        false
+      );
+      const reDecoded = JSON.parse(encodedBuffer.toString('utf8'));
+      assert.equal(reDecoded.$type, undefined);
+      assert.equal(reDecoded.gold, 250);
     });
   });
 

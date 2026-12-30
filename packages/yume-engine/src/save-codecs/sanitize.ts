@@ -124,7 +124,9 @@ export function sanitizeDeep<T = any>(val: T): T {
  * deeply nested payloads (e.g. depth >= 1500 on Node 26 / V8 14.6).
  */
 export function safeJsonParse(text: string): any {
-  const parsed = JSON.parse(text);
+  const normalized =
+    typeof text === 'string' && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const parsed = JSON.parse(normalized);
   return sanitizeDeep(parsed);
 }
 
