@@ -223,6 +223,28 @@ export function matchesSaveFieldFilter(
 }
 
 /**
+ * Returns IDs of unloaded tabs whose `<tabId>:` prefix matches at least one pinned field ID.
+ */
+export function findUnloadedTabsForPinnedIds(
+  dtoTabs: readonly SaveTabDto[],
+  pinnedIds: ReadonlySet<string>
+): readonly string[] {
+  if (pinnedIds.size === 0 || dtoTabs.length === 0) return [];
+  const result: string[] = [];
+  for (const tab of dtoTabs) {
+    if (tab.loaded !== false) continue;
+    const prefix = `${tab.id}:`;
+    for (const id of pinnedIds) {
+      if (id.startsWith(prefix)) {
+        result.push(tab.id);
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+/**
  * Builds the Save Editor tab list by prepending synthetic "All" and conditional
  * "Pinned" tabs ahead of localized category tabs from NormalizedSaveDto.
  */
@@ -265,12 +287,13 @@ export function buildVisibleTabs(
   ];
 
   if (pinnedIds.size > 0) {
-    const pinnedCount = fields.reduce((acc, f) => acc + (pinnedIds.has(f.id) ? 1 : 0), 0);
-    if (pinnedCount > 0) {
+    const loadedPinnedCount = fields.reduce((acc, f) => acc + (pinnedIds.has(f.id) ? 1 : 0), 0);
+    const hasUnloadedPinnedTab = findUnloadedTabsForPinnedIds(dtoTabs, pinnedIds).length > 0;
+    if (loadedPinnedCount > 0 || hasUnloadedPinnedTab) {
       result.push({
         id: 'pinned',
         label: readLocalizedString(strings, 'save_editor_pinned', 'Pinned'),
-        count: pinnedCount,
+        count: hasUnloadedPinnedTab ? undefined : loadedPinnedCount,
       });
     }
   }

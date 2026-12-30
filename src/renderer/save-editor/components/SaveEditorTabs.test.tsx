@@ -5,6 +5,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { NormalizedSaveDto, SaveTabDto } from '@yumeshelf/engine/types';
+import type { ElectronAPI } from '../../../shared/types/ipc';
 import { SaveEditorTabs, SaveEditorTabsView } from './SaveEditorTabs';
 import {
   createSaveEditorStore,
@@ -314,5 +315,65 @@ describe('SaveEditorTabs Lazy Tab & Progressive Bulk Loading', () => {
     await user.click(cancelBtn);
     expect(store.getSnapshot().bulkLoadState).toEqual({ status: 'idle' });
     expect(allBtn).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('shows Pinned immediately for unloaded pinned tabs and prioritizes loading them on file open', async () => {
+    const storageMap = new Map<string, string>([
+      ['yumeshelf_pinned_game-pin', JSON.stringify(['slot_save_1:hp'])],
+    ]);
+    const storage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+    };
+    const store = createSaveEditorStore('game-pin', storage);
+    store.setFileLoaded({
+      gameKey: 'game-pin',
+      fileName: 'slots.json',
+      strategy: 'pure-json',
+      lazyTabs: true,
+      tabs: [
+        { id: 'cg', label: 'cg', count: 1, loaded: true },
+        { id: 'slot_save_0', label: 'save [0]', count: undefined, loaded: false },
+        { id: 'slot_save_1', label: 'save [1]', count: undefined, loaded: false },
+      ],
+      fields: [
+        { id: 'cg:id', tabId: 'cg', key: 'id', label: 'ID', value: 1, type: 'number' },
+      ],
+    });
+
+    const loadSaveTab = vi.fn().mockResolvedValue({
+      gameKey: 'game-pin',
+      fileName: 'slots.json',
+      tabId: 'slot_save_1',
+      fields: [
+        { id: 'slot_save_1:hp', tabId: 'slot_save_1', key: 'hp', label: 'HP', value: 99, type: 'number' },
+      ],
+      count: 1,
+    });
+    const api = { loadSaveTab } as unknown as ElectronAPI;
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={api}>
+        <SaveEditorTabs />
+      </SaveEditorStoreProvider>
+    );
+
+    // Only slot_save_1 (which owns the pinned entry) should be prefetched, not slot_save_0
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(loadSaveTab).toHaveBeenCalledTimes(1);
+    expect(loadSaveTab).toHaveBeenCalledWith({
+      gameKey: 'game-pin',
+      fileName: 'slots.json',
+      tabId: 'slot_save_1',
+    });
+    expect(screen.getByRole('button', { name: /Pinned.*\(1\)/i })).toBeInTheDocument();
   });
 });

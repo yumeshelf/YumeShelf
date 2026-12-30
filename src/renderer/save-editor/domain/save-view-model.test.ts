@@ -11,6 +11,7 @@ import {
   buildVisibleTabs,
   computeGridColumnCount,
   DEFAULT_SAVE_EDITOR_FILTERS,
+  findUnloadedTabsForPinnedIds,
   matchesSaveFieldFilter,
   resolveFieldDisplayLabel,
 } from './save-view-model';
@@ -620,5 +621,22 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
         lookupTranslation
       )
     ).toBe(true);
+  });
+
+  it('keeps Pinned tab visible with undefined count while unloaded tabs own pinned IDs', () => {
+    const tabs = [
+      { id: 'cg', label: 'cg', count: 1, loaded: true },
+      { id: 'slot_save_0', label: 'save [0]', count: undefined, loaded: false },
+      { id: 'slot_save_1', label: 'save [1]', count: undefined, loaded: false },
+    ];
+    const pinnedIds = new Set(['slot_save_1:app.gold']);
+
+    expect(findUnloadedTabsForPinnedIds(tabs, pinnedIds)).toEqual(['slot_save_1']);
+    const visible = buildVisibleTabs(tabs, [], pinnedIds, {});
+    expect(visible.find((t) => t.id === 'pinned')).toEqual({
+      id: 'pinned',
+      label: 'Pinned',
+      count: undefined,
+    });
   });
 });

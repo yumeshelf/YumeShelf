@@ -11,7 +11,10 @@ import {
   type SaveBulkLoadState,
 } from '../store/save-editor-store';
 import { useLocaleStrings } from '../../i18n/locale-strings';
-import { buildVisibleTabs } from '../domain/save-view-model';
+import {
+  buildVisibleTabs,
+  findUnloadedTabsForPinnedIds,
+} from '../domain/save-view-model';
 import { useProgressiveTabLoader } from '../hooks/useProgressiveTabLoader';
 
 export interface SaveEditorTabsViewProps {
@@ -185,6 +188,42 @@ export const SaveEditorTabs: React.FC<SaveEditorTabsProps> = ({
     cancelBulkLoad,
     dismissBulkLoadError,
   } = useProgressiveTabLoader();
+  const prefetchedPinnedFileRef = useRef<string | null>(null);
+  const pinnedIdsRef = useRef(pinnedIds);
+  pinnedIdsRef.current = pinnedIds;
+  const loadedFileName = fileStatus.state === 'loaded' ? fileStatus.dto.fileName : null;
+
+  // Prioritize loading unloaded tabs that own pinned field IDs immediately on file open.
+  useEffect(() => {
+    if (propTabs || fileStatus.state !== 'loaded') {
+      if (fileStatus.state !== 'loaded') {
+        prefetchedPinnedFileRef.current = null;
+      }
+      return;
+    }
+    const targetFileName = fileStatus.dto.fileName;
+    if (prefetchedPinnedFileRef.current === targetFileName) {
+      return;
+    }
+    prefetchedPinnedFileRef.current = targetFileName;
+    const unloadedPinnedTabs = findUnloadedTabsForPinnedIds(
+      fileStatus.dto.tabs ?? [],
+      pinnedIdsRef.current
+    );
+    if (unloadedPinnedTabs.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      for (const tabId of unloadedPinnedTabs) {
+        if (cancelled) break;
+        await loadTab(tabId);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [propTabs, loadedFileName, loadTab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const tabs = propTabs
     ? propTabs.map((tab) => {
@@ -215,11 +254,20 @@ export const SaveEditorTabs: React.FC<SaveEditorTabsProps> = ({
       }
       return;
     }
-    if (tabId !== 'pinned') {
-      const targetTab = fileStatus.dto.tabs.find((t) => t.id === tabId);
-      if (targetTab && targetTab.loaded === false) {
-        void loadTab(tabId);
+    if (tabId === 'pinned') {
+      const unloadedPinnedTabs = findUnloadedTabsForPinnedIds(fileStatus.dto.tabs ?? [], pinnedIds);
+      if (unloadedPinnedTabs.length > 0) {
+        void (async () => {
+          for (const pinnedTabId of unloadedPinnedTabs) {
+            await loadTab(pinnedTabId);
+          }
+        })();
       }
+      return;
+    }
+    const targetTab = fileStatus.dto.tabs.find((t) => t.id === tabId);
+    if (targetTab && targetTab.loaded === false) {
+      void loadTab(tabId);
     }
   };
 

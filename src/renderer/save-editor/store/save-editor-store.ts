@@ -12,6 +12,7 @@ import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import {
   DEFAULT_SAVE_EDITOR_FILTERS,
+  findUnloadedTabsForPinnedIds,
   matchesSaveFieldFilter,
   type SaveEditorFilterState,
 } from '../domain/save-view-model';
@@ -366,6 +367,9 @@ class SaveEditorStore implements ObservableSaveEditorStore {
         hasMatchingPins = true;
         break;
       }
+    }
+    if (!hasMatchingPins && findUnloadedTabsForPinnedIds(tabs, this.pinnedIds).length > 0) {
+      hasMatchingPins = true;
     }
     const hasValidActiveTab =
       (this.activeTabId === 'all' && tabs.length > 0) ||
