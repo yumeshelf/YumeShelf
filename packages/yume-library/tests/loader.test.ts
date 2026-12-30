@@ -9,11 +9,8 @@ import {
   loadGamesForConfig,
   normalizeGameRecord,
   type ArchivedGameRecord,
-  type ILibraryFileSystem,
   type LibraryConfig,
   type LibraryDatabase,
-  type LibraryDirEntry,
-  type LibraryFileStat,
   type LibraryLoaderContext,
 } from '@yumeshelf/library';
 import {
@@ -21,6 +18,7 @@ import {
   normalizeComparableText,
 } from '@yumeshelf/library/identity';
 import { createRecordingLogger } from './helpers/recording-logger.js';
+import { createVirtualFs, type VirtualFsEntry as VirtualEntry } from './helpers/virtual-fs.js';
 
 vi.mock('@yumeshelf/engine', async (importOriginal) => {
   const actual = (await importOriginal()) as typeof import('@yumeshelf/engine');
@@ -40,109 +38,6 @@ function makeConfig(libraryPaths: string[], libraryPath = libraryPaths[0] || '')
   };
 }
 
-interface VirtualEntry {
-  isDir?: boolean;
-  content?: string;
-  mtimeMs?: number;
-  birthtimeMs?: number;
-}
-
-function createVirtualFs(files: Record<string, VirtualEntry>) {
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
-
-  const normalizedMap = new Map<string, VirtualEntry>();
-  for (const [k, v] of Object.entries(files)) {
-    normalizedMap.set(norm(k), v);
-  }
-
-  const exists = (p: string) => {
-    const np = norm(p);
-    if (normalizedMap.has(np)) return true;
-    for (const k of normalizedMap.keys()) {
-      if (k.startsWith(`${np}/`)) return true;
-    }
-    return false;
-  };
-
-  const getEntry = (p: string): VirtualEntry | null => {
-    const np = norm(p);
-    if (normalizedMap.has(np)) return normalizedMap.get(np)!;
-    if (exists(np)) return { isDir: true, mtimeMs: 1000, birthtimeMs: 1000 };
-    return null;
-  };
-
-  const statMock = vi.fn(async (p: string): Promise<LibraryFileStat> => {
-    const entry = getEntry(p);
-    if (!entry) {
-      throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${p}'`), {
-        code: 'ENOENT',
-      });
-    }
-    return {
-      isFile: () => !entry.isDir,
-      isDirectory: () => Boolean(entry.isDir),
-      mtimeMs: entry.mtimeMs ?? 1000,
-      birthtimeMs: entry.birthtimeMs ?? 1000,
-      size: entry.content ? entry.content.length : 0,
-    };
-  });
-
-  const readdirMock = vi.fn(
-    async (dir: string, opts?: { withFileTypes?: boolean }): Promise<readonly (string | LibraryDirEntry)[]> => {
-      const ndir = norm(dir);
-      const prefix = ndir ? `${ndir}/` : '';
-      const names = new Set<string>();
-      const dirents: LibraryDirEntry[] = [];
-
-      for (const [k, v] of normalizedMap.entries()) {
-        if (k.startsWith(prefix) && k !== ndir) {
-          const rest = k.slice(prefix.length);
-          const seg = rest.split('/')[0];
-          if (!names.has(seg)) {
-            names.add(seg);
-            const isDir = rest.includes('/') || Boolean(v.isDir);
-            dirents.push({
-              name: seg,
-              isFile: () => !isDir,
-              isDirectory: () => isDir,
-            });
-          }
-        }
-      }
-      return opts?.withFileTypes ? dirents : Array.from(names);
-    }
-  );
-
-  const readFileMock = vi.fn(async (p: string, encoding?: BufferEncoding): Promise<string | Buffer> => {
-    const entry = getEntry(p);
-    if (!entry || entry.isDir) {
-      throw Object.assign(new Error(`ENOENT: no such file or directory, open '${p}'`), {
-        code: 'ENOENT',
-      });
-    }
-    const content = entry.content ?? '';
-    return encoding ? content : Buffer.from(content);
-  });
-
-  const existsMock = vi.fn(async (p: string) => exists(p));
-  const writeFileMock = vi.fn(async () => {});
-
-  const fs: ILibraryFileSystem & {
-    stat: typeof statMock;
-    readdir: typeof readdirMock;
-    readFile: typeof readFileMock;
-    exists: typeof existsMock;
-    writeFile: typeof writeFileMock;
-  } = {
-    writeFile: writeFileMock,
-    stat: statMock,
-    readdir: readdirMock,
-    readFile: readFileMock as unknown as ILibraryFileSystem['readFile'] & typeof readFileMock,
-    exists: existsMock,
-  };
-
-  return { fs };
-}
 
 function makeDb(
   partial: Omit<Partial<LibraryDatabase>, 'games' | 'archivedGames' | 'hiddenGames'> & {

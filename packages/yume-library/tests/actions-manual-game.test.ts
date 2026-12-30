@@ -4,88 +4,12 @@ import {
   addManualGameCore,
   buildLogicalGameId,
   createLibraryStore,
-  type ILibraryFileSystem,
   type LibraryActionContext,
   type LibraryDatabase,
 } from '@yumeshelf/library';
 import { createRecordingLogger, type RecordingLogger } from './helpers/recording-logger.js';
+import { createVirtualFs } from './helpers/virtual-fs.js';
 
-function createVirtualFs(
-  files: Record<string, { isDir?: boolean; content?: string; mtimeMs?: number; birthtimeMs?: number }>
-) {
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
-  const normalizedMap = new Map<
-    string,
-    { isDir?: boolean; content?: string; mtimeMs?: number; birthtimeMs?: number }
-  >();
-  for (const [k, v] of Object.entries(files)) {
-    normalizedMap.set(norm(k), v);
-  }
-
-  const exists = (p: string) => {
-    const np = norm(p);
-    if (normalizedMap.has(np)) return true;
-    for (const k of normalizedMap.keys()) {
-      if (k.startsWith(`${np}/`)) return true;
-    }
-    return false;
-  };
-
-  const getEntry = (p: string) => {
-    const np = norm(p);
-    if (normalizedMap.has(np)) return normalizedMap.get(np)!;
-    if (exists(np)) return { isDir: true, mtimeMs: 1000, birthtimeMs: 1000 };
-    return null;
-  };
-
-  const stat = vi.fn(async (p: string) => {
-    const entry = getEntry(p);
-    if (!entry) {
-      const err = Object.assign(new Error(`ENOENT: no such file or directory, stat '${p}'`), {
-        code: 'ENOENT',
-      });
-      throw err;
-    }
-    return {
-      isFile: () => !entry.isDir,
-      isDirectory: () => Boolean(entry.isDir),
-      mtimeMs: entry.mtimeMs || 1000,
-      birthtimeMs: entry.birthtimeMs || 1000,
-      size: entry.content ? entry.content.length : 0,
-    };
-  });
-
-  const readdir = vi.fn(async (dir: string) => {
-    const ndir = norm(dir);
-    const entries = new Set<string>();
-    for (const k of normalizedMap.keys()) {
-      if (k.startsWith(`${ndir}/`)) {
-        const rest = k.slice(ndir.length + 1);
-        const seg = rest.split('/')[0];
-        if (seg) entries.add(seg);
-      }
-    }
-    return Array.from(entries);
-  });
-
-  const readFile = vi.fn(async (p: string) => {
-    const entry = getEntry(p);
-    if (!entry || entry.isDir) {
-      const err = Object.assign(new Error(`ENOENT: cannot read '${p}'`), { code: 'ENOENT' });
-      throw err;
-    }
-    return entry.content || '';
-  });
-
-  const fs: ILibraryFileSystem = {
-    writeFile: vi.fn(async () => {}),
-    stat,
-    readdir,
-    readFile: readFile as ILibraryFileSystem['readFile'],
-  };
-
-  return { fs, stat, normalizedMap };
-}
 
 describe('LibraryState Actions - addManualGameCore', () => {
   let mockDb: LibraryDatabase;
