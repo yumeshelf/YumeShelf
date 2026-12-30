@@ -603,4 +603,62 @@ describe('SaveEditorFooter (Persistent Footer & Focus Continuity)', () => {
     fireEvent.click(cancelBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('persists dirty edits across multiple loaded lazy tabs in a single writeSaveData call while forwarding allowLargeSaves', async () => {
+    const store = createSaveEditorStore('game-lazy');
+    store.setFileLoaded(
+      {
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        strategy: 'json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+          { id: 'slot_1', label: 'Slot 2', count: undefined, loaded: false },
+        ],
+        fields: [
+          { id: 'slot_0:gold', tabId: 'slot_0', key: 'gold', label: 'Gold', value: 100, type: 'number' },
+        ],
+      },
+      { allowLargeSaves: true }
+    );
+
+    store.updateField('slot_0:gold', 250);
+    store.setActiveTab('slot_1');
+    store.setTabLoaded(
+      'slot_1',
+      [{ id: 'slot_1:mp', tabId: 'slot_1', key: 'mp', label: 'Mana', value: 20, type: 'number' }],
+      'slots.json'
+    );
+    store.updateField('slot_1:mp', 99);
+
+    const mockApi = createMockElectronAPI({
+      writeSaveData: vi.fn().mockResolvedValue({ ok: true }),
+    });
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+        <SaveEditorFooter />
+      </SaveEditorStoreProvider>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+      await flushPromises();
+    });
+
+    expect(mockApi.writeSaveData).toHaveBeenCalledTimes(1);
+    expect(mockApi.writeSaveData).toHaveBeenCalledWith({
+      gameKey: 'game-lazy',
+      fileName: 'slots.json',
+      updates: {
+        'slot_0:gold': 250,
+        'slot_1:mp': 99,
+      },
+      options: { allowLargeSaves: true },
+    });
+    expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+    const footerStatus = store.getSnapshot().fileStatus;
+    expect(footerStatus.state === 'loaded' ? footerStatus.allowLargeSaves : false).toBe(true);
+  });
 });

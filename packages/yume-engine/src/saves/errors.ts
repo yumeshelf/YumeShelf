@@ -14,15 +14,29 @@ export type SaveCodecErrorCode =
   | 'PROCESS_EXECUTION_FAILED'
   | 'ES3_KEY_REQUIRED'
   | 'ES3_KEY_INVALID'
-  | 'UNITY_AES_KEY_NOT_FOUND';
+  | 'UNITY_AES_KEY_NOT_FOUND'
+  | 'SAVE_VISIT_LIMIT_EXCEEDED';
+
+export interface SaveVisitLimitMeta {
+  readonly actualVisits: number | null;
+  readonly limitVisits: number;
+}
 
 export class SaveCodecError extends Error {
   readonly code: SaveCodecErrorCode;
+  readonly meta?: SaveVisitLimitMeta;
 
-  constructor(message: string, code: SaveCodecErrorCode, options?: { cause?: unknown }) {
+  constructor(
+    message: string,
+    code: SaveCodecErrorCode,
+    options?: { cause?: unknown; meta?: SaveVisitLimitMeta }
+  ) {
     super(message, options);
     this.name = 'SaveCodecError';
     this.code = code;
+    if (options?.meta !== undefined) {
+      this.meta = options.meta;
+    }
     if (options && 'cause' in options && this.cause === undefined) {
       this.cause = options.cause;
     }
@@ -56,6 +70,40 @@ export function formatSaveTooLargeCodecMessage(
     typeof actualBytes === 'number' && Number.isFinite(actualBytes) && actualBytes >= 0;
   const actualToken = hasActual ? String(Math.trunc(actualBytes)) : 'unknown';
   return `SAVE_TOO_LARGE:${actualToken}:${safeLimit}: ${label} exceeds maximum allowed size (${safeLimit} bytes)`;
+}
+
+const DEFAULT_FALLBACK_VISIT_LIMIT = 100_000;
+const SAVE_VISIT_LIMIT_RE = /SAVE_VISIT_LIMIT_EXCEEDED:(\d+|unknown):(\d+)/;
+
+export function formatSaveVisitLimitError(
+  actualVisits: number | null | undefined,
+  limitVisits: number,
+  label = 'Save schema traversal'
+): string {
+  const safeLimit =
+    typeof limitVisits === 'number' &&
+    Number.isFinite(limitVisits) &&
+    Math.trunc(limitVisits) > 0
+      ? Math.trunc(limitVisits)
+      : DEFAULT_FALLBACK_VISIT_LIMIT;
+  const hasActual =
+    typeof actualVisits === 'number' &&
+    Number.isFinite(actualVisits) &&
+    Math.trunc(actualVisits) >= 0;
+  const actualToken = hasActual ? String(Math.trunc(actualVisits)) : 'unknown';
+  const detail = hasActual ? `${Math.trunc(actualVisits)} > ${safeLimit}` : `> ${safeLimit}`;
+  return `SAVE_VISIT_LIMIT_EXCEEDED:${actualToken}:${safeLimit}: ${label} exceeded maximum node visit limit (${detail} nodes)`;
+}
+
+export function parseSaveVisitLimitError(message: unknown): SaveVisitLimitMeta | null {
+  if (typeof message !== 'string') return null;
+  const match = SAVE_VISIT_LIMIT_RE.exec(message);
+  if (!match) return null;
+  const actualVisits = match[1] === 'unknown' ? null : Number.parseInt(match[1], 10);
+  const limitVisits = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(limitVisits) || limitVisits <= 0) return null;
+  if (actualVisits !== null && !Number.isFinite(actualVisits)) return null;
+  return { actualVisits, limitVisits };
 }
 
 export function isZlibBufferLimitError(err: unknown): boolean {

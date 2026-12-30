@@ -473,4 +473,55 @@ describe('TranslationPipeline', () => {
       assert.equal(store.get('en')?.get(input), `tr:${input}`);
     }
   });
+
+  it('does not cache garbled outputs retaining >= 70% non-Latin source script characters for Latin targets', async () => {
+    const store = new Map<string, Map<string, string>>();
+    const cache: TranslationCache = {
+      async getMany(targetLang, texts) {
+        const langMap = store.get(targetLang);
+        const hits = new Map<string, string>();
+        if (langMap) {
+          for (const t of texts) {
+            if (langMap.has(t)) hits.set(t, langMap.get(t)!);
+          }
+        }
+        return hits;
+      },
+      async setMany(targetLang, entries) {
+        let langMap = store.get(targetLang);
+        if (!langMap) {
+          langMap = new Map();
+          store.set(targetLang, langMap);
+        }
+        for (const [k, v] of entries) langMap.set(k, v);
+      },
+    };
+
+    const provider: TranslationProvider = {
+      id: 'google-gtx',
+      limits: { maxItemsPerBatch: 10, maxCharsPerBatch: 1000, maxItemLength: 200, maxConcurrency: 1, interChunkDelayMs: 0, maxRetries429: 0, maxRetriesTransient: 0 },
+      async translateChunk(texts) {
+        return texts.map((t) => {
+          if (t === '羅慕希亞調教') return '煅慕希亞調教';
+          if (t === '主線-芙勒公主') return 'Main-Princess Feller';
+          if (t === '勇者之劍') return 'Sword of 勇者';
+          return t;
+        });
+      },
+      async testConnection() {
+        return { ok: true, latencyMs: 1 };
+      },
+    };
+
+    const pipeline = new TranslationPipeline({ provider, cache });
+    const res = await pipeline.translateBatch(['羅慕希亞調教', '主線-芙勒公主', '勇者之劍'], {
+      targetLang: 'en',
+    });
+
+    // Returned in-memory for the current response, but garbled CJK must NOT poison the cache
+    assert.equal(res['羅慕希亞調教'], '煅慕希亞調教');
+    assert.equal(store.get('en')?.has('羅慕希亞調教'), false);
+    assert.equal(store.get('en')?.get('主線-芙勒公主'), 'Main-Princess Feller');
+    assert.equal(store.get('en')?.get('勇者之劍'), 'Sword of 勇者');
+  });
 });

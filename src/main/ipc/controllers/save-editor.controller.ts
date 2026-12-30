@@ -17,6 +17,8 @@ import {
 } from '../ingress-guards';
 import type { ControllerIpcOptions } from '../types';
 
+const VALID_TAB_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+
 const ALLOWED_SAVE_OPTIONS = new Set([
     'outerKey',
     'outerIv',
@@ -74,6 +76,13 @@ export class SaveEditorIpcController {
                     }
                 }
                 this.activeLoads.clear();
+                try {
+                    saveEditorService?.evictCachedSave?.();
+                } catch (err: unknown) {
+                    console.warn('[IPC][save-editor] Failed to evict cached saves on before-quit:', {
+                        errorChain: extractRedactedSanitizedCauseChain(err),
+                    });
+                }
             });
             this.beforeQuitBound = true;
         }
@@ -376,6 +385,77 @@ export class SaveEditorIpcController {
                 console.error('[IPC][save-editor:load-data] Failed to load save file:', {
                     gameKey: sanitizeUserPaths(gameKey),
                     fileName: sanitizeUserPaths(fileName),
+                    error: sanitizeAndRedactText(rawMsg),
+                    stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,
+                });
+                throw err;
+            } finally {
+                const currentSet = this.activeLoads.get(key);
+                if (currentSet) {
+                    currentSet.delete(cancelFn);
+                    if (currentSet.size === 0) {
+                        this.activeLoads.delete(key);
+                    }
+                }
+            }
+        });
+
+        ipcRegistrar.handle('save-editor:load-tab', async (_event, payload: unknown) => {
+            const { gameKey, fileName, tabId, options } = isPlainObject(payload) ? payload : {};
+            if (
+                !isValidGameKey(gameKey) ||
+                !isValidFileName(fileName) ||
+                typeof tabId !== 'string' ||
+                !VALID_TAB_ID_REGEX.test(tabId) ||
+                DANGEROUS_RECORD_KEYS.has(tabId) ||
+                tabId === '$type' ||
+                tabId === '_userMappings'
+            ) {
+                console.warn('[IPC][save-editor:load-tab] Invalid payload:', {
+                    gameKey: typeof gameKey === 'string' ? sanitizeUserPaths(gameKey) : typeof gameKey,
+                    fileName: typeof fileName === 'string' ? sanitizeUserPaths(fileName) : typeof fileName,
+                    tabId: typeof tabId === 'string' ? sanitizeUserPaths(tabId) : typeof tabId,
+                });
+                throw new Error('invalid-payload');
+            }
+
+            const key = `${gameKey}:${fileName}`;
+            let cancelled = false;
+            const abortController = new AbortController();
+            const cancelFn = () => {
+                cancelled = true;
+                abortController.abort();
+            };
+            let loadSet = this.activeLoads.get(key);
+            if (!loadSet) {
+                loadSet = new Set();
+                this.activeLoads.set(key, loadSet);
+            }
+            loadSet.add(cancelFn);
+
+            try {
+                const sanitizedOptions = sanitizeSaveOptions(options, { allowPassword: true });
+                const libConfig = await libraryState?.resolveLibraryConfig?.();
+                const allowLarge =
+                    sanitizedOptions.allowLargeSaves === true || libConfig?.autoAllowLargeSaves === true;
+
+                const mergedOptions = {
+                    ...sanitizedOptions,
+                    ...(allowLarge
+                        ? { allowLargeSaves: true, maxBufferSizeBytes: Number.POSITIVE_INFINITY }
+                        : {}),
+                    signal: abortController.signal,
+                    shouldCancel: () => cancelled,
+                };
+
+                return await saveEditorService?.loadSaveTab(gameKey, fileName, tabId, mergedOptions);
+            } catch (err: unknown) {
+                const rawMsg = err instanceof Error ? err.message : String(err);
+                console.error('[IPC][save-editor:load-tab] Failed to load save tab:', {
+                    gameKey: sanitizeUserPaths(gameKey),
+                    fileName: sanitizeUserPaths(fileName),
+                    tabId: sanitizeUserPaths(tabId),
                     error: sanitizeAndRedactText(rawMsg),
                     stack: err instanceof Error && err.stack ? sanitizeAndRedactText(err.stack) : undefined,
                     causeChain: err instanceof Error && err.cause ? extractRedactedSanitizedCauseChain(err.cause) : undefined,

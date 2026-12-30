@@ -1,13 +1,14 @@
-import { SaveCodecError } from '../../errors.js';
+import { formatSaveVisitLimitError, SaveCodecError } from '../../errors.js';
 import { safeLog } from '../../safe-log.js';
 import { inferScalarTargetType, isDangerousKey, isPlainObject } from '../../sanitize.js';
 import {
   applyGenericJsonDelta,
   extractGenericJsonSchema,
-  MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
 } from '../generic-json.js';
 import type {
   EngineLogger,
+  GenericJsonDeltaOptions,
   JsonDialectExtractContext,
   JsonSchemaDeltaEntry,
   JsonSchemaDialect,
@@ -277,6 +278,7 @@ function hasRecognizedFungusValueSlot(item: Record<string, unknown>): boolean {
 function isFungusVariableArray(
   value: unknown[],
   visitState: { visits: number },
+  maxNodeVisits: number,
   shouldCancel?: () => boolean
 ): boolean {
   if (value.length === 0) {
@@ -287,10 +289,15 @@ function isFungusVariableArray(
       throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
     }
     visitState.visits += 1;
-    if (visitState.visits > MAX_GENERIC_JSON_VISITS) {
+    if (visitState.visits > maxNodeVisits) {
       throw new SaveCodecError(
-        'Fungus schema validation exceeded maximum node visit limit',
-        'PARSE_FAILED'
+        formatSaveVisitLimitError(
+          visitState.visits,
+          maxNodeVisits,
+          'Fungus schema validation'
+        ),
+        'SAVE_VISIT_LIMIT_EXCEEDED',
+        { meta: { actualVisits: visitState.visits, limitVisits: maxNodeVisits } }
       );
     }
     if (!Object.hasOwn(value, i)) {
@@ -315,12 +322,14 @@ function isFungusVariableArray(
 
 function partitionFungusRoot(
   root: Record<string, unknown>,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
+  options?: GenericJsonDeltaOptions
 ): FungusRootPartition {
   const matchedTableKeys = new Set<string>();
   const rootScalarKeys: string[] = [];
   const ownedRootKeys = new Set<string>();
   const visitState = { visits: 0 };
+  const maxNodeVisits = resolveMaxGenericJsonVisits(options);
 
   for (const propKey of Object.keys(root)) {
     if (shouldCancel?.()) {
@@ -335,7 +344,7 @@ function partitionFungusRoot(
     }
     const val = root[propKey];
     if (Array.isArray(val)) {
-      if (isFungusVariableArray(val, visitState, shouldCancel)) {
+      if (isFungusVariableArray(val, visitState, maxNodeVisits, shouldCancel)) {
         matchedTableKeys.add(propKey);
         ownedRootKeys.add(propKey);
       }
@@ -361,18 +370,21 @@ function extractFungusTypedVariables(
     return;
   }
 
+  const maxNodeVisits = resolveMaxGenericJsonVisits(ctx);
   const { matchedTableKeys, rootScalarKeys, ownedRootKeys } = partitionFungusRoot(
     root,
-    ctx.shouldCancel
+    ctx.shouldCancel,
+    { maxNodeVisits, allowLargeSaves: ctx.allowLargeSaves }
   );
 
   let visits = 0;
   const bumpVisits = (): void => {
     visits += 1;
-    if (visits > MAX_GENERIC_JSON_VISITS) {
+    if (visits > maxNodeVisits) {
       throw new SaveCodecError(
-        'Fungus schema extraction exceeded maximum node visit limit',
-        'PARSE_FAILED'
+        formatSaveVisitLimitError(visits, maxNodeVisits, 'Fungus schema extraction'),
+        'SAVE_VISIT_LIMIT_EXCEEDED',
+        { meta: { actualVisits: visits, limitVisits: maxNodeVisits } }
       );
     }
   };
@@ -541,6 +553,8 @@ function extractFungusTypedVariables(
     excludedRootKeys: ownedRootKeys,
     reservedTabIds,
     initialVisits: visits,
+    maxNodeVisits,
+    allowLargeSaves: ctx.allowLargeSaves,
   });
 }
 
@@ -759,8 +773,10 @@ function applyFungusRecordMutation(
 function applyFungusTypedVariableDeltas(
   root: Record<string, unknown>,
   entries: readonly JsonSchemaDeltaEntry[],
-  logger?: EngineLogger
+  logger?: EngineLogger,
+  options?: GenericJsonDeltaOptions
 ): void {
+  const maxNodeVisits = resolveMaxGenericJsonVisits(options);
   if (!isPlainObject(root)) {
     if (logger) {
       safeLog(
@@ -831,7 +847,10 @@ function applyFungusTypedVariableDeltas(
   let rootPartition: FungusRootPartition | null = null;
   const getRootPartition = (): FungusRootPartition => {
     if (!rootPartition) {
-      rootPartition = partitionFungusRoot(root);
+      rootPartition = partitionFungusRoot(root, undefined, {
+        maxNodeVisits,
+        allowLargeSaves: options?.allowLargeSaves,
+      });
     }
     return rootPartition;
   };
@@ -862,10 +881,15 @@ function applyFungusTypedVariableDeltas(
 
       for (let i = 0; i < records.length; i += 1) {
         scanVisits += 1;
-        if (scanVisits > MAX_GENERIC_JSON_VISITS) {
+        if (scanVisits > maxNodeVisits) {
           throw new SaveCodecError(
-            'Fungus delta indexing exceeded maximum node visit limit',
-            'PARSE_FAILED'
+            formatSaveVisitLimitError(
+              scanVisits,
+              maxNodeVisits,
+              'Fungus delta indexing'
+            ),
+            'SAVE_VISIT_LIMIT_EXCEEDED',
+            { meta: { actualVisits: scanVisits, limitVisits: maxNodeVisits } }
           );
         }
         const record = records[i];
@@ -924,10 +948,15 @@ function applyFungusTypedVariableDeltas(
 
       for (let i = 0; i < records.length; i += 1) {
         scanVisits += 1;
-        if (scanVisits > MAX_GENERIC_JSON_VISITS) {
+        if (scanVisits > maxNodeVisits) {
           throw new SaveCodecError(
-            'Fungus delta tab resolution exceeded maximum node visit limit',
-            'PARSE_FAILED'
+            formatSaveVisitLimitError(
+              scanVisits,
+              maxNodeVisits,
+              'Fungus delta tab resolution'
+            ),
+            'SAVE_VISIT_LIMIT_EXCEEDED',
+            { meta: { actualVisits: scanVisits, limitVisits: maxNodeVisits } }
           );
         }
         const record = records[i];
@@ -1060,10 +1089,15 @@ function applyFungusTypedVariableDeltas(
 
             for (let i = 0; i < records.length; i += 1) {
               scanVisits += 1;
-              if (scanVisits > MAX_GENERIC_JSON_VISITS) {
+              if (scanVisits > maxNodeVisits) {
                 throw new SaveCodecError(
-                  'Fungus delta scan exceeded maximum node visit limit',
-                  'PARSE_FAILED'
+                  formatSaveVisitLimitError(
+                    scanVisits,
+                    maxNodeVisits,
+                    'Fungus delta scan'
+                  ),
+                  'SAVE_VISIT_LIMIT_EXCEEDED',
+                  { meta: { actualVisits: scanVisits, limitVisits: maxNodeVisits } }
                 );
               }
               const record = records[i];
@@ -1103,20 +1137,30 @@ function applyFungusTypedVariableDeltas(
     }
 
     // Step 4: Scoped sibling delegation
+    const mergedExcludedRootKeys = options?.excludedRootKeys
+      ? new Set<string>([...ownedRootKeys, ...options.excludedRootKeys])
+      : ownedRootKeys;
+    const baseReservedTabIds = tabId.startsWith('flow_') ? ensureReservedTabIds() : BASE_RESERVED_TABS;
+    const mergedReservedTabIds = options?.reservedTabIds
+      ? new Set<string>([...baseReservedTabIds, ...options.reservedTabIds])
+      : baseReservedTabIds;
     applyGenericJsonDelta(root, tabId, key, rawVal, logger, {
-      excludedRootKeys: ownedRootKeys,
-      reservedTabIds: tabId.startsWith('flow_') ? ensureReservedTabIds() : BASE_RESERVED_TABS,
+      excludedRootKeys: mergedExcludedRootKeys,
+      reservedTabIds: mergedReservedTabIds,
+      maxNodeVisits,
+      allowLargeSaves: options?.allowLargeSaves,
+      ...(options?.slotDescriptors ? { slotDescriptors: options.slotDescriptors } : {}),
     });
   }
 }
 
 export const FungusTypedVariablesDialect: JsonSchemaDialect = Object.freeze({
   id: 'fungus-typed-variables',
-  match(root: Record<string, unknown>): boolean {
+  match(root: Record<string, unknown>, options?: GenericJsonDeltaOptions): boolean {
     if (!isPlainObject(root)) {
       return false;
     }
-    return partitionFungusRoot(root).matchedTableKeys.size > 0;
+    return partitionFungusRoot(root, undefined, options).matchedTableKeys.size > 0;
   },
   extract(root: Record<string, unknown>, ctx: JsonDialectExtractContext): void {
     extractFungusTypedVariables(root, ctx);
@@ -1126,15 +1170,17 @@ export const FungusTypedVariablesDialect: JsonSchemaDialect = Object.freeze({
     tabId: string,
     key: string,
     rawVal: unknown,
-    logger?: EngineLogger
+    logger?: EngineLogger,
+    options?: GenericJsonDeltaOptions
   ): void {
-    applyFungusTypedVariableDeltas(root, [{ tabId, key, rawVal }], logger);
+    applyFungusTypedVariableDeltas(root, [{ tabId, key, rawVal }], logger, options);
   },
   applyDeltas(
     root: Record<string, unknown>,
     entries: readonly JsonSchemaDeltaEntry[],
-    logger?: EngineLogger
+    logger?: EngineLogger,
+    options?: GenericJsonDeltaOptions
   ): void {
-    applyFungusTypedVariableDeltas(root, entries, logger);
+    applyFungusTypedVariableDeltas(root, entries, logger, options);
   },
 });

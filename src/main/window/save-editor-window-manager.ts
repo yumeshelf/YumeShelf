@@ -9,12 +9,15 @@ import {
 } from '../ipc/error-serializer';
 import { isValidGameKey } from '../ipc/ingress-guards';
 import type { ControllerIpcOptions } from '../ipc/types';
+import type { SaveEditorService } from '../save-editor';
 import { attachWindowNavigationGuard } from './navigation-guard';
 
 export type SaveEditorWindowManagerOptions = Pick<
     ControllerIpcOptions,
     'ipcRegistrar' | 'app' | 'browserWindow' | 'dialog' | 'shell' | 'paths' | 'platform'
->;
+> & {
+    readonly saveEditorService?: Pick<SaveEditorService, 'evictCachedSave'>;
+};
 
 export interface SaveEditorWindowManager {
     registerHandlers(): void;
@@ -29,6 +32,18 @@ export function createSaveEditorWindowManager(
     const openWindows = new Map<string, BrowserWindow>();
     let isQuitting = false;
     let beforeQuitBound = false;
+
+    const evictGameCache = (gameKey: string): void => {
+        try {
+            options.saveEditorService?.evictCachedSave?.(gameKey);
+        } catch (evictErr: unknown) {
+            console.warn('[save-editor] Non-fatal error evicting cached save for window:', {
+                gameKey: sanitizeAndRedactText(gameKey),
+                error: sanitizeAndRedactText(evictErr instanceof Error ? evictErr.message : String(evictErr)),
+                stack: evictErr instanceof Error && evictErr.stack ? sanitizeAndRedactText(evictErr.stack) : undefined,
+            });
+        }
+    };
 
     const getWindow = (gameKey: string): BrowserWindow | undefined => {
         const win = openWindows.get(gameKey);
@@ -82,6 +97,7 @@ export function createSaveEditorWindowManager(
         saveEditorWin.on?.('closed', () => {
             if (openWindows.get(normalizedGameKey) === saveEditorWin) {
                 openWindows.delete(normalizedGameKey);
+                evictGameCache(normalizedGameKey);
             }
         });
 
@@ -93,6 +109,7 @@ export function createSaveEditorWindowManager(
             console.error(`[save-editor] ${message}`);
             if (openWindows.get(normalizedGameKey) === saveEditorWin) {
                 openWindows.delete(normalizedGameKey);
+                evictGameCache(normalizedGameKey);
             }
             try {
                 if (!saveEditorWin.isDestroyed()) {

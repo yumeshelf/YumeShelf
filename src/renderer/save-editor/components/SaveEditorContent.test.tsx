@@ -1773,5 +1773,121 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
       expect(document.activeElement).toBe(contentEl);
       expect(screen.getByRole('textbox', { name: 'Gold' })).toBeInTheDocument();
     });
+
+    it('renders visit-limit recovery prompt on SAVE_VISIT_LIMIT_EXCEEDED (including verbatim unknown copy for actualVisits === null) and forwards allowLargeSaves: true on Proceed anyway', async () => {
+      const store = createSaveEditorStore('game-visit');
+      const onRetryLoad = vi.fn();
+      const updateLibraryConfig = vi.fn().mockResolvedValue({ autoAllowLargeSaves: true });
+      const mockApi = { updateLibraryConfig } as any;
+
+      render(
+        <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+          <SaveEditorContent onRetryLoad={onRetryLoad} />
+        </SaveEditorStoreProvider>
+      );
+
+      act(() => {
+        store.setFileError('multi-slot.json', 'Visit limit exceeded', {
+          code: 'SAVE_VISIT_LIMIT_EXCEEDED',
+          meta: { actualVisits: 154_727, limitVisits: 100_000 },
+        });
+      });
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveClass('save-editor-large-file-state');
+      expect(alert.textContent).toContain('Large Save Structure (>100,000 nodes)');
+      expect(alert.textContent).toContain((154_727).toLocaleString());
+      expect(alert.textContent).toContain((100_000).toLocaleString());
+      expect(alert.textContent).toContain('Always allow large saves from now on');
+
+      // actualVisits === null must render save_editor_visit_limit_desc_unknown verbatim with no null/NaN
+      act(() => {
+        store.setFileError('multi-slot.json', 'Visit limit exceeded', {
+          code: 'SAVE_VISIT_LIMIT_EXCEEDED',
+          meta: { actualVisits: null, limitVisits: 100_000 },
+        });
+      });
+      const unknownDesc = screen.getByRole('alert').querySelector('.save-editor-large-file-desc');
+      expect(unknownDesc?.textContent).toBe('This save file exceeds the node safety limit.');
+      expect(unknownDesc?.textContent).not.toMatch(/null|NaN/i);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }));
+      });
+      expect(updateLibraryConfig).not.toHaveBeenCalled();
+      expect(onRetryLoad).toHaveBeenCalledWith('multi-slot.json', { allowLargeSaves: true });
+
+      fireEvent.click(screen.getByRole('checkbox'));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }));
+      });
+      expect(updateLibraryConfig).toHaveBeenCalledWith({ autoAllowLargeSaves: true });
+      expect(onRetryLoad).toHaveBeenLastCalledWith('multi-slot.json', { allowLargeSaves: true });
+    });
+
+    it('renders inline tab loading indicator and recoverable tab error with Retry button', async () => {
+      const store = createSaveEditorStore('game-lazy');
+      store.setFileLoaded({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        strategy: 'json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'slot_0', label: 'Slot 1', count: 0, loaded: true },
+          { id: 'slot_1', label: 'Slot 2', count: undefined, loaded: false },
+        ],
+        fields: [],
+      });
+
+      const loadSaveTab = vi.fn().mockResolvedValueOnce({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        tabId: 'slot_1',
+        fields: [
+          { id: 'slot_1:hp', tabId: 'slot_1', key: 'hp', label: 'Hero HP', value: 120, type: 'number' },
+        ],
+        count: 1,
+      });
+      const mockApi = { loadSaveTab } as unknown as ElectronAPI;
+
+      render(
+        <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+          <SaveEditorContent />
+        </SaveEditorStoreProvider>
+      );
+
+      act(() => {
+        store.setActiveTab('slot_1');
+        store.setTabLoading('slot_1', 'slots.json');
+      });
+      expect(screen.getByRole('status').textContent).toContain('Loading tab...');
+
+      act(() => {
+        store.setTabError('slot_1', 'IPC read failed', 'slots.json');
+      });
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain('Failed to load tab: IPC read failed');
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(loadSaveTab).toHaveBeenCalledWith({
+        gameKey: 'game-lazy',
+        fileName: 'slots.json',
+        tabId: 'slot_1',
+      });
+      expect(store.getSnapshot().tabLoadStates.get('slot_1')).toEqual({ status: 'loaded' });
+      expect(store.getSnapshot().pristineFieldsById.get('slot_1:hp')?.value).toBe(120);
+
+      // Bulk loading empty view shows progress instead of empty-state message
+      act(() => {
+        store.setActiveTab('slot_0');
+        store.setBulkLoadState({ status: 'loading', loadedCount: 1, totalCount: 3 });
+      });
+      expect(screen.getByRole('status').textContent).toContain('Loading tabs (1/3)...');
+    });
   });
 });

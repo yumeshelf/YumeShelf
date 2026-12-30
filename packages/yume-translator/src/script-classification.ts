@@ -50,25 +50,62 @@ export function classifyScriptBucket(text: string): ScriptBucket {
   return 'latin-other';
 }
 
+const BUCKET_SCRIPT_GLOBAL_RE: Readonly<Record<Exclude<ScriptBucket, 'latin-other'>, RegExp>> = {
+  'ja-kana': /[\u3040-\u309F\u30A0-\u30FF\uFF66-\uFF9F]/g,
+  ko: /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/g,
+  'cjk-han': /[\u3400-\u4DBF\u4E00-\u9FFF]/g,
+  cyrillic: /[\u0400-\u04FF]/g,
+  arabic: /[\u0600-\u06FF]/g,
+  thai: /[\u0E00-\u0E7F]/g,
+  hebrew: /[\u0590-\u05FF]/g,
+  greek: /[\u0370-\u03FF]/g,
+  devanagari: /[\u0900-\u097F]/g,
+};
+
+function countScriptChars(text: string, bucket: Exclude<ScriptBucket, 'latin-other'>): number {
+  const re = BUCKET_SCRIPT_GLOBAL_RE[bucket];
+  const matches = text.match(re);
+  return matches ? matches.length : 0;
+}
+
+const LATIN_LETTER_GLOBAL_RE = /[A-Za-z]/g;
+
+function countLatinLetters(text: string): number {
+  const matches = text.match(LATIN_LETTER_GLOBAL_RE);
+  return matches ? matches.length : 0;
+}
+
 /**
  * Returns true when a translation result is identical to the source text (`source === translated`)
- * while containing a non-Latin script that is not native to `targetLang`.
- * Such responses indicate an untranslated no-op (e.g., misdetected source language)
- * and must not be persisted into translation caches.
+ * OR retains nearly all non-Latin source-script characters (>= 3 chars and >= 70% retention)
+ * without introducing any new Latin letters while targeting a language that does not natively
+ * use the source script. Such responses indicate an untranslated or garbled no-op and must not
+ * be persisted into caches.
  */
 export function isSuspiciousIdentityTranslation(
   source: string,
   translated: string,
   targetLang: string
 ): boolean {
-  if (source !== translated) {
-    return false;
-  }
   const bucket = classifyScriptBucket(source);
   if (bucket === 'latin-other') {
     return false;
   }
   const baseLang = targetLang.trim().toLowerCase().split(/[-_]/)[0] || '';
   const nativeTargets = NATIVE_TARGET_LANGS_BY_BUCKET[bucket];
-  return !nativeTargets.has(baseLang);
+  if (nativeTargets.has(baseLang)) {
+    return false;
+  }
+  if (source === translated) {
+    return true;
+  }
+  const sourceCount = countScriptChars(source, bucket);
+  if (sourceCount < 3) {
+    return false;
+  }
+  const translatedCount = countScriptChars(translated, bucket);
+  if (translatedCount < 3 || translatedCount / sourceCount < 0.7) {
+    return false;
+  }
+  return countLatinLetters(translated) <= countLatinLetters(source);
 }

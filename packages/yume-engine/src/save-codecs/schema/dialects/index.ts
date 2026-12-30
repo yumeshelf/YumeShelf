@@ -1,4 +1,4 @@
-import type { EngineLogger, JsonSchemaDialect } from '../../../types.js';
+import type { EngineLogger, GenericJsonDeltaOptions, JsonSchemaDialect } from '../../../types.js';
 import { safeLog } from '../../safe-log.js';
 import { isPlainObject } from '../../sanitize.js';
 import { GenericJsonDialect } from './generic-json-dialect.js';
@@ -26,7 +26,8 @@ export function readSafeDialectId(dialect: unknown): string | undefined {
 export function resolveJsonSchemaDialect(
   root: unknown,
   dialects?: readonly JsonSchemaDialect[],
-  logger?: EngineLogger
+  logger?: EngineLogger,
+  options?: GenericJsonDeltaOptions
 ): JsonSchemaDialect {
   if (!isPlainObject(root)) {
     return GenericJsonDialect;
@@ -91,7 +92,7 @@ export function resolveJsonSchemaDialect(
       }
       continue;
     }
-    if (dialect.match(root)) {
+    if (dialect.match(root, options)) {
       return dialect;
     }
   }

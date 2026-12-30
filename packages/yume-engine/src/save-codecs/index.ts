@@ -38,6 +38,7 @@ import {
 import { parseSaveUpdateKey } from './update-key.js';
 import type {
   CanonicalSaveStrategy,
+  GenericJsonDeltaOptions,
   JsonSchemaDeltaEntry,
   JsonSchemaDialect,
   SaveCodecContext,
@@ -45,7 +46,7 @@ import type {
   SaveUpdatesPayload,
   SupportedSaveStrategy,
 } from '../types.js';
-import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
+import { extractSaveSchema, safeLog, resolveMetadataLabel, TAB_LABELS, createSaveFieldCollector } from './schema/index.js';
 import {
   FungusTypedVariablesDialect,
   GenericJsonDialect,
@@ -53,7 +54,18 @@ import {
   readSafeDialectId,
   resolveJsonSchemaDialect,
 } from './schema/dialects/index.js';
-import { applyGenericJsonDelta, extractGenericJsonSchema } from './schema/generic-json.js';
+import {
+  applyGenericJsonDelta,
+  decodeSlotTabId,
+  discoverGenericJsonTabs,
+  encodeSlotRootKey,
+  extractGenericJsonSchema,
+  extractGenericJsonTab,
+  isOversizedOpaqueBlob,
+  LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
+  MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
+} from './schema/generic-json.js';
 import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
 import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
@@ -148,12 +160,22 @@ export {
   extractSaveSchema,
   safeLog,
   resolveMetadataLabel,
+  TAB_LABELS,
+  createSaveFieldCollector,
   JSON_SCHEMA_DIALECTS,
   resolveJsonSchemaDialect,
   FungusTypedVariablesDialect,
   GenericJsonDialect,
   extractGenericJsonSchema,
+  discoverGenericJsonTabs,
+  extractGenericJsonTab,
+  encodeSlotRootKey,
+  decodeSlotTabId,
   applyGenericJsonDelta,
+  isOversizedOpaqueBlob,
+  MAX_GENERIC_JSON_VISITS,
+  LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
 };
 export { normalizeSaveEngineFamily } from './engine-family.js';
 export type {
@@ -164,6 +186,7 @@ export type {
   JsonSchemaDialect,
   GenericJsonExtractOptions,
   GenericJsonDeltaOptions,
+  SlotDescriptor,
   SaveEngineFamily,
 } from '../types.js';
 export {
@@ -995,9 +1018,44 @@ export async function applySaveUpdates(
     throw new SaveCodecError('Decoded save payload is not a plain object', 'PARSE_FAILED');
   }
 
-  const jsonDialect = isJsonDialectStrategy(effectiveStrategy)
-    ? resolveJsonSchemaDialect(decoded, snapshotDialects, options?.logger)
+  const isJsonDialect = isJsonDialectStrategy(effectiveStrategy);
+  const maxNodeVisits = isJsonDialect ? resolveMaxGenericJsonVisits(options) : undefined;
+  let jsonDialectOptions: GenericJsonDeltaOptions | undefined =
+    maxNodeVisits !== undefined
+      ? {
+          maxNodeVisits,
+          ...(options?.allowLargeSaves !== undefined
+            ? { allowLargeSaves: options.allowLargeSaves }
+            : {}),
+          ...(options?.slotDescriptors ? { slotDescriptors: options.slotDescriptors } : {}),
+        }
+      : undefined;
+  const jsonDialect = isJsonDialect
+    ? resolveJsonSchemaDialect(decoded, snapshotDialects, options?.logger, jsonDialectOptions)
     : undefined;
+  if (
+    jsonDialect &&
+    jsonDialectOptions &&
+    !options?.slotDescriptors
+  ) {
+    let targetsSyntheticSlot = false;
+    for (const qualifiedKey of Object.keys(updates)) {
+      const parsed = parseSaveUpdateKey(qualifiedKey);
+      if (parsed && parsed.tabId.startsWith('slot_')) {
+        targetsSyntheticSlot = true;
+        break;
+      }
+    }
+    if (targetsSyntheticSlot && readSafeDialectId(jsonDialect) === 'generic-json') {
+      const discovered = discoverGenericJsonTabs(decoded as Record<string, unknown>);
+      if (discovered.slotDescriptors.size > 0) {
+        jsonDialectOptions = {
+          ...jsonDialectOptions,
+          slotDescriptors: discovered.slotDescriptors,
+        };
+      }
+    }
+  }
   const rawApplyDeltas = jsonDialect?.applyDeltas;
   const useBatchApplyDeltas = typeof rawApplyDeltas === 'function';
   if (jsonDialect && rawApplyDeltas !== undefined && !useBatchApplyDeltas && options?.logger) {
@@ -1189,7 +1247,8 @@ export async function applySaveUpdates(
               tabId,
               key,
               rawVal,
-              options?.logger
+              options?.logger,
+              jsonDialectOptions
             );
           }
         }
@@ -1218,7 +1277,8 @@ export async function applySaveUpdates(
       jsonDialect,
       decoded as Record<string, unknown>,
       jsonDeltaEntries,
-      options?.logger
+      options?.logger,
+      jsonDialectOptions
     );
   }
 

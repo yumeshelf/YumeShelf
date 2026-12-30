@@ -1552,5 +1552,90 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 errSpy.mockRestore();
             }
         });
+
+        it('save-editor:load-tab validates tabId ingress, strips slotDescriptors and maxNodeVisits, forwards autoAllowLargeSaves, and before-quit evicts all caches', async () => {
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            try {
+                const loadSaveTab = vi.fn(async (_g: string, _f: string, tabId: string, _opts?: Record<string, unknown>) => ({
+                    gameKey: 'g1',
+                    fileName: 'slot1.json',
+                    tabId,
+                    fields: [],
+                    count: 0,
+                }));
+                const evictCachedSave = vi.fn();
+                const { handlers, mockApp } = createIpcHarness({
+                    libraryState: {
+                        resolveLibraryConfig: vi.fn(async () => ({ autoAllowLargeSaves: true })),
+                    },
+                    saveEditorService: {
+                        loadSaveTab,
+                        evictCachedSave,
+                    },
+                });
+                const handler = handlers.get('save-editor:load-tab')!;
+
+                for (const badTabId of [
+                    '',
+                    'bad:colon',
+                    'bad space',
+                    '../etc',
+                    '__proto__',
+                    'constructor',
+                    'prototype',
+                    '$type',
+                    '_userMappings',
+                    null,
+                    123,
+                ]) {
+                    await expect(
+                        handler({}, { gameKey: 'g1', fileName: 'slot1.json', tabId: badTabId })
+                    ).rejects.toThrow('invalid-payload');
+                }
+                expect(loadSaveTab).not.toHaveBeenCalled();
+
+                const res = await handler(
+                    {},
+                    {
+                        gameKey: 'g1',
+                        fileName: 'slot1.json',
+                        tabId: 'slot_save_1',
+                        options: {
+                            slotDescriptors: new Map([['forged', { rootKey: 'x', index: 0 }]]),
+                            maxNodeVisits: 999_999_999,
+                            allowLargeSaves: false,
+                        },
+                    }
+                );
+                expect(res).toEqual({
+                    gameKey: 'g1',
+                    fileName: 'slot1.json',
+                    tabId: 'slot_save_1',
+                    fields: [],
+                    count: 0,
+                });
+                expect(loadSaveTab).toHaveBeenCalledTimes(1);
+                const forwardedOpts = loadSaveTab.mock.calls[0][3] as Record<string, unknown>;
+                expect(forwardedOpts.slotDescriptors).toBeUndefined();
+                expect(forwardedOpts.maxNodeVisits).toBeUndefined();
+                expect(forwardedOpts.allowLargeSaves).toBe(true);
+
+                // before-quit evicts all caches with zero arguments
+                mockApp.emit('before-quit');
+                expect(evictCachedSave).toHaveBeenCalledTimes(1);
+                expect(evictCachedSave).toHaveBeenCalledWith();
+
+                // Throwing evictCachedSave on before-quit is caught and logged sanitized
+                evictCachedSave.mockImplementationOnce(() => {
+                    throw new Error('quit evict failed C:\\Users\\alice\\x');
+                });
+                expect(() => mockApp.emit('before-quit')).not.toThrow();
+                expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('alice');
+            } finally {
+                warnSpy.mockRestore();
+                errSpy.mockRestore();
+            }
+        });
     });
 });

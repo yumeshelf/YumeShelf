@@ -4,13 +4,15 @@ import {
   isPlainObject,
   normalizeScalarValue,
 } from '../sanitize.js';
-import { SaveCodecError } from '../errors.js';
+import { formatSaveVisitLimitError, SaveCodecError } from '../errors.js';
 import { safeLog } from '../safe-log.js';
 import type {
   AddSaveFieldFn,
   EngineLogger,
   GenericJsonDeltaOptions,
   GenericJsonExtractOptions,
+  SaveTabDto,
+  SlotDescriptor,
 } from '../../types.js';
 
 export const GENERIC_JSON_RESERVED_ROOT_KEYS = new Set([
@@ -27,12 +29,567 @@ export const GENERIC_JSON_RESERVED_ROOT_KEYS = new Set([
 
 export const MAX_GENERIC_JSON_DEPTH = 64;
 export const MAX_GENERIC_JSON_VISITS = 100_000;
+export const LARGE_SAVE_MAX_GENERIC_JSON_VISITS = 1_000_000;
+
+const OPAQUE_BLOB_MIN_LENGTH = 4_096;
+const DATA_URI_IMAGE_BASE64_REGEX = /^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=_-]+$/;
+const BASE64_LIKE_PAYLOAD_REGEX = /^[A-Za-z0-9+/=_-]+$/;
 
 const VALID_TAB_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const CANONICAL_ARRAY_INDEX_REGEX = /^(0|[1-9]\d*)$/;
+const SLOT_TAB_PREFIX = 'slot_';
+const LAZY_TAB_ESTIMATED_NODE_THRESHOLD = 10_000;
+
+const BUILTIN_GENERIC_TAB_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  variables: 'Variables',
+  switches: 'Switches',
+  party: 'Party',
+  'save-info': 'Save Info',
+  system: 'System',
+  items: 'Items',
+  weapons: 'Weapons',
+  armors: 'Armors',
+});
+
+function isVerbatimSlotRootChar(codeUnit: number): boolean {
+  return (
+    (codeUnit >= 0x30 && codeUnit <= 0x39) || // 0-9
+    (codeUnit >= 0x41 && codeUnit <= 0x5a) || // A-Z
+    (codeUnit >= 0x61 && codeUnit <= 0x7a) || // a-z
+    codeUnit === 0x2d // -
+  );
+}
+
+function isLowerHexChar(codeUnit: number): boolean {
+  return (
+    (codeUnit >= 0x30 && codeUnit <= 0x39) ||
+    (codeUnit >= 0x61 && codeUnit <= 0x66)
+  );
+}
+
+/**
+ * Encodes a root property name into a canonical token matching `[a-zA-Z0-9_-]*`:
+ * - `_` -> `__`
+ * - `[a-zA-Z0-9-]` -> verbatim
+ * - codeUnit <= 0xFF -> `_XX` (canonical lowercase hex)
+ * - codeUnit > 0xFF -> `_uXXXX` (canonical lowercase hex)
+ */
+export function encodeSlotRootKey(rootKey: string): string {
+  let encoded = '';
+  for (let i = 0; i < rootKey.length; i += 1) {
+    const code = rootKey.charCodeAt(i);
+    if (code === 0x5f) {
+      encoded += '__';
+    } else if (isVerbatimSlotRootChar(code)) {
+      encoded += rootKey[i];
+    } else if (code <= 0xff) {
+      encoded += `_${code.toString(16).padStart(2, '0')}`;
+    } else {
+      encoded += `_u${code.toString(16).padStart(4, '0')}`;
+    }
+  }
+  return encoded;
+}
+
+/**
+ * Decodes a synthetic slot tab ID (`slot_<encodedRootKey>_<index>`) right-anchored
+ * via `lastIndexOf('_')`, enforcing canonical lowercase hex escapes and non-negative
+ * canonical array index syntax.
+ */
+export function decodeSlotTabId(tabId: string): SlotDescriptor | null {
+  if (typeof tabId !== 'string' || !tabId.startsWith(SLOT_TAB_PREFIX) || !VALID_TAB_ID_REGEX.test(tabId)) {
+    return null;
+  }
+  const lastUnderscore = tabId.lastIndexOf('_');
+  if (lastUnderscore <= SLOT_TAB_PREFIX.length) {
+    return null;
+  }
+  const rawIndex = tabId.slice(lastUnderscore + 1);
+  if (!CANONICAL_ARRAY_INDEX_REGEX.test(rawIndex)) {
+    return null;
+  }
+  const index = Number.parseInt(rawIndex, 10);
+  if (!Number.isSafeInteger(index) || index < 0) {
+    return null;
+  }
+
+  const encodedRoot = tabId.slice(SLOT_TAB_PREFIX.length, lastUnderscore);
+  let rootKey = '';
+  let i = 0;
+  while (i < encodedRoot.length) {
+    const ch = encodedRoot[i];
+    const code = encodedRoot.charCodeAt(i);
+    if (ch === '_') {
+      if (i + 1 >= encodedRoot.length) {
+        return null;
+      }
+      const next = encodedRoot[i + 1];
+      if (next === '_') {
+        rootKey += '_';
+        i += 2;
+        continue;
+      }
+      if (next === 'u') {
+        if (i + 6 > encodedRoot.length) {
+          return null;
+        }
+        const hex = encodedRoot.slice(i + 2, i + 6);
+        for (let h = 0; h < 4; h += 1) {
+          if (!isLowerHexChar(hex.charCodeAt(h))) {
+            return null;
+          }
+        }
+        const decodedCode = Number.parseInt(hex, 16);
+        if (decodedCode <= 0xff) {
+          return null;
+        }
+        rootKey += String.fromCharCode(decodedCode);
+        i += 6;
+        continue;
+      }
+      if (i + 3 > encodedRoot.length) {
+        return null;
+      }
+      const hex = encodedRoot.slice(i + 1, i + 3);
+      if (!isLowerHexChar(hex.charCodeAt(0)) || !isLowerHexChar(hex.charCodeAt(1))) {
+        return null;
+      }
+      const decodedCode = Number.parseInt(hex, 16);
+      if (decodedCode === 0x5f || isVerbatimSlotRootChar(decodedCode)) {
+        return null;
+      }
+      rootKey += String.fromCharCode(decodedCode);
+      i += 3;
+      continue;
+    }
+    if (isVerbatimSlotRootChar(code)) {
+      rootKey += ch;
+      i += 1;
+      continue;
+    }
+    return null;
+  }
+
+  if (!rootKey || isDangerousKey(rootKey)) {
+    return null;
+  }
+  return { rootKey, index };
+}
+
+function getSplittableContainerIndices(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length < 2) {
+    return null;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const elem = value[i];
+    if (isContainer(elem)) {
+      indices.push(i);
+    } else if (elem !== null && elem !== undefined) {
+      // Keep mixed primitive+container arrays intact inside a single tab.
+      return null;
+    }
+  }
+  return indices.length >= 2 ? indices : null;
+}
+
+function estimateBoundedNodeCount(
+  root: Record<string, unknown>,
+  excludedRootKeys: ReadonlySet<string> | undefined,
+  limit: number
+): number {
+  let count = 0;
+  const active = new WeakSet<object>();
+  const stack: Array<{ node: Record<string, unknown> | unknown[]; depth: number }> = [
+    { node: root, depth: 0 },
+  ];
+  active.add(root);
+
+  while (stack.length > 0 && count < limit) {
+    const frame = stack.pop()!;
+    const { node, depth } = frame;
+    if (depth > MAX_GENERIC_JSON_DEPTH) {
+      continue;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        count += 1;
+        if (count >= limit) return count;
+        const child = node[i];
+        if (isContainer(child) && !active.has(child)) {
+          active.add(child);
+          stack.push({ node: child, depth: depth + 1 });
+        }
+      }
+      continue;
+    }
+    const keys = Object.keys(node);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (isDangerousKey(k)) continue;
+      if (depth === 0 && (k === '$type' || k === '_userMappings' || excludedRootKeys?.has(k))) {
+        continue;
+      }
+      count += 1;
+      if (count >= limit) return count;
+      const child = node[k];
+      if (isContainer(child) && !active.has(child)) {
+        active.add(child);
+        stack.push({ node: child, depth: depth + 1 });
+      }
+    }
+  }
+  return count;
+}
+
+export interface DiscoverGenericJsonTabsOptions {
+  readonly reservedTabIds?: ReadonlySet<string>;
+  readonly excludedRootKeys?: ReadonlySet<string>;
+  /** Minimum bounded node estimate required to split a top-level array into per-slot tabs (defaults to 10_000). */
+  readonly minArrayNodeCount?: number;
+}
+
+export interface DiscoverGenericJsonTabsResult {
+  readonly tabs: SaveTabDto[];
+  readonly slotDescriptors: Map<string, SlotDescriptor>;
+  readonly shouldUseLazyTabs: boolean;
+}
+
+export function discoverGenericJsonTabs(
+  rawData: Record<string, unknown>,
+  options?: DiscoverGenericJsonTabsOptions
+): DiscoverGenericJsonTabsResult {
+  const slotDescriptors = new Map<string, SlotDescriptor>();
+  if (!isPlainObject(rawData)) {
+    return { tabs: [], slotDescriptors, shouldUseLazyTabs: false };
+  }
+
+  const excludedRootKeys = options?.excludedRootKeys;
+  const callerReserved = options?.reservedTabIds;
+  const minArrayNodeCount =
+    typeof options?.minArrayNodeCount === 'number' &&
+    Number.isFinite(options.minArrayNodeCount) &&
+    options.minArrayNodeCount >= 0
+      ? Math.trunc(options.minArrayNodeCount)
+      : LAZY_TAB_ESTIMATED_NODE_THRESHOLD;
+  const rootKeys = Object.keys(rawData);
+  const splitMap = new Map<string, number[]>();
+  const syntheticSlotIds = new Set<string>();
+
+  for (const propKey of rootKeys) {
+    if (
+      GENERIC_JSON_RESERVED_ROOT_KEYS.has(propKey) ||
+      isDangerousKey(propKey) ||
+      excludedRootKeys?.has(propKey)
+    ) {
+      continue;
+    }
+    const indices = getSplittableContainerIndices(rawData[propKey]);
+    if (!indices) continue;
+    if (
+      minArrayNodeCount > 0 &&
+      estimateBoundedNodeCount({ [propKey]: rawData[propKey] }, undefined, minArrayNodeCount) <
+        minArrayNodeCount
+    ) {
+      continue;
+    }
+    const encoded = encodeSlotRootKey(propKey);
+    splitMap.set(propKey, indices);
+    for (const idx of indices) {
+      const tabId = `${SLOT_TAB_PREFIX}${encoded}_${idx}`;
+      syntheticSlotIds.add(tabId);
+      slotDescriptors.set(tabId, { rootKey: propKey, index: idx });
+    }
+  }
+
+  const effectiveReservedTabIds =
+    syntheticSlotIds.size > 0
+      ? new Set<string>([...(callerReserved ?? []), ...syntheticSlotIds])
+      : callerReserved;
+
+  let hasVariablesTab =
+    (!excludedRootKeys?.has('int_map') && isPlainObject(rawData.int_map)) ||
+    (!excludedRootKeys?.has('float_map') && isPlainObject(rawData.float_map)) ||
+    (!excludedRootKeys?.has('string_map') && isPlainObject(rawData.string_map)) ||
+    (!excludedRootKeys?.has('variables') && isContainer(rawData.variables));
+
+  const hasSwitchesTab =
+    (!excludedRootKeys?.has('bool_map') && isPlainObject(rawData.bool_map)) ||
+    (!excludedRootKeys?.has('switches') && isContainer(rawData.switches));
+
+  const bodyTabs: SaveTabDto[] = [];
+  for (const propKey of rootKeys) {
+    if (
+      GENERIC_JSON_RESERVED_ROOT_KEYS.has(propKey) ||
+      isDangerousKey(propKey) ||
+      excludedRootKeys?.has(propKey)
+    ) {
+      continue;
+    }
+    const val = rawData[propKey];
+    const indices = splitMap.get(propKey);
+    if (indices) {
+      const encoded = encodeSlotRootKey(propKey);
+      for (const idx of indices) {
+        const tabId = `${SLOT_TAB_PREFIX}${encoded}_${idx}`;
+        bodyTabs.push({
+          id: tabId,
+          label: `${propKey} [${idx}]`,
+          count: undefined,
+          loaded: false,
+          kind: 'array-slot',
+          slotRoot: propKey,
+          slotIndex: idx,
+        });
+      }
+      continue;
+    }
+    if (isContainer(val)) {
+      if (VALID_TAB_ID_REGEX.test(propKey) && !effectiveReservedTabIds?.has(propKey)) {
+        bodyTabs.push({
+          id: propKey,
+          label: Object.hasOwn(BUILTIN_GENERIC_TAB_LABELS, propKey)
+            ? BUILTIN_GENERIC_TAB_LABELS[propKey]
+            : propKey,
+          count: undefined,
+          loaded: false,
+          kind: 'root',
+        });
+      } else {
+        hasVariablesTab = true;
+      }
+    } else {
+      hasVariablesTab = true;
+    }
+  }
+
+  const tabs: SaveTabDto[] = [];
+  if (hasVariablesTab) {
+    tabs.push({
+      id: 'variables',
+      label: BUILTIN_GENERIC_TAB_LABELS.variables,
+      count: undefined,
+      loaded: false,
+      kind: 'root',
+    });
+  }
+  if (hasSwitchesTab) {
+    tabs.push({
+      id: 'switches',
+      label: BUILTIN_GENERIC_TAB_LABELS.switches,
+      count: undefined,
+      loaded: false,
+      kind: 'root',
+    });
+  }
+  tabs.push(...bodyTabs);
+
+  const shouldUseLazyTabs =
+    slotDescriptors.size > 0 &&
+    estimateBoundedNodeCount(rawData, excludedRootKeys, LAZY_TAB_ESTIMATED_NODE_THRESHOLD) >=
+      LAZY_TAB_ESTIMATED_NODE_THRESHOLD;
+
+  return { tabs, slotDescriptors, shouldUseLazyTabs };
+}
+
+export function extractGenericJsonTab(
+  rawData: Record<string, unknown>,
+  tabId: string,
+  descriptor: SlotDescriptor | undefined,
+  addField: AddSaveFieldFn,
+  shouldCancel?: () => boolean,
+  options?: GenericJsonExtractOptions
+): void {
+  if (!isPlainObject(rawData) || typeof tabId !== 'string' || !tabId || isDangerousKey(tabId)) {
+    return;
+  }
+
+  const maxVisits = resolveMaxGenericJsonVisits(options);
+  if (typeof options?.initialVisits === 'number' && options.initialVisits > maxVisits) {
+    const safeActual = Number.isFinite(options.initialVisits)
+      ? Math.trunc(options.initialVisits)
+      : null;
+    throw new SaveCodecError(
+      formatSaveVisitLimitError(safeActual, maxVisits, 'Generic JSON schema traversal'),
+      'SAVE_VISIT_LIMIT_EXCEEDED',
+      { meta: { actualVisits: safeActual, limitVisits: maxVisits } }
+    );
+  }
+  const initialVisits =
+    typeof options?.initialVisits === 'number' &&
+    Number.isFinite(options.initialVisits) &&
+    options.initialVisits > 0
+      ? Math.trunc(options.initialVisits)
+      : 0;
+  const excludedRootKeys = options?.excludedRootKeys;
+  const reservedTabIds = options?.reservedTabIds;
+  const slotDescriptors = options?.slotDescriptors;
+
+  const activeStack = new WeakSet<object>();
+  activeStack.add(rawData);
+  const state: TraversalState = { visits: initialVisits, maxVisits };
+
+  if (descriptor !== undefined) {
+    const { rootKey, index } = descriptor;
+    if (
+      typeof rootKey !== 'string' ||
+      !rootKey ||
+      isDangerousKey(rootKey) ||
+      rootKey === '$type' ||
+      rootKey === '_userMappings' ||
+      excludedRootKeys?.has(rootKey) ||
+      !Object.hasOwn(rawData, rootKey)
+    ) {
+      return;
+    }
+    const arr = rawData[rootKey];
+    if (!Array.isArray(arr) || !Number.isSafeInteger(index) || index < 0 || index >= arr.length) {
+      return;
+    }
+    const slotNode = arr[index];
+    if (!isContainer(slotNode)) {
+      return;
+    }
+    visitGenericJsonNode(slotNode, tabId, '', 1, state, activeStack, addField, shouldCancel);
+    return;
+  }
+
+  if (tabId === 'switches') {
+    if (!excludedRootKeys?.has('bool_map') && isPlainObject(rawData.bool_map)) {
+      extractFlatMap('switches', rawData.bool_map, false, 'boolean', state, addField, shouldCancel);
+    }
+    if (!excludedRootKeys?.has('switches') && isContainer(rawData.switches)) {
+      extractScopedContainer(
+        'switches',
+        rawData.switches,
+        false,
+        'boolean',
+        state,
+        activeStack,
+        addField,
+        shouldCancel
+      );
+    }
+    return;
+  }
+
+  if (tabId === 'variables') {
+    const splitRootKeys = new Set<string>();
+    if (slotDescriptors) {
+      for (const desc of slotDescriptors.values()) {
+        splitRootKeys.add(desc.rootKey);
+      }
+    }
+    if (!excludedRootKeys?.has('int_map') && isPlainObject(rawData.int_map)) {
+      extractFlatMap('variables', rawData.int_map, 0, 'number', state, addField, shouldCancel);
+    }
+    if (!excludedRootKeys?.has('float_map') && isPlainObject(rawData.float_map)) {
+      extractFlatMap('variables', rawData.float_map, 0, 'number', state, addField, shouldCancel);
+    }
+    if (!excludedRootKeys?.has('string_map') && isPlainObject(rawData.string_map)) {
+      extractFlatMap('variables', rawData.string_map, '', 'string', state, addField, shouldCancel);
+    }
+    if (!excludedRootKeys?.has('variables') && isContainer(rawData.variables)) {
+      extractScopedContainer(
+        'variables',
+        rawData.variables,
+        0,
+        'number',
+        state,
+        activeStack,
+        addField,
+        shouldCancel
+      );
+    }
+    for (const propKey of Object.keys(rawData)) {
+      if (shouldCancel?.()) {
+        throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+      }
+      if (
+        GENERIC_JSON_RESERVED_ROOT_KEYS.has(propKey) ||
+        isDangerousKey(propKey) ||
+        excludedRootKeys?.has(propKey) ||
+        splitRootKeys.has(propKey)
+      ) {
+        continue;
+      }
+      const val = rawData[propKey];
+      if (isContainer(val)) {
+        const isFallback = !VALID_TAB_ID_REGEX.test(propKey) || Boolean(reservedTabIds?.has(propKey));
+        if (!isFallback) continue;
+        visitGenericJsonNode(
+          val,
+          'variables',
+          escapeGenericJsonSegment(propKey),
+          1,
+          state,
+          activeStack,
+          addField,
+          shouldCancel
+        );
+      } else {
+        incrementVisits(state);
+        if (typeof val === 'string' && isOversizedOpaqueBlob(val)) continue;
+        addField('variables', propKey, val, 0, 'number');
+      }
+    }
+    return;
+  }
+
+  if (
+    GENERIC_JSON_RESERVED_ROOT_KEYS.has(tabId) ||
+    excludedRootKeys?.has(tabId) ||
+    reservedTabIds?.has(tabId) ||
+    !Object.hasOwn(rawData, tabId) ||
+    !isContainer(rawData[tabId])
+  ) {
+    return;
+  }
+
+  visitGenericJsonNode(rawData[tabId], tabId, '', 1, state, activeStack, addField, shouldCancel);
+}
 
 interface TraversalState {
   visits: number;
+  maxVisits: number;
+}
+
+export function resolveMaxGenericJsonVisits(options?: {
+  maxNodeVisits?: number;
+  allowLargeSaves?: boolean;
+}): number {
+  const raw = options?.maxNodeVisits;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const truncated = Math.trunc(raw);
+    if (truncated > 0) {
+      return truncated;
+    }
+  }
+  return options?.allowLargeSaves === true
+    ? LARGE_SAVE_MAX_GENERIC_JSON_VISITS
+    : MAX_GENERIC_JSON_VISITS;
+}
+
+export function isOversizedOpaqueBlob(val: string): boolean {
+  if (val.length < OPAQUE_BLOB_MIN_LENGTH) {
+    return false;
+  }
+  let start = 0;
+  let end = val.length;
+  while (start < end && /\s/.test(val[start])) {
+    start += 1;
+  }
+  while (end > start && /\s/.test(val[end - 1])) {
+    end -= 1;
+  }
+  if (end - start < OPAQUE_BLOB_MIN_LENGTH) {
+    return false;
+  }
+  const trimmed = start === 0 && end === val.length ? val : val.slice(start, end);
+  return (
+    DATA_URI_IMAGE_BASE64_REGEX.test(trimmed) ||
+    BASE64_LIKE_PAYLOAD_REGEX.test(trimmed)
+  );
 }
 
 export type GenericJsonPathSegment =
@@ -128,12 +685,45 @@ export function parseGenericJsonPath(pathStr: string): GenericJsonPathSegment[] 
 
 function incrementVisits(state: TraversalState): void {
   state.visits += 1;
-  if (state.visits > MAX_GENERIC_JSON_VISITS) {
+  if (state.visits > state.maxVisits) {
     throw new SaveCodecError(
-      'Generic JSON schema traversal exceeded maximum node visit limit',
-      'PARSE_FAILED'
+      formatSaveVisitLimitError(
+        state.visits,
+        state.maxVisits,
+        'Generic JSON schema traversal'
+      ),
+      'SAVE_VISIT_LIMIT_EXCEEDED',
+      { meta: { actualVisits: state.visits, limitVisits: state.maxVisits } }
     );
   }
+}
+
+const MAX_CONTEXT_LABEL_LENGTH = 80;
+
+function readSiblingContextLabel(
+  node: Record<string, unknown> | unknown[]
+): string | null | undefined {
+  if (!isPlainObject(node)) {
+    return undefined;
+  }
+  if (
+    Object.hasOwn(node, 'lang') &&
+    Object.hasOwn(node, 'key') &&
+    Object.hasOwn(node, 'value')
+  ) {
+    return null;
+  }
+  if (!Object.hasOwn(node, 'name') || typeof node.name !== 'string') {
+    return undefined;
+  }
+  if (isOversizedOpaqueBlob(node.name)) {
+    return undefined;
+  }
+  const normalized = node.name.replace(/[\r\n]+/g, ' ').trim().normalize('NFC');
+  if (normalized.length === 0 || normalized.length > MAX_CONTEXT_LABEL_LENGTH) {
+    return undefined;
+  }
+  return normalized;
 }
 
 function visitGenericJsonNode(
@@ -144,7 +734,8 @@ function visitGenericJsonNode(
   state: TraversalState,
   activeStack: WeakSet<object>,
   addField: AddSaveFieldFn,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
+  inheritedContextLabel?: string
 ): void {
   if (shouldCancel?.()) {
     throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
@@ -160,6 +751,8 @@ function visitGenericJsonNode(
   }
 
   incrementVisits(state);
+  const ownContext = readSiblingContextLabel(node);
+  const contextLabel = ownContext === null ? undefined : (ownContext ?? inheritedContextLabel);
   activeStack.add(node);
   try {
     if (Array.isArray(node)) {
@@ -171,8 +764,20 @@ function visitGenericJsonNode(
         const childVal = node[i];
         if (isScalar(childVal)) {
           incrementVisits(state);
+          if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
           const defaultType = inferScalarTargetType(childVal);
-          addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
+          const fallbackLabel = contextLabel ? `${contextLabel} · [${i}]` : undefined;
+          addField(
+            tabId,
+            childKey,
+            childVal,
+            defaultScalarForType(defaultType),
+            defaultType,
+            undefined,
+            undefined,
+            fallbackLabel,
+            contextLabel
+          );
         } else if (isContainer(childVal)) {
           visitGenericJsonNode(
             childVal,
@@ -182,7 +787,8 @@ function visitGenericJsonNode(
             state,
             activeStack,
             addField,
-            shouldCancel
+            shouldCancel,
+            contextLabel
           );
         }
       }
@@ -201,8 +807,20 @@ function visitGenericJsonNode(
 
       if (isScalar(childVal)) {
         incrementVisits(state);
+        if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
         const defaultType = inferScalarTargetType(childVal);
-        addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
+        const fallbackLabel = contextLabel && k !== 'name' ? `${contextLabel} · ${k}` : undefined;
+        addField(
+          tabId,
+          childKey,
+          childVal,
+          defaultScalarForType(defaultType),
+          defaultType,
+          undefined,
+          undefined,
+          fallbackLabel,
+          fallbackLabel ? contextLabel : undefined
+        );
       } else if (isContainer(childVal)) {
         visitGenericJsonNode(
           childVal,
@@ -212,7 +830,8 @@ function visitGenericJsonNode(
           state,
           activeStack,
           addField,
-          shouldCancel
+          shouldCancel,
+          contextLabel
         );
       }
     }
@@ -236,7 +855,9 @@ function extractFlatMap(
     }
     if (key === '@c' || key.startsWith('@') || isDangerousKey(key)) continue;
     incrementVisits(state);
-    addField(tabId, key, collection[key], defaultScalar, defaultType);
+    const rawVal = collection[key];
+    if (typeof rawVal === 'string' && isOversizedOpaqueBlob(rawVal)) continue;
+    addField(tabId, key, rawVal, defaultScalar, defaultType);
   }
 }
 
@@ -274,6 +895,7 @@ function extractScopedContainer(
           );
         } else {
           incrementVisits(state);
+          if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
           addField(tabId, String(i), childVal, defaultScalar, defaultType);
         }
       }
@@ -299,6 +921,7 @@ function extractScopedContainer(
         );
       } else {
         incrementVisits(state);
+        if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
         addField(tabId, key, childVal, defaultScalar, defaultType);
       }
     }
@@ -316,10 +939,15 @@ export function extractGenericJsonSchema(
   if (!isPlainObject(rawData)) {
     return;
   }
-  if (typeof options?.initialVisits === 'number' && options.initialVisits > MAX_GENERIC_JSON_VISITS) {
+  const maxVisits = resolveMaxGenericJsonVisits(options);
+  if (typeof options?.initialVisits === 'number' && options.initialVisits > maxVisits) {
+    const safeActual = Number.isFinite(options.initialVisits)
+      ? Math.trunc(options.initialVisits)
+      : null;
     throw new SaveCodecError(
-      'Generic JSON schema traversal exceeded maximum node visit limit',
-      'PARSE_FAILED'
+      formatSaveVisitLimitError(safeActual, maxVisits, 'Generic JSON schema traversal'),
+      'SAVE_VISIT_LIMIT_EXCEEDED',
+      { meta: { actualVisits: safeActual, limitVisits: maxVisits } }
     );
   }
   const initialVisits =
@@ -333,7 +961,7 @@ export function extractGenericJsonSchema(
 
   const activeStack = new WeakSet<object>();
   activeStack.add(rawData);
-  const state: TraversalState = { visits: initialVisits };
+  const state: TraversalState = { visits: initialVisits, maxVisits };
 
   if (!excludedRootKeys?.has('int_map') && isPlainObject(rawData.int_map)) {
     extractFlatMap('variables', rawData.int_map, 0, 'number', state, addField, shouldCancel);
@@ -401,6 +1029,7 @@ export function extractGenericJsonSchema(
       );
     } else {
       incrementVisits(state);
+      if (typeof val === 'string' && isOversizedOpaqueBlob(val)) continue;
       addField('variables', propKey, val, 0, 'number');
     }
   }
@@ -571,8 +1200,7 @@ export function applyGenericJsonDelta(
     !key ||
     tabId === '$type' ||
     tabId === '_userMappings' ||
-    isDangerousKey(tabId) ||
-    reservedTabIds?.has(tabId)
+    isDangerousKey(tabId)
   ) {
     if (logger) {
       safeLog(logger, 'warn', '[applyGenericJsonDelta] Rejected dangerous or reserved tab', {
@@ -582,6 +1210,76 @@ export function applyGenericJsonDelta(
         ...(typeof key === 'string'
           ? { key }
           : { keyType: key === null ? 'null' : typeof key }),
+      });
+    }
+    return;
+  }
+
+  const slotDescriptor = options?.slotDescriptors?.get(tabId);
+  if (slotDescriptor !== undefined) {
+    const { rootKey, index } = slotDescriptor;
+    let failureReason: string | null = null;
+    let startNode: unknown = undefined;
+    if (typeof rootKey !== 'string' || !rootKey) {
+      failureReason = 'invalid-root-key';
+    } else if (isDangerousKey(rootKey) || rootKey === '$type' || rootKey === '_userMappings') {
+      failureReason = 'dangerous-root-key';
+    } else if (excludedRootKeys?.has(rootKey)) {
+      failureReason = 'excluded-root-key';
+    } else if (!Object.hasOwn(decoded, rootKey)) {
+      failureReason = 'missing-root-key';
+    } else {
+      const arr = decoded[rootKey];
+      if (!Array.isArray(arr)) {
+        failureReason = 'root-not-array';
+      } else if (!Number.isSafeInteger(index) || index < 0 || index >= arr.length) {
+        failureReason = 'index-out-of-bounds';
+      } else if (!isContainer(arr[index])) {
+        failureReason = 'slot-not-container';
+      } else {
+        startNode = arr[index];
+      }
+    }
+
+    if (failureReason !== null) {
+      safeLog(logger, 'warn', '[applyGenericJsonDelta] Rejected invalid array-slot descriptor', {
+        tabId,
+        key,
+        rootKey,
+        index,
+        reason: failureReason,
+      });
+      return;
+    }
+
+    if (
+      traverseAndMutateGenericJson(
+        decoded,
+        startNode,
+        key,
+        rawVal,
+        tabId,
+        key,
+        'number',
+        logger,
+        excludedRootKeys
+      ) === 'not-found'
+    ) {
+      safeLog(logger, 'warn', '[applyGenericJsonDelta] Failed to resolve nested target key in slot', {
+        tabId,
+        key,
+        rootKey,
+        index,
+      });
+    }
+    return;
+  }
+
+  if (reservedTabIds?.has(tabId)) {
+    if (logger) {
+      safeLog(logger, 'warn', '[applyGenericJsonDelta] Rejected dangerous or reserved tab', {
+        tabId,
+        key,
       });
     }
     return;

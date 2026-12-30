@@ -27,7 +27,26 @@ import {
   type SaveWorkspaceGamePaths,
   type SaveWorkspaceLoadOptions,
   type SaveWorkspaceWriteOptions,
+  type JsonSchemaDialect,
+  type GenericJsonDeltaOptions,
+  type SaveCodecOptions,
+  type SlotDescriptor,
 } from '../dist/index.js';
+
+// Compile-time SlotDescriptor assignability assertions
+const validSlotDescriptors: ReadonlyMap<string, SlotDescriptor> = new Map([
+  ['slot_save_0', { rootKey: 'save', index: 0 }],
+]);
+const codecWithSlots: SaveCodecOptions = { slotDescriptors: validSlotDescriptors };
+const deltaWithSlots: GenericJsonDeltaOptions = { slotDescriptors: validSlotDescriptors };
+void codecWithSlots;
+void deltaWithSlots;
+// @ts-expect-error — missing index field on SlotDescriptor
+const invalidSlotMissingIndex: SlotDescriptor = { rootKey: 'save' };
+// @ts-expect-error — missing rootKey field on SlotDescriptor
+const invalidSlotMissingRoot: SlotDescriptor = { index: 0 };
+void invalidSlotMissingIndex;
+void invalidSlotMissingRoot;
 
 // Compile-time contract assertions verified by `tsc --noEmit -p tsconfig.test.json`
 // @ts-expect-error — password must not be accepted on SaveWorkspaceWriteOptions
@@ -1707,5 +1726,274 @@ describe('SaveWorkspaceEngine', () => {
       { fileName: 'existing_finfo.dat' }
     );
     assert.deepEqual(decExisting.flag_map, ['mem_a', 'mem_b']);
+  });
+
+  it('forwards explicit maxNodeVisits and allowLargeSaves from loadSave and writeSave into schema extraction and dialects', async () => {
+    const saveDir = path.resolve('/virtual/visit-cap-saves');
+    const mappingDir = path.resolve('/virtual/visit-cap-mappings');
+    const jsonPath = path.join(saveDir, 'many.json');
+    const obj: Record<string, number> = {};
+    for (let i = 0; i < 60; i += 1) {
+      obj[`k${i}`] = i;
+    }
+    const mem = createMemoryWritableFs({
+      initialFiles: { [jsonPath]: JSON.stringify(obj) },
+    });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => ({
+        exeDir: path.resolve('/virtual/visit-cap-exe'),
+        saveDir,
+        dataDir: path.resolve('/virtual/visit-cap-data'),
+        langDataDir: null,
+      }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    await assert.rejects(
+      () => engine.loadSave('g-visit', 'many.json', { maxNodeVisits: 50 }),
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 50
+    );
+
+    const loaded = await engine.loadSave('g-visit', 'many.json', { maxNodeVisits: 100 });
+    assert.equal(loaded.fields.length, 60);
+
+    let capturedWriteOpts: { maxNodeVisits?: number; allowLargeSaves?: boolean } | undefined;
+    const spyDialect: JsonSchemaDialect = {
+      id: 'workspace-spy',
+      match() {
+        return true;
+      },
+      extract() {},
+      applyDelta(root, _tabId, key, rawVal, _logger, opts) {
+        capturedWriteOpts = opts;
+        (root as Record<string, unknown>)[key] = rawVal;
+      },
+    };
+    const writeRes = await engine.writeSave(
+      'g-visit',
+      'many.json',
+      { 'variables:k0': 777 },
+      { dialects: [spyDialect], maxNodeVisits: 80, allowLargeSaves: true, createBackup: false }
+    );
+    assert.equal(writeRes.ok, true);
+    assert.deepEqual(capturedWriteOpts, { maxNodeVisits: 80, allowLargeSaves: true });
+    assert.equal(
+      JSON.parse(mem.files.get(path.resolve(jsonPath))!.data.toString('utf8')).k0,
+      777
+    );
+  });
+
+  it('opens >100k-node multi-slot JSON saves lazily, handles empty initial slot, caches warm loadSaveTab hits, and enforces TTL/LRU/epoch/queueWrite invalidation', async () => {
+    const saveDir = path.resolve('/virtual/lazy-saves');
+    const mappingDir = path.resolve('/virtual/lazy-mappings');
+    const mainFile = 'multi-slot.json';
+    const otherFile = 'other-slot.json';
+    const mainPath = path.join(saveDir, mainFile);
+    const otherPath = path.join(saveDir, otherFile);
+
+    // 4 slots totaling > 100,000 traversable nodes, each slot < 100,000
+    const buildLargeSlot = (prefix: string, count: number) => {
+      const slot: Record<string, number> = {};
+      for (let i = 0; i < count; i += 1) {
+        slot[`${prefix}_${i}`] = i;
+      }
+      return slot;
+    };
+    const multiSlotPayload = {
+      save: [
+        {}, // Empty initial slot -> loaded: true, count: 0
+        buildLargeSlot('s1', 35_000),
+        buildLargeSlot('s2', 35_000),
+        buildLargeSlot('s3', 35_000),
+      ],
+      meta: { version: 2 },
+    };
+
+    const mem = createMemoryWritableFs({
+      initialFiles: {
+        [mainPath]: JSON.stringify(multiSlotPayload),
+        [otherPath]: JSON.stringify({ save: [{ a: 1 }, { b: 2 }] }),
+      },
+      defaultMtimeMs: 1_000,
+    });
+
+    let clock = 0;
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => ({
+        exeDir: path.resolve('/virtual/lazy-exe'),
+        saveDir,
+        dataDir: path.resolve('/virtual/lazy-data'),
+        langDataDir: null,
+      }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+      nowProvider: () => clock,
+    });
+
+    const countMainReads = () =>
+      mem.readFileCalls.filter((p) => path.resolve(p) === path.resolve(mainPath)).length;
+
+    // 1. Lazy open succeeds under default 100_000 visit cap
+    const loaded = await engine.loadSave('g-lazy', mainFile);
+    assert.equal(loaded.lazyTabs, true);
+    assert.equal(loaded.fields.length, 0);
+    assert.equal(loaded.tabs[0].id, 'slot_save_0');
+    assert.equal(loaded.tabs[0].loaded, true);
+    assert.equal(loaded.tabs[0].count, 0);
+    for (let i = 1; i <= 3; i += 1) {
+      assert.equal(loaded.tabs[i].id, `slot_save_${i}`);
+      assert.equal(loaded.tabs[i].loaded, false);
+      assert.equal(loaded.tabs[i].count, undefined);
+      assert.equal(loaded.tabs[i].kind, 'array-slot');
+      assert.equal(loaded.tabs[i].slotRoot, 'save');
+      assert.equal(loaded.tabs[i].slotIndex, i);
+    }
+    const readsAfterLoad = countMainReads();
+    assert.equal(readsAfterLoad, 1);
+
+    // 2. Warm loadSaveTab hits skip readFile completely
+    const slot1 = await engine.loadSaveTab('g-lazy', mainFile, 'slot_save_1');
+    assert.equal(slot1.tabId, 'slot_save_1');
+    assert.equal(slot1.count, 35_000);
+    assert.equal(slot1.fields.length, 35_000);
+    assert.equal(countMainReads(), readsAfterLoad);
+
+    // Explicit maxNodeVisits: 50 enforces visit cap on lazy extractGenericJsonTab path
+    await assert.rejects(
+      () => engine.loadSaveTab('g-lazy', mainFile, 'slot_save_1', { maxNodeVisits: 50 }),
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 50
+    );
+
+    // 3. writeSave invalidates cache (next loadSaveTab increments readFile) and preserves other slots
+    const writes = await engine.writeSave(
+      'g-lazy',
+      mainFile,
+      { 'slot_save_1:s1_0': 9999 },
+      { isUpdates: true, createBackup: false }
+    );
+    assert.equal(writes.ok, true);
+    const afterWrite = await engine.loadSaveTab('g-lazy', mainFile, 'slot_save_1');
+    assert.equal(afterWrite.fields.find((f) => f.key === 's1_0')?.value, 9999);
+    assert.ok(countMainReads() > readsAfterLoad);
+
+    // Verify slot 2 untouched
+    const slot2 = await engine.loadSaveTab('g-lazy', mainFile, 'slot_save_2');
+    assert.equal(slot2.fields.find((f) => f.key === 's2_0')?.value, 0);
+
+    // 4. mtimeMs drift invalidates cache
+    const readsBeforeMtime = countMainReads();
+    mem.files.get(path.resolve(mainPath))!.mtimeMs += 500;
+    await engine.loadSaveTab('g-lazy', mainFile, 'slot_save_1');
+    assert.equal(countMainReads(), readsBeforeMtime + 1);
+
+    // 5. Idle TTL expiration via injected nowProvider invalidates cache
+    const readsBeforeTtl = countMainReads();
+    clock += 5 * 60 * 1000;
+    await engine.loadSaveTab('g-lazy', mainFile, 'slot_save_1');
+    assert.equal(countMainReads(), readsBeforeTtl + 1);
+
+    // 6. Explicit evictCachedSave(gameKey) invalidates cache
+    const readsBeforeEvict = countMainReads();
+    engine.evictCachedSave('g-lazy');
+    await engine.loadSaveTab('g-lazy', mainFile, 'slot_save_1');
+    assert.equal(countMainReads(), readsBeforeEvict + 1);
+
+    // 7. File switch for same game evicts previous file
+    const readsBeforeSwitch = countMainReads();
+    await engine.loadSave('g-lazy', otherFile);
+    await engine.loadSaveTab('g-lazy', mainFile, 'slot_save_1');
+    assert.equal(countMainReads(), readsBeforeSwitch + 1);
+
+    // 8. renameSave evicts both old and new names
+    const renamedFile = 'multi-slot-renamed.json';
+    const renamedPath = path.resolve(path.join(saveDir, renamedFile));
+    await engine.renameSave('g-lazy', mainFile, renamedFile);
+    const readsBeforeRenameReload = mem.readFileCalls.filter((p) => path.resolve(p) === renamedPath).length;
+    await engine.loadSaveTab('g-lazy', renamedFile, 'slot_save_1');
+    assert.equal(
+      mem.readFileCalls.filter((p) => path.resolve(p) === renamedPath).length,
+      readsBeforeRenameReload + 1
+    );
+
+    // 9. deleteSave evicts target
+    await engine.deleteSave('g-lazy', otherFile);
+    await assert.rejects(() => engine.loadSaveTab('g-lazy', otherFile, 'slot_save_0'));
+
+    // 10. evictionEpoch prevents in-flight loadSave from repopulating cache after concurrent evictCachedSave
+    const origReadFile = mem.fileSystem.readFile.bind(mem.fileSystem);
+    const readStarted = createDeferred();
+    const allowReadFinish = createDeferred();
+    let gateActive = true;
+    mem.fileSystem.readFile = async (filePath, encoding) => {
+      if (gateActive && path.resolve(filePath) === renamedPath) {
+        gateActive = false;
+        readStarted.resolve();
+        await allowReadFinish.promise;
+      }
+      return origReadFile(filePath, encoding);
+    };
+    const inFlight = engine.loadSave('g-lazy', renamedFile);
+    await readStarted.promise;
+    engine.evictCachedSave('g-lazy');
+    allowReadFinish.resolve();
+    await inFlight;
+    const readsAfterInFlight = mem.readFileCalls.filter((p) => path.resolve(p) === renamedPath).length;
+    await engine.loadSaveTab('g-lazy', renamedFile, 'slot_save_1');
+    assert.equal(
+      mem.readFileCalls.filter((p) => path.resolve(p) === renamedPath).length,
+      readsAfterInFlight + 1
+    );
+  });
+
+  it('enforces default 100k visit cap on large Fungus saves and succeeds with allowLargeSaves: true', async () => {
+    const saveDir = path.resolve('/virtual/fungus-large');
+    const mappingDir = path.resolve('/virtual/fungus-large-map');
+    const fungusPath = path.join(saveDir, 'fungus.json');
+
+    // isFungusVariableArray counts 1 visit per record; 100_005 records exceeds default 100_000 cap.
+    const savedVariables: Array<{ flowchartName: string; key: string; variableType: string; intValue: number }> = [];
+    for (let i = 0; i < 100_005; i += 1) {
+      savedVariables.push({
+        flowchartName: 'Main',
+        key: `v_${i}`,
+        variableType: 'Integer',
+        intValue: i,
+      });
+    }
+    const mem = createMemoryWritableFs({
+      initialFiles: {
+        [fungusPath]: JSON.stringify({ savedVariables }),
+      },
+    });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => ({
+        exeDir: path.resolve('/virtual/fungus-exe'),
+        saveDir,
+        dataDir: path.resolve('/virtual/fungus-data'),
+        langDataDir: null,
+      }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    await assert.rejects(
+      () => engine.loadSave('g-fungus', 'fungus.json'),
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 100_000
+    );
+
+    const loaded = await engine.loadSave('g-fungus', 'fungus.json', { allowLargeSaves: true });
+    assert.equal(loaded.lazyTabs, undefined);
+    assert.equal(loaded.fields.length, 100_005);
+    assert.equal(loaded.tabs[0].id.startsWith('flow_'), true);
   });
 });

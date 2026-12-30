@@ -102,6 +102,40 @@ function compareNumericRelation(left: number, op: string, right: number): boolea
 }
 
 /**
+ * Resolves the display label for a save field, translating only `contextLabel`
+ * when present so technical key suffixes (e.g. ` · id`, ` · db_field_123`) are
+ * never sent to translation providers or duplicated in translation caches.
+ */
+export function resolveFieldDisplayLabel(
+  field: SaveFieldDto,
+  translations: Readonly<Record<string, string>> | null | undefined,
+  getTranslationFn: TranslationLookupFn
+): { readonly label: string; readonly isTranslated: boolean } {
+  const rawLabel = field.label || '';
+  const normLabel = rawLabel.normalize('NFC');
+  const normContext = field.contextLabel ? field.contextLabel.normalize('NFC') : '';
+  if (normContext && normLabel.startsWith(normContext)) {
+    const translatedContext = getTranslationFn(
+      translations as Record<string, string>,
+      normContext
+    );
+    if (translatedContext && translatedContext !== normContext) {
+      const suffix = normLabel.slice(normContext.length);
+      return { label: `${translatedContext}${suffix}`, isTranslated: true };
+    }
+    return { label: rawLabel, isTranslated: false };
+  }
+  const translatedLabel = getTranslationFn(
+    translations as Record<string, string>,
+    normLabel
+  );
+  if (translatedLabel && translatedLabel !== rawLabel) {
+    return { label: translatedLabel, isTranslated: true };
+  }
+  return { label: rawLabel, isTranslated: false };
+}
+
+/**
  * Evaluates a SaveFieldDto against empty/important rules, switch state filter,
  * relational expressions (e.g. ">100"), exact/substring matching, and search scopes.
  */
@@ -176,14 +210,38 @@ export function matchesSaveFieldFilter(
   if (checkName) {
     const normLabel = (field.label || '').normalize('NFC');
     const rawLower = normLabel.toLowerCase();
-    const translated = getTranslationFn(translations as Record<string, string>, normLabel);
-    const transLower = translated ? translated.normalize('NFC').toLowerCase() : '';
+    const resolved = resolveFieldDisplayLabel(field, translations, getTranslationFn);
+    const transLower = resolved.isTranslated
+      ? resolved.label.normalize('NFC').toLowerCase()
+      : '';
     if (matchText(rawLower) || (transLower !== '' && matchText(transLower))) {
       return true;
     }
   }
 
   return false;
+}
+
+/**
+ * Returns IDs of unloaded tabs whose `<tabId>:` prefix matches at least one pinned field ID.
+ */
+export function findUnloadedTabsForPinnedIds(
+  dtoTabs: readonly SaveTabDto[],
+  pinnedIds: ReadonlySet<string>
+): readonly string[] {
+  if (pinnedIds.size === 0 || dtoTabs.length === 0) return [];
+  const result: string[] = [];
+  for (const tab of dtoTabs) {
+    if (tab.loaded !== false) continue;
+    const prefix = `${tab.id}:`;
+    for (const id of pinnedIds) {
+      if (id.startsWith(prefix)) {
+        result.push(tab.id);
+        break;
+      }
+    }
+  }
+  return result;
 }
 
 /**
@@ -203,21 +261,39 @@ export function buildVisibleTabs(
     label: readLocalizedString(strings, `save_editor_${tab.id}`, tab.label),
   }));
 
+  const hasUnloadedTab = dtoTabs.some((tab) => tab.loaded === false);
+  let allCount: number | undefined;
+  if (hasUnloadedTab) {
+    let sum = 0;
+    let allFinite = true;
+    for (const tab of dtoTabs) {
+      if (typeof tab.count !== 'number' || !Number.isFinite(tab.count)) {
+        allFinite = false;
+        break;
+      }
+      sum += tab.count;
+    }
+    allCount = allFinite ? sum : undefined;
+  } else {
+    allCount = fields.length;
+  }
+
   const result: SaveTabDto[] = [
     {
       id: 'all',
       label: readLocalizedString(strings, 'save_editor_all', 'All'),
-      count: fields.length,
+      count: allCount,
     },
   ];
 
   if (pinnedIds.size > 0) {
-    const pinnedCount = fields.reduce((acc, f) => acc + (pinnedIds.has(f.id) ? 1 : 0), 0);
-    if (pinnedCount > 0) {
+    const loadedPinnedCount = fields.reduce((acc, f) => acc + (pinnedIds.has(f.id) ? 1 : 0), 0);
+    const hasUnloadedPinnedTab = findUnloadedTabsForPinnedIds(dtoTabs, pinnedIds).length > 0;
+    if (loadedPinnedCount > 0 || hasUnloadedPinnedTab) {
       result.push({
         id: 'pinned',
         label: readLocalizedString(strings, 'save_editor_pinned', 'Pinned'),
-        count: pinnedCount,
+        count: hasUnloadedPinnedTab ? undefined : loadedPinnedCount,
       });
     }
   }

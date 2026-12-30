@@ -1,5 +1,5 @@
 import { AddonError, ShimFileCollisionError } from '@yumeshelf/addons';
-import { SaveCodecError } from '@yumeshelf/engine/types';
+import { formatSaveVisitLimitError, SaveCodecError } from '@yumeshelf/engine/types';
 import { I18nError } from '@yumeshelf/i18n';
 import { LibraryError } from '@yumeshelf/library';
 import { TranslationError } from '@yumeshelf/translator';
@@ -107,6 +107,70 @@ describe('serializeIpcError', () => {
       actualBytes: null,
       limitBytes: 67_108_864,
     });
+  });
+
+  it('classifies SAVE_VISIT_LIMIT_EXCEEDED using error.meta with parseSaveVisitLimitError fallback and boundary normalization', () => {
+    const withNumericMeta = serializeIpcError(
+      new SaveCodecError(
+        formatSaveVisitLimitError(154_727, 100_000, 'Generic JSON'),
+        'SAVE_VISIT_LIMIT_EXCEEDED',
+        { meta: { actualVisits: 154_727, limitVisits: 100_000 } }
+      )
+    );
+    expect(withNumericMeta).toMatchObject({
+      code: 'SAVE_VISIT_LIMIT_EXCEEDED',
+      domain: 'engine',
+      name: 'SaveCodecError',
+      meta: { actualVisits: 154_727, limitVisits: 100_000 },
+    });
+
+    const withNullMeta = serializeIpcError(
+      new SaveCodecError(
+        formatSaveVisitLimitError(null, 1_000_000, 'Generic JSON'),
+        'SAVE_VISIT_LIMIT_EXCEEDED',
+        { meta: { actualVisits: null, limitVisits: 1_000_000 } }
+      )
+    );
+    expect(withNullMeta.meta).toEqual({ actualVisits: null, limitVisits: 1_000_000 });
+
+    // Falls back to parseSaveVisitLimitError when meta is omitted
+    const fromMessage = serializeIpcError(
+      new SaveCodecError(
+        formatSaveVisitLimitError(100_001, 100_000, 'Fungus'),
+        'SAVE_VISIT_LIMIT_EXCEEDED'
+      )
+    );
+    expect(fromMessage.meta).toEqual({ actualVisits: 100_001, limitVisits: 100_000 });
+
+    // Invalid limitVisits in meta falls back to parseSaveVisitLimitError
+    for (const badLimit of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const recovered = serializeIpcError(
+        new SaveCodecError(
+          formatSaveVisitLimitError(120_000, 100_000, 'Generic JSON'),
+          'SAVE_VISIT_LIMIT_EXCEEDED',
+          { meta: { actualVisits: 120_000, limitVisits: badLimit } }
+        )
+      );
+      expect(recovered.meta).toEqual({ actualVisits: 120_000, limitVisits: 100_000 });
+    }
+
+    // Invalid actualVisits in meta normalizes to null while preserving valid limitVisits
+    for (const badActual of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const normalized = serializeIpcError(
+        new SaveCodecError('visit limit exceeded', 'SAVE_VISIT_LIMIT_EXCEEDED', {
+          meta: { actualVisits: badActual, limitVisits: 50_000 },
+        })
+      );
+      expect(normalized.meta).toEqual({ actualVisits: null, limitVisits: 50_000 });
+    }
+
+    // Neither meta nor parseable message omits meta cleanly
+    const noMeta = serializeIpcError(
+      new SaveCodecError('unstructured limit error', 'SAVE_VISIT_LIMIT_EXCEEDED')
+    );
+    expect(noMeta.code).toBe('SAVE_VISIT_LIMIT_EXCEEDED');
+    expect(noMeta.domain).toBe('engine');
+    expect(noMeta).not.toHaveProperty('meta');
   });
 
   it('preserves outer redacted message over inner cause.message and strips stack/cause', () => {

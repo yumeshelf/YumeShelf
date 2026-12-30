@@ -11,7 +11,9 @@ import {
   buildVisibleTabs,
   computeGridColumnCount,
   DEFAULT_SAVE_EDITOR_FILTERS,
+  findUnloadedTabsForPinnedIds,
   matchesSaveFieldFilter,
+  resolveFieldDisplayLabel,
 } from './save-view-model';
 
 const lookupTranslation = (
@@ -544,5 +546,97 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
       { id: 'variables:1', tabId: 'variables', key: '1', label: 'Variable 1', type: 'number', value: 500 },
       { id: 'variables:3', tabId: 'variables', key: '3', label: 'Checksum', type: 'number', value: 42, readOnly: true },
     ]);
+  });
+
+  it('computes NaN-free All badge count when tabs are unloaded and switches to fields.length once all tabs are loaded', () => {
+    const fields: SaveFieldDto[] = [
+      { id: 'slot_0:gold', tabId: 'slot_0', key: 'gold', label: 'Gold', value: 100, type: 'number' },
+    ];
+
+    // Unloaded tab with undefined count -> 'all' count is undefined (never NaN or partial fields.length)
+    const unknownTabs = buildVisibleTabs(
+      [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: undefined, loaded: false },
+      ],
+      fields,
+      new Set(),
+      {}
+    );
+    expect(unknownTabs[0]).toEqual({ id: 'all', label: 'All', count: undefined });
+    expect(Number.isNaN(unknownTabs[0].count as number)).toBe(false);
+
+    // Unloaded tab with finite count -> 'all' sums all finite tab counts
+    const finiteUnloadedTabs = buildVisibleTabs(
+      [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: 42, loaded: false },
+      ],
+      fields,
+      new Set(),
+      {}
+    );
+    expect(finiteUnloadedTabs[0]).toEqual({ id: 'all', label: 'All', count: 43 });
+
+    // Once all tabs are loaded -> 'all' uses exact fields.length
+    const allLoadedTabs = buildVisibleTabs(
+      [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: 0, loaded: true },
+      ],
+      fields,
+      new Set(),
+      {}
+    );
+    expect(allLoadedTabs[0]).toEqual({ id: 'all', label: 'All', count: 1 });
+  });
+
+  it('translates only contextLabel prefix when present and keeps search aligned with translated display label', () => {
+    const field: SaveFieldDto = {
+      id: 'cg:[0].id',
+      tabId: 'cg',
+      key: '[0].id',
+      label: '羅慕希亞調教 · id',
+      contextLabel: '羅慕希亞調教',
+      value: 1,
+      type: 'number',
+    };
+    const translations = { '羅慕希亞調教': 'Romuxia Training' };
+
+    expect(resolveFieldDisplayLabel(field, translations, lookupTranslation)).toEqual({
+      label: 'Romuxia Training · id',
+      isTranslated: true,
+    });
+    expect(resolveFieldDisplayLabel(field, {}, lookupTranslation)).toEqual({
+      label: '羅慕希亞調教 · id',
+      isTranslated: false,
+    });
+    expect(
+      matchesSaveFieldFilter(
+        field,
+        'romuxia',
+        DEFAULT_SAVE_EDITOR_FILTERS,
+        translations,
+        false,
+        lookupTranslation
+      )
+    ).toBe(true);
+  });
+
+  it('keeps Pinned tab visible with undefined count while unloaded tabs own pinned IDs', () => {
+    const tabs = [
+      { id: 'cg', label: 'cg', count: 1, loaded: true },
+      { id: 'slot_save_0', label: 'save [0]', count: undefined, loaded: false },
+      { id: 'slot_save_1', label: 'save [1]', count: undefined, loaded: false },
+    ];
+    const pinnedIds = new Set(['slot_save_1:app.gold']);
+
+    expect(findUnloadedTabsForPinnedIds(tabs, pinnedIds)).toEqual(['slot_save_1']);
+    const visible = buildVisibleTabs(tabs, [], pinnedIds, {});
+    expect(visible.find((t) => t.id === 'pinned')).toEqual({
+      id: 'pinned',
+      label: 'Pinned',
+      count: undefined,
+    });
   });
 });

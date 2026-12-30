@@ -6,12 +6,14 @@ import type { ElectronAPI } from '../../../shared/types/ipc';
 import {
   createSaveEditorStore,
   getTranslation,
+  IDLE_TAB_LOAD_STATE,
   SaveEditorStoreProvider,
   useActiveSaveTabId,
   useActiveTabFields,
   useActiveTabPristineFields,
   useIsMutatingFile,
   useIsTranslating,
+  useSaveBulkLoadState,
   useSaveDirtyKeys,
   useSaveDirtyState,
   useSaveEditorDispatch,
@@ -23,6 +25,7 @@ import {
   useSaveModifiedFields,
   useSaveOperationStatus,
   useSaveSearchQuery,
+  useSaveTabLoadState,
   useSaveTranslations,
 } from './save-editor-store';
 
@@ -967,5 +970,258 @@ describe('SaveEditorStoreProvider & Granular Selectors', () => {
     expect(beforeIdle.dirtyKeys.has('variables:1')).toBe(true);
     expect(beforeIdle.modifiedFields['variables:1']).toBe(800);
     expect(store.getSnapshot().dirtyKeys.size).toBe(0);
+  });
+
+  it('resets activeTabId to tabs[0].id on lazy saves, handles togglePin fallback, preserves allowLargeSaves, and clears tabLoadStates on eager switch', () => {
+    const store = createSaveEditorStore('game-lazy');
+    // Start on eager save with activeTabId === 'all'
+    store.setFileLoaded(createMockSaveDto({ fileName: 'eager.json' }));
+    expect(store.getSnapshot().activeTabId).toBe('all');
+
+    // Switch directly to a lazy save with allowLargeSaves: true
+    const lazyDto = createMockSaveDto({
+      fileName: 'multi-slot.json',
+      strategy: 'json',
+      lazyTabs: true,
+      tabs: [
+        { id: 'slot_save_0', label: 'Save 1', count: 1, loaded: true },
+        { id: 'slot_save_1', label: 'Save 2', count: undefined, loaded: false },
+      ],
+      fields: [
+        {
+          id: 'slot_save_0:gold',
+          tabId: 'slot_save_0',
+          key: 'gold',
+          label: 'Gold',
+          value: 100,
+          type: 'number',
+        },
+      ],
+    });
+    store.setFileLoaded(lazyDto, { allowLargeSaves: true });
+    const lazySnap = store.getSnapshot();
+    expect(lazySnap.activeTabId).toBe('slot_save_0');
+    expect(lazySnap.tabLoadStates.get('slot_save_0')).toEqual({ status: 'loaded' });
+    expect(lazySnap.tabLoadStates.get('slot_save_1')).toEqual({ status: 'idle' });
+    expect(lazySnap.bulkLoadState).toEqual({ status: 'idle' });
+    expect(lazySnap.fileStatus.state === 'loaded' ? lazySnap.fileStatus.allowLargeSaves : false).toBe(true);
+
+    // togglePin fallback on lazy save returns to tabs[0].id instead of 'all'
+    store.togglePin('slot_save_0:gold');
+    store.setActiveTab('pinned');
+    store.togglePin('slot_save_0:gold');
+    expect(store.getSnapshot().activeTabId).toBe('slot_save_0');
+
+    // renameActiveFile preserves allowLargeSaves: true
+    store.renameActiveFile('renamed-multi.json', 'multi-slot.json');
+    const renamedFs = store.getSnapshot().fileStatus;
+    expect(renamedFs.state === 'loaded' ? renamedFs.allowLargeSaves : false).toBe(true);
+
+    // setTabLoaded preserves allowLargeSaves: true
+    store.setTabLoaded('slot_save_1', [], 'renamed-multi.json');
+    const loadedTabFs = store.getSnapshot().fileStatus;
+    expect(loadedTabFs.state === 'loaded' ? loadedTabFs.allowLargeSaves : false).toBe(true);
+
+    // setSaved preserves allowLargeSaves: true
+    store.updateField('slot_save_0:gold', 250);
+    store.setSaved({ 'slot_save_0:gold': 250 }, 'renamed-multi.json');
+    const savedFs = store.getSnapshot().fileStatus;
+    expect(savedFs.state === 'loaded' ? savedFs.allowLargeSaves : false).toBe(true);
+
+    // Direct lazy-to-eager switch clears tabLoadStates
+    store.setFileLoaded(createMockSaveDto({ fileName: 'eager2.json' }));
+    expect(store.getSnapshot().tabLoadStates.size).toBe(0);
+    expect(store.getSnapshot().bulkLoadState).toEqual({ status: 'idle' });
+  });
+
+  it('implements immutable setTabLoaded with NFC normalization, deduplication on reload, empty tab count 0, stale guards, and cross-tab dirty preservation', () => {
+    const store = createSaveEditorStore('game-tabs');
+
+    // Non-loaded state ignores tab updates without invalidating snapshot
+    const idleSnap = store.getSnapshot();
+    store.setTabLoading('tabA', 'lazy.json');
+    store.setTabLoaded('tabA', [], 'lazy.json');
+    store.setTabError('tabA', 'boom', 'lazy.json');
+    expect(store.getSnapshot()).toBe(idleSnap);
+
+    store.setFileLoaded(
+      createMockSaveDto({
+        fileName: 'lazy.json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'tabA', label: 'Tab A', count: 1, loaded: true },
+          { id: 'tabB', label: 'Tab B', count: undefined, loaded: false },
+          { id: 'tabEmpty', label: 'Tab Empty', count: undefined, loaded: false },
+        ],
+        fields: [
+          { id: 'tabA:1', tabId: 'tabA', key: '1', label: 'Gold', value: 10, type: 'number' },
+        ],
+      })
+    );
+
+    // Stale fileName guard preserves exact snapshot identity
+    const loadedSnap = store.getSnapshot();
+    store.setTabLoading('tabB', 'other.json');
+    store.setTabLoaded('tabB', [], 'other.json');
+    store.setTabError('tabB', 'err', 'other.json');
+    expect(store.getSnapshot()).toBe(loadedSnap);
+
+    // Edit tabA so it is dirty
+    store.updateField('tabA:1', 999);
+    const dirtyBeforeLoadB = store.getSnapshot();
+    expect(dirtyBeforeLoadB.dirtyKeys.has('tabA:1')).toBe(true);
+
+    // Initial load of tabB normalizes NFD labels and clones Maps without clearing tabA dirty state
+    store.setTabLoading('tabB', 'lazy.json');
+    const loadingBSnap = store.getSnapshot();
+    expect(loadingBSnap.tabLoadStates.get('tabB')).toEqual({ status: 'loading' });
+
+    store.setTabLoaded(
+      'tabB',
+      [
+        { id: 'tabB:1', tabId: 'tabB', key: '1', label: 'Cafe\u0301', value: 1, type: 'number' },
+        { id: 'tabB:2', tabId: 'tabB', key: '2', label: 'OldItem', value: 2, type: 'number' },
+      ],
+      'lazy.json'
+    );
+    const loadedBSnap = store.getSnapshot();
+    expect(loadedBSnap.pristineFieldsById).not.toBe(loadingBSnap.pristineFieldsById);
+    expect(loadedBSnap.pristineFieldsByTab).not.toBe(loadingBSnap.pristineFieldsByTab);
+    expect(loadedBSnap.tabLoadStates).not.toBe(loadingBSnap.tabLoadStates);
+    expect(loadedBSnap.pristineFieldsById.get('tabB:1')?.label).toBe('Caf\u00e9');
+    expect(loadedBSnap.tabLoadStates.get('tabB')).toEqual({ status: 'loaded' });
+    expect(loadedBSnap.dirtyKeys.has('tabA:1')).toBe(true);
+    expect(loadedBSnap.modifiedFields['tabA:1']).toBe(999);
+    if (loadedBSnap.fileStatus.state === 'loaded') {
+      expect(loadedBSnap.fileStatus.dto.tabs.find((t) => t.id === 'tabB')).toEqual({
+        id: 'tabB',
+        label: 'Tab B',
+        count: 2,
+        loaded: true,
+      });
+      expect(loadedBSnap.fileStatus.dto.fields).toHaveLength(3);
+    } else {
+      expect.unreachable('Expected loaded state');
+    }
+
+    // Retry/refresh tabB replaces prior entries with zero duplicates and drops absent field IDs
+    store.setTabLoaded(
+      'tabB',
+      [{ id: 'tabB:1', tabId: 'tabB', key: '1', label: 'Cafe\u0301', value: 5, type: 'number' }],
+      'lazy.json'
+    );
+    const refreshedBSnap = store.getSnapshot();
+    expect(refreshedBSnap.pristineFieldsById.has('tabB:2')).toBe(false);
+    expect(refreshedBSnap.pristineFieldsById.get('tabB:1')?.value).toBe(5);
+    expect(refreshedBSnap.pristineFieldsByTab.get('tabB')).toHaveLength(1);
+    if (refreshedBSnap.fileStatus.state === 'loaded') {
+      expect(refreshedBSnap.fileStatus.dto.tabs.find((t) => t.id === 'tabB')?.count).toBe(1);
+      expect(refreshedBSnap.fileStatus.dto.fields.map((f) => f.id)).toEqual(['tabA:1', 'tabB:1']);
+    }
+
+    // Empty loaded tab records exact count: 0
+    store.setTabLoaded('tabEmpty', [], 'lazy.json');
+    const emptySnap = store.getSnapshot();
+    expect(emptySnap.tabLoadStates.get('tabEmpty')).toEqual({ status: 'loaded' });
+    if (emptySnap.fileStatus.state === 'loaded') {
+      expect(emptySnap.fileStatus.dto.tabs.find((t) => t.id === 'tabEmpty')).toEqual({
+        id: 'tabEmpty',
+        label: 'Tab Empty',
+        count: 0,
+        loaded: true,
+      });
+    }
+
+    // setSaved updates only loaded pristine rows and keeps unloaded tabs idle
+    store.setFileLoaded(
+      createMockSaveDto({
+        fileName: 'lazy2.json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'tabA', label: 'Tab A', count: 1, loaded: true },
+          { id: 'tabB', label: 'Tab B', count: undefined, loaded: false },
+        ],
+        fields: [{ id: 'tabA:1', tabId: 'tabA', key: '1', label: 'Gold', value: 10, type: 'number' }],
+      })
+    );
+    store.updateField('tabA:1', 50);
+    store.setSaved({ 'tabA:1': 50 }, 'lazy2.json');
+    expect(store.getSnapshot().tabLoadStates.get('tabB')).toEqual({ status: 'idle' });
+    expect(store.getSnapshot().pristineFieldsById.get('tabA:1')?.value).toBe(50);
+  });
+
+  it('isolates useSaveTabLoadState per tab and resets useSaveBulkLoadState/tabLoadStates on file lifecycle resets', () => {
+    const store = createSaveEditorStore('game-selector-iso');
+    store.setFileLoaded(
+      createMockSaveDto({
+        fileName: 'lazy.json',
+        lazyTabs: true,
+        tabs: [
+          { id: 'A', label: 'A', count: undefined, loaded: false },
+          { id: 'B', label: 'B', count: undefined, loaded: false },
+        ],
+        fields: [],
+      })
+    );
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <SaveEditorStoreProvider store={store}>{children}</SaveEditorStoreProvider>
+    );
+
+    const { result } = renderHook(
+      () => ({
+        dispatch: useSaveEditorDispatch(),
+        tabA: useSaveTabLoadState('A'),
+        tabB: useSaveTabLoadState('B'),
+        bulk: useSaveBulkLoadState(),
+      }),
+      { wrapper }
+    );
+
+    expect(result.current.tabA).toBe(IDLE_TAB_LOAD_STATE);
+    const initialA = result.current.tabA;
+
+    act(() => {
+      result.current.dispatch.setTabLoading('B', 'lazy.json');
+    });
+    expect(result.current.tabB).toEqual({ status: 'loading' });
+    expect(result.current.tabA).toBe(initialA);
+
+    act(() => {
+      result.current.dispatch.setTabError('B', 'failed', 'lazy.json');
+    });
+    expect(result.current.tabB).toEqual({ status: 'error', errorMessage: 'failed' });
+    expect(result.current.tabA).toBe(initialA);
+
+    act(() => {
+      result.current.dispatch.setTabLoaded('B', [], 'lazy.json');
+    });
+    expect(result.current.tabB).toEqual({ status: 'loaded' });
+    expect(result.current.tabA).toBe(initialA);
+
+    act(() => {
+      result.current.dispatch.setBulkLoadState({ status: 'loading', loadedCount: 1, totalCount: 2 });
+    });
+    expect(result.current.bulk).toEqual({ status: 'loading', loadedCount: 1, totalCount: 2 });
+
+    act(() => {
+      result.current.dispatch.setFileLoading('other.json');
+    });
+    expect(result.current.bulk).toEqual({ status: 'idle' });
+    expect(store.getSnapshot().tabLoadStates.size).toBe(0);
+
+    act(() => {
+      result.current.dispatch.setBulkLoadState({ status: 'error', loadedCount: 0, totalCount: 2, errorMessage: 'x' });
+      result.current.dispatch.setFileError('other.json', 'fail');
+    });
+    expect(result.current.bulk).toEqual({ status: 'idle' });
+    expect(store.getSnapshot().tabLoadStates.size).toBe(0);
+
+    act(() => {
+      result.current.dispatch.setBulkLoadState({ status: 'loading', loadedCount: 1, totalCount: 2 });
+      result.current.dispatch.setFileIdle();
+    });
+    expect(result.current.bulk).toEqual({ status: 'idle' });
+    expect(store.getSnapshot().tabLoadStates.size).toBe(0);
   });
 });

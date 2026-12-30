@@ -1,4 +1,9 @@
-import type { EngineLogger, JsonDialectExtractContext, JsonSchemaDialect } from '../../../types.js';
+import type {
+  EngineLogger,
+  GenericJsonDeltaOptions,
+  JsonDialectExtractContext,
+  JsonSchemaDialect,
+} from '../../../types.js';
 import { applyGenericJsonDelta, extractGenericJsonSchema } from '../generic-json.js';
 
 export const GenericJsonDialect: JsonSchemaDialect = Object.freeze({
@@ -7,15 +12,19 @@ export const GenericJsonDialect: JsonSchemaDialect = Object.freeze({
     return true;
   },
   extract(root: Record<string, unknown>, ctx: JsonDialectExtractContext): void {
-    extractGenericJsonSchema(root, ctx.addField, ctx.shouldCancel);
+    extractGenericJsonSchema(root, ctx.addField, ctx.shouldCancel, {
+      maxNodeVisits: ctx.maxNodeVisits,
+      allowLargeSaves: ctx.allowLargeSaves,
+    });
   },
   applyDelta(
     root: Record<string, unknown>,
     tabId: string,
     key: string,
     rawVal: unknown,
-    logger?: EngineLogger
+    logger?: EngineLogger,
+    options?: GenericJsonDeltaOptions
   ): void {
-    applyGenericJsonDelta(root, tabId, key, rawVal, logger);
+    applyGenericJsonDelta(root, tabId, key, rawVal, logger, options);
   },
 });

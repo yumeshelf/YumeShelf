@@ -1210,4 +1210,169 @@ describe('SaveEditorSearchBar', () => {
     expect(onRetryLoad).toHaveBeenLastCalledWith('slot1.sav', { allowLargeSaves: true });
     expect(mockApi.loadSaveData).not.toHaveBeenCalled();
   });
+
+  it('forwards allowLargeSaves: true to both loadSaveData and setFileLoaded in handleReload fallback path', async () => {
+    const reloadedDto = createMockDto('big-slot.json');
+    const loadSaveData = vi.fn().mockResolvedValue(reloadedDto);
+    const store = createSaveEditorStore('game-1');
+    store.setFileLoaded(reloadedDto, { allowLargeSaves: true });
+    const mockApi = createMockElectronAPI({ loadSaveData });
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+        <SaveEditorSearchBar electronAPI={mockApi} />
+      </SaveEditorStoreProvider>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reload from disk' }));
+      await flushPromises();
+    });
+
+    expect(loadSaveData).toHaveBeenCalledWith({
+      gameKey: 'game-1',
+      fileName: 'big-slot.json',
+      options: { allowLargeSaves: true },
+    });
+    const reloadedStatus = store.getSnapshot().fileStatus;
+    expect(reloadedStatus.state === 'loaded' ? reloadedStatus.allowLargeSaves : false).toBe(true);
+  });
+
+  it('progressively loads all unloaded tabs on global Search, Copy JSON, and Export JSON using freshSnap payload and guards double-clicks and cancellations', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const lazyDto: NormalizedSaveDto = {
+      gameKey: 'game-lazy',
+      fileName: 'multi.json',
+      strategy: 'json',
+      lazyTabs: true,
+      tabs: [
+        { id: 'slot_0', label: 'Slot 1', count: 1, loaded: true },
+        { id: 'slot_1', label: 'Slot 2', count: undefined, loaded: false },
+      ],
+      fields: [
+        { id: 'slot_0:gold', tabId: 'slot_0', key: 'gold', label: 'Gold', value: 100, type: 'number' },
+      ],
+    };
+
+    let resolveTab!: (val: { gameKey: string; fileName: string; tabId: string; fields: SaveFieldDto[]; count: number }) => void;
+    const loadSaveTab = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ gameKey: string; fileName: string; tabId: string; fields: SaveFieldDto[]; count: number }>(
+          (resolve) => {
+            resolveTab = resolve;
+          }
+        )
+    );
+    const exportSaveJson = vi.fn().mockResolvedValue({ ok: true, filePath: 'out.json' });
+
+    const store = createSaveEditorStore('game-lazy');
+    store.setFileLoaded(lazyDto);
+    const mockApi = createMockElectronAPI({ loadSaveTab, exportSaveJson });
+
+    render(
+      <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+        <SaveEditorSearchBar electronAPI={mockApi} />
+      </SaveEditorStoreProvider>
+    );
+
+    const copyBtn = screen.getByRole('button', { name: 'Copy fields JSON' });
+    const exportBtn = screen.getByRole('button', { name: 'Export fields JSON' });
+
+    // Trigger Copy JSON and double-click guard while loading
+    fireEvent.click(copyBtn);
+    expect(copyBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(exportBtn).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(copyBtn);
+    expect(loadSaveTab).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveTab({
+        gameKey: 'game-lazy',
+        fileName: 'multi.json',
+        tabId: 'slot_1',
+        fields: [
+          { id: 'slot_1:mp', tabId: 'slot_1', key: 'mp', label: 'Mana', value: 55, type: 'number' },
+        ],
+        count: 1,
+      });
+      await flushPromises();
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedPayload = JSON.parse(writeText.mock.calls[0][0]);
+    expect(copiedPayload.fileName).toBe('multi.json');
+    expect(copiedPayload.fields.map((f: { id: string }) => f.id)).toEqual([
+      'slot_0:gold',
+      'slot_1:mp',
+    ]);
+
+    // Export JSON on a fresh lazy save outputs all progressively loaded tabs and freshSnap defaultFileName
+    act(() => {
+      store.setFileLoaded({ ...lazyDto, fileName: 'multi-export.json' });
+    });
+    fireEvent.click(exportBtn);
+    expect(exportBtn).toHaveAttribute('aria-disabled', 'true');
+    await act(async () => {
+      resolveTab({
+        gameKey: 'game-lazy',
+        fileName: 'multi-export.json',
+        tabId: 'slot_1',
+        fields: [
+          { id: 'slot_1:xp', tabId: 'slot_1', key: 'xp', label: 'XP', value: 900, type: 'number' },
+        ],
+        count: 1,
+      });
+      await flushPromises();
+    });
+
+    expect(exportSaveJson).toHaveBeenCalledTimes(1);
+    expect(exportSaveJson.mock.calls[0][0].defaultFileName).toBe('multi-export.json.fields.json');
+    const exportedPayload = JSON.parse(exportSaveJson.mock.calls[0][0].content);
+    expect(exportedPayload.fields.map((f: { id: string }) => f.id)).toEqual([
+      'slot_0:gold',
+      'slot_1:xp',
+    ]);
+
+    // Cancellation during Copy JSON stays silent and does NOT copy partial fields
+    writeText.mockClear();
+    act(() => {
+      store.setFileLoaded({ ...lazyDto, fileName: 'multi-cancel.json' });
+    });
+    const abortErr = new Error('Cancelled');
+    abortErr.name = 'AbortError';
+    loadSaveTab.mockRejectedValueOnce(abortErr);
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await flushPromises();
+    });
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Global search triggers progressive loading
+    loadSaveTab.mockResolvedValueOnce({
+      gameKey: 'game-lazy',
+      fileName: 'multi-search.json',
+      tabId: 'slot_1',
+      fields: [
+        { id: 'slot_1:key', tabId: 'slot_1', key: 'key', label: 'Dungeon Key', value: 1, type: 'number' },
+      ],
+      count: 1,
+    });
+    act(() => {
+      store.setFileLoaded({ ...lazyDto, fileName: 'multi-search.json' });
+    });
+    const searchInput = screen.getByRole('searchbox', { name: /search variables/i });
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: 'Dungeon' } });
+      fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+      await flushPromises();
+    });
+    expect(store.getSnapshot().pristineFieldsById.has('slot_1:key')).toBe(true);
+  });
 });

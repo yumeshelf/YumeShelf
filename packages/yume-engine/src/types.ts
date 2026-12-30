@@ -246,7 +246,9 @@ export type AddSaveFieldFn = (
   defaultScalar: number | string | boolean,
   defaultType: 'number' | 'string' | 'boolean',
   customLabel?: string,
-  readOnly?: boolean
+  readOnly?: boolean,
+  fallbackLabel?: string,
+  contextLabel?: string
 ) => void;
 
 /**
@@ -257,7 +259,12 @@ export type AddSaveFieldFn = (
  */
 export type SetSaveTabLabelFn = (tabId: string, label: string) => void;
 
-export interface JsonDialectExtractContext {
+export interface JsonDialectVisitOptions {
+  readonly maxNodeVisits?: number;
+  readonly allowLargeSaves?: boolean;
+}
+
+export interface JsonDialectExtractContext extends JsonDialectVisitOptions {
   readonly addField: AddSaveFieldFn;
   /**
    * Schema-extraction `VALID_TAB_ID_REGEX = /^[a-zA-Z0-9_-]+$/` remains
@@ -277,33 +284,42 @@ export interface JsonSchemaDeltaEntry {
 
 export interface JsonSchemaDialect {
   readonly id: string;
-  match(root: Record<string, unknown>): boolean;
+  match(root: Record<string, unknown>, options?: GenericJsonDeltaOptions): boolean;
   extract(root: Record<string, unknown>, ctx: JsonDialectExtractContext): void;
   applyDelta(
     root: Record<string, unknown>,
     tabId: string,
     key: string,
     rawVal: unknown,
-    logger?: EngineLogger
+    logger?: EngineLogger,
+    options?: GenericJsonDeltaOptions
   ): void;
   applyDeltas?(
     root: Record<string, unknown>,
     entries: readonly JsonSchemaDeltaEntry[],
-    logger?: EngineLogger
+    logger?: EngineLogger,
+    options?: GenericJsonDeltaOptions
   ): void;
 }
 
-export interface GenericJsonExtractOptions {
+export interface SlotDescriptor {
+  readonly rootKey: string;
+  readonly index: number;
+}
+
+export interface GenericJsonExtractOptions extends JsonDialectVisitOptions {
   readonly excludedRootKeys?: ReadonlySet<string>;
   /** Reserves dialect-owned non-fallback tab IDs (e.g. 'save-info', 'flow_*'); do not include built-in tabs 'variables' or 'switches' without also excluding their source root keys via excludedRootKeys. */
   readonly reservedTabIds?: ReadonlySet<string>;
   readonly initialVisits?: number;
+  readonly slotDescriptors?: ReadonlyMap<string, SlotDescriptor>;
 }
 
-export interface GenericJsonDeltaOptions {
+export interface GenericJsonDeltaOptions extends JsonDialectVisitOptions {
   readonly excludedRootKeys?: ReadonlySet<string>;
   /** Reserves dialect-owned non-fallback tab IDs (e.g. 'save-info', 'flow_*'); do not include built-in tabs 'variables' or 'switches' without also excluding their source root keys via excludedRootKeys. */
   readonly reservedTabIds?: ReadonlySet<string>;
+  readonly slotDescriptors?: ReadonlyMap<string, SlotDescriptor>;
 }
 
 export interface SaveSchemaOptions {
@@ -319,6 +335,7 @@ export interface SaveSchemaOptions {
   logger?: EngineLogger;
   maxBufferSizeBytes?: number;
   allowLargeSaves?: boolean;
+  readonly maxNodeVisits?: number;
   readonly dialects?: readonly JsonSchemaDialect[];
 }
 
@@ -335,7 +352,9 @@ export interface SaveCodecOptions {
   logger?: EngineLogger; // BYO-Logger seam defaulting to zero-allocation no-op
   maxBufferSizeBytes?: number;
   allowLargeSaves?: boolean;
+  readonly maxNodeVisits?: number;
   readonly dialects?: readonly JsonSchemaDialect[];
+  readonly slotDescriptors?: ReadonlyMap<string, SlotDescriptor>;
   savePath?: string;
   originalBuffer?: Buffer;
   wrapInZip?: boolean;
@@ -488,6 +507,8 @@ export interface SaveFieldDto {
   tabId: string;
   key: string;
   label: string;
+  /** Optional translatable object/row name prefix extracted from a sibling `name` field (excludes the key suffix). */
+  contextLabel?: string;
   value: number | string | boolean;
   type: 'number' | 'string' | 'boolean';
   readOnly?: boolean;
@@ -496,7 +517,11 @@ export interface SaveFieldDto {
 export interface SaveTabDto {
   id: string;
   label: string;
-  count: number;
+  readonly count?: number;
+  readonly loaded?: boolean;
+  readonly kind?: 'root' | 'array-slot';
+  readonly slotRoot?: string;
+  readonly slotIndex?: number;
 }
 
 export interface NormalizedSaveDto {
@@ -505,6 +530,7 @@ export interface NormalizedSaveDto {
   strategy: SupportedSaveStrategy;
   tabs: SaveTabDto[];
   fields: SaveFieldDto[];
+  readonly lazyTabs?: boolean;
 }
 
 export const DEFAULT_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB
@@ -530,8 +556,12 @@ export {
   defaultStalenessErrorMessage,
   type StalenessTrackerOptions,
 } from './utils/staleness-tracker.js';
-export type { SaveCodecErrorCode } from './saves/errors.js';
-export { SaveCodecError } from './saves/errors.js';
+export type { SaveCodecErrorCode, SaveVisitLimitMeta } from './saves/errors.js';
+export {
+  SaveCodecError,
+  formatSaveVisitLimitError,
+  parseSaveVisitLimitError,
+} from './saves/errors.js';
 export type {
   IProcessRunner,
   ProcessRunOptions,

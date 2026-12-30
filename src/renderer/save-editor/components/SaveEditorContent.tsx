@@ -17,11 +17,13 @@ import { useLocaleStrings } from '../../i18n/locale-strings';
 import {
   buildVirtualRows,
   computeGridColumnCount,
+  resolveFieldDisplayLabel,
   type SaveVirtualRow,
 } from '../domain/save-view-model';
 import {
   getTranslation,
   useActiveSaveTabId,
+  useSaveBulkLoadState,
   useSaveCollapsedSections,
   useSaveDirtyKeys,
   useSaveEditorDispatch,
@@ -33,8 +35,10 @@ import {
   useSaveModifiedFields,
   useSavePinnedIds,
   useSaveSearchQuery,
+  useSaveTabLoadState,
   useSaveTranslations,
 } from '../store/save-editor-store';
+import { useProgressiveTabLoader } from '../hooks/useProgressiveTabLoader';
 import { SaveFieldRow } from './SaveFieldRow';
 
 export interface SaveEditorContentProps {
@@ -74,6 +78,9 @@ export function SaveEditorContent({
   const pristineFieldsByTab = useSaveEditorSelector((s) => s.pristineFieldsByTab);
   const pristineFieldsById = useSaveEditorSelector((s) => s.pristineFieldsById);
   const activeTabId = useActiveSaveTabId();
+  const activeTabLoadState = useSaveTabLoadState(activeTabId);
+  const bulkLoadState = useSaveBulkLoadState();
+  const { loadTab } = useProgressiveTabLoader();
   const searchQuery = useSaveSearchQuery();
   const filters = useSaveFilters();
   const pinnedIds = useSavePinnedIds();
@@ -514,7 +521,11 @@ export function SaveEditorContent({
       </div>
     );
   } else if (fileStatus.state === 'error') {
-    if (fileStatus.errorCode === 'SAVE_TOO_LARGE') {
+    if (
+      fileStatus.errorCode === 'SAVE_TOO_LARGE' ||
+      fileStatus.errorCode === 'SAVE_VISIT_LIMIT_EXCEEDED'
+    ) {
+      const isVisitLimit = fileStatus.errorCode === 'SAVE_VISIT_LIMIT_EXCEEDED';
       const handleProceedLargeSave = async () => {
         if (isProceedingLargeSave) return;
         setIsProceedingLargeSave(true);
@@ -535,18 +546,56 @@ export function SaveEditorContent({
         }
       };
 
-      const rawActualBytes = fileStatus.errorMeta?.actualBytes;
-      const hasValidActualBytes =
-        typeof rawActualBytes === 'number' &&
-        Number.isFinite(rawActualBytes) &&
-        rawActualBytes >= 0;
-      const sizeDesc = hasValidActualBytes
-        ? (
-            strings.save_editor_large_file_desc ||
-            'This save file is {size}, which is larger than the 64 MB limit.'
-          ).replace('{size}', formatBytesMiB(rawActualBytes))
-        : strings.save_editor_large_file_desc_unknown ||
-          'This save file expands beyond the 64 MB limit.';
+      let promptTitle: string;
+      let sizeDesc: string;
+      let autoAllowLabel: string;
+
+      if (isVisitLimit) {
+        const rawActualVisits = fileStatus.errorMeta?.actualVisits;
+        const rawLimitVisits = fileStatus.errorMeta?.limitVisits;
+        const hasValidActualVisits =
+          typeof rawActualVisits === 'number' &&
+          Number.isFinite(rawActualVisits) &&
+          rawActualVisits >= 0;
+        const safeLimitVisits =
+          typeof rawLimitVisits === 'number' &&
+          Number.isFinite(rawLimitVisits) &&
+          Math.trunc(rawLimitVisits) > 0
+            ? Math.trunc(rawLimitVisits)
+            : 100_000;
+
+        promptTitle =
+          strings.save_editor_visit_limit_title || 'Large Save Structure (>100,000 nodes)';
+        sizeDesc = hasValidActualVisits
+          ? (
+              strings.save_editor_visit_limit_desc ||
+              'This save file contains {count} nodes, which exceeds the {limit} node safety limit.'
+            )
+              .replace('{count}', Math.trunc(rawActualVisits).toLocaleString())
+              .replace('{limit}', safeLimitVisits.toLocaleString())
+          : strings.save_editor_visit_limit_desc_unknown ||
+            'This save file exceeds the node safety limit.';
+        autoAllowLabel =
+          strings.save_editor_visit_limit_auto_allow ||
+          'Always allow large saves from now on';
+      } else {
+        const rawActualBytes = fileStatus.errorMeta?.actualBytes;
+        const hasValidActualBytes =
+          typeof rawActualBytes === 'number' &&
+          Number.isFinite(rawActualBytes) &&
+          rawActualBytes >= 0;
+        promptTitle = strings.save_editor_large_file_title || 'Large Save File (>64 MB)';
+        sizeDesc = hasValidActualBytes
+          ? (
+              strings.save_editor_large_file_desc ||
+              'This save file is {size}, which is larger than the 64 MB limit.'
+            ).replace('{size}', formatBytesMiB(rawActualBytes))
+          : strings.save_editor_large_file_desc_unknown ||
+            'This save file expands beyond the 64 MB limit.';
+        autoAllowLabel =
+          strings.save_editor_large_file_auto_allow ||
+          'Always allow saves over 64 MB from now on';
+      }
 
       const warningInfoText =
         strings.setting_auto_allow_large_saves_info ||
@@ -554,9 +603,7 @@ export function SaveEditorContent({
 
       content = (
         <div className="save-editor-large-file-state" role="alert">
-          <div className="save-editor-large-file-title">
-            {strings.save_editor_large_file_title || 'Large Save File (>64 MB)'}
-          </div>
+          <div className="save-editor-large-file-title">{promptTitle}</div>
           <p className="save-editor-large-file-desc">{sizeDesc}</p>
           <div className="save-editor-large-file-opt">
             <label>
@@ -565,10 +612,7 @@ export function SaveEditorContent({
                 checked={autoAllowLargeSavesChecked}
                 onChange={(e) => setAutoAllowLargeSavesChecked(e.target.checked)}
               />
-              <span>
-                {strings.save_editor_large_file_auto_allow ||
-                  'Always allow saves over 64 MB from now on'}
-              </span>
+              <span>{autoAllowLabel}</span>
             </label>
             <button
               type="button"
@@ -725,6 +769,44 @@ export function SaveEditorContent({
         );
       }
     }
+  } else if (activeTabLoadState.status === 'loading') {
+    content = (
+      <div className="loading" role="status" aria-live="polite" aria-busy="true">
+        <div className="loading-spinner" aria-hidden="true" />
+        <span>{strings.save_editor_loading_tab || 'Loading tab...'}</span>
+      </div>
+    );
+  } else if (activeTabLoadState.status === 'error') {
+    content = (
+      <div className="save-editor-error-box" role="alert">
+        <div className="save-editor-error-title">
+          {(strings.save_editor_tab_load_error || 'Failed to load tab: {error}').replace(
+            '{error}',
+            activeTabLoadState.errorMessage
+          )}
+        </div>
+        <div className="save-editor-error-actions">
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => void loadTab(activeTabId)}
+          >
+            {strings.save_editor_retry || 'Retry'}
+          </button>
+        </div>
+      </div>
+    );
+  } else if (totalFilteredFields === 0 && bulkLoadState.status === 'loading') {
+    content = (
+      <div className="loading" role="status" aria-live="polite" aria-busy="true">
+        <div className="loading-spinner" aria-hidden="true" />
+        <span>
+          {(strings.save_editor_bulk_load_progress || 'Loading tabs ({loaded}/{total})...')
+            .replace('{loaded}', String(bulkLoadState.loadedCount))
+            .replace('{total}', String(bulkLoadState.totalCount))}
+        </span>
+      </div>
+    );
   } else if (totalFilteredFields === 0) {
     content =
       searchQuery.trim().length > 0 ? (
@@ -880,12 +962,11 @@ export function SaveEditorContent({
                               ? rawModified
                               : field.value;
                           const isDirty = dirtyKeys.has(field.id);
-                          const normLabel = (field.label || '').normalize('NFC');
-                          const translatedLabel = getTranslation(translations, normLabel);
-                          const isTranslated = Boolean(
-                            translatedLabel && translatedLabel !== field.label
+                          const { label, isTranslated } = resolveFieldDisplayLabel(
+                            field,
+                            translations,
+                            getTranslation
                           );
-                          const label = translatedLabel ?? field.label;
 
                           return (
                             <SaveFieldRow
