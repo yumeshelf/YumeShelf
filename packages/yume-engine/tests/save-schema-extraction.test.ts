@@ -1314,5 +1314,71 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
       );
       assert.equal(slot1Fields.length, 4_000);
     });
+
+    it('uses sibling name as contextual fallback label while preserving _userMappings priority and skipping translation entries', () => {
+      const payload = {
+        db: {
+          db_table_kxjtli91zz0m: [
+            {
+              id: 1,
+              name: '#變數',
+              db_field_1640315796302: 42,
+              db_field_1640315803820: 7,
+              nested: { hp: 100 },
+              t: [{ lang: 'en-US', key: 'name', value: 'Vars' }],
+            },
+          ],
+          longNameRow: {
+            name: 'A'.repeat(120),
+            stat: 5,
+          },
+        },
+      };
+
+      const dto = extractSaveSchema('pure-json', payload);
+      const byId = new Map(dto.fields.map((f) => [f.id, f]));
+
+      assert.equal(
+        byId.get('db:db_table_kxjtli91zz0m[0].db_field_1640315803820')?.label,
+        '#變數 · db_field_1640315803820'
+      );
+      assert.equal(
+        byId.get('db:db_table_kxjtli91zz0m[0].id')?.label,
+        '#變數 · id'
+      );
+      assert.equal(
+        byId.get('db:db_table_kxjtli91zz0m[0].nested.hp')?.label,
+        '#變數 · hp'
+      );
+      assert.equal(
+        byId.get('db:db_table_kxjtli91zz0m[0].name')?.label,
+        'Variable db_table_kxjtli91zz0m[0].name'
+      );
+      assert.equal(
+        byId.get('db:db_table_kxjtli91zz0m[0].t[0].value')?.label,
+        'Variable db_table_kxjtli91zz0m[0].t[0].value'
+      );
+      assert.equal(
+        byId.get('db:longNameRow.stat')?.label,
+        'Variable longNameRow.stat'
+      );
+
+      // Verify _userMappings beats sibling context fallback
+      const mapped = extractSaveSchema('pure-json', {
+        _userMappings: {
+          'db_table_kxjtli91zz0m[0].db_field_1640315796302': 'My Custom Var',
+        },
+        db: {
+          db_table_kxjtli91zz0m: [
+            { name: '#變數', db_field_1640315796302: 42 },
+          ],
+        },
+      });
+      const mappedById = new Map(mapped.fields.map((f) => [f.id, f]));
+      assert.equal(
+        mappedById.get('db:db_table_kxjtli91zz0m[0].db_field_1640315796302')?.label,
+        'My Custom Var'
+      );
+    });
   });
 });

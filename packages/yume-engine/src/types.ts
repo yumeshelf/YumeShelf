@@ -246,7 +246,8 @@ export type AddSaveFieldFn = (
   defaultScalar: number | string | boolean,
   defaultType: 'number' | 'string' | 'boolean',
   customLabel?: string,
-  readOnly?: boolean
+  readOnly?: boolean,
+  fallbackLabel?: string
 ) => void;
 
 /**

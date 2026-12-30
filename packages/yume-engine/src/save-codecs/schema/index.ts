@@ -216,7 +216,8 @@ export function createSaveFieldCollector(
     defaultScalar,
     defaultType,
     customLabel,
-    readOnly
+    readOnly,
+    fallbackLabel
   ) => {
     if (shouldCancel?.()) {
       throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
@@ -235,16 +236,18 @@ export function createSaveFieldCollector(
       return;
     }
 
+    const safeFallback =
+      typeof fallbackLabel === 'string' && fallbackLabel.length > 0 ? fallbackLabel : undefined;
     let label: string;
     if (customLabel !== undefined) {
       label = customLabel.replace(/[\r\n]+/g, ' ').trim().normalize('NFC');
     } else if (tabId === 'switches') {
-      label = resolveMetadataLabel(metadata?.switches, key, userMappings, `Switch ${key}`);
+      label = resolveMetadataLabel(metadata?.switches, key, userMappings, safeFallback ?? `Switch ${key}`);
     } else if (tabId === 'items' || tabId === 'weapons' || tabId === 'armors') {
       const singular = tabId === 'items' ? 'Item' : tabId === 'weapons' ? 'Weapon' : 'Armor';
-      label = resolveMetadataLabel(metadata?.[tabId], key, userMappings, `${singular} ${key}`);
+      label = resolveMetadataLabel(metadata?.[tabId], key, userMappings, safeFallback ?? `${singular} ${key}`);
     } else {
-      label = resolveMetadataLabel(metadata?.variables, key, userMappings, `Variable ${key}`);
+      label = resolveMetadataLabel(metadata?.variables, key, userMappings, safeFallback ?? `Variable ${key}`);
     }
 
     const field: SaveFieldDto = {
@@ -274,7 +277,8 @@ export function createSaveFieldCollector(
     defaultScalar,
     defaultType,
     customLabel,
-    readOnly
+    readOnly,
+    fallbackLabel
   ) => {
     if (typeof tabId !== 'string' || typeof key !== 'string' || !tabId || tabId.includes(':')) {
       if (logger) {
@@ -300,7 +304,8 @@ export function createSaveFieldCollector(
       defaultScalar,
       defaultType,
       typeof customLabel === 'string' ? customLabel : undefined,
-      typeof readOnly === 'boolean' ? readOnly : undefined
+      typeof readOnly === 'boolean' ? readOnly : undefined,
+      typeof fallbackLabel === 'string' ? fallbackLabel : undefined
     );
   };
 

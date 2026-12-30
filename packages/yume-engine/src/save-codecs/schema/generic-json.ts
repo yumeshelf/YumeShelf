@@ -683,6 +683,34 @@ function incrementVisits(state: TraversalState): void {
   }
 }
 
+const MAX_CONTEXT_LABEL_LENGTH = 80;
+
+function readSiblingContextLabel(
+  node: Record<string, unknown> | unknown[]
+): string | null | undefined {
+  if (!isPlainObject(node)) {
+    return undefined;
+  }
+  if (
+    Object.hasOwn(node, 'lang') &&
+    Object.hasOwn(node, 'key') &&
+    Object.hasOwn(node, 'value')
+  ) {
+    return null;
+  }
+  if (!Object.hasOwn(node, 'name') || typeof node.name !== 'string') {
+    return undefined;
+  }
+  if (isOversizedOpaqueBlob(node.name)) {
+    return undefined;
+  }
+  const normalized = node.name.replace(/[\r\n]+/g, ' ').trim().normalize('NFC');
+  if (normalized.length === 0 || normalized.length > MAX_CONTEXT_LABEL_LENGTH) {
+    return undefined;
+  }
+  return normalized;
+}
+
 function visitGenericJsonNode(
   node: Record<string, unknown> | unknown[],
   tabId: string,
@@ -691,7 +719,8 @@ function visitGenericJsonNode(
   state: TraversalState,
   activeStack: WeakSet<object>,
   addField: AddSaveFieldFn,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
+  inheritedContextLabel?: string
 ): void {
   if (shouldCancel?.()) {
     throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
@@ -707,6 +736,8 @@ function visitGenericJsonNode(
   }
 
   incrementVisits(state);
+  const ownContext = readSiblingContextLabel(node);
+  const contextLabel = ownContext === null ? undefined : (ownContext ?? inheritedContextLabel);
   activeStack.add(node);
   try {
     if (Array.isArray(node)) {
@@ -720,7 +751,17 @@ function visitGenericJsonNode(
           incrementVisits(state);
           if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
           const defaultType = inferScalarTargetType(childVal);
-          addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
+          const fallbackLabel = contextLabel ? `${contextLabel} · [${i}]` : undefined;
+          addField(
+            tabId,
+            childKey,
+            childVal,
+            defaultScalarForType(defaultType),
+            defaultType,
+            undefined,
+            undefined,
+            fallbackLabel
+          );
         } else if (isContainer(childVal)) {
           visitGenericJsonNode(
             childVal,
@@ -730,7 +771,8 @@ function visitGenericJsonNode(
             state,
             activeStack,
             addField,
-            shouldCancel
+            shouldCancel,
+            contextLabel
           );
         }
       }
@@ -751,7 +793,17 @@ function visitGenericJsonNode(
         incrementVisits(state);
         if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
         const defaultType = inferScalarTargetType(childVal);
-        addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
+        const fallbackLabel = contextLabel && k !== 'name' ? `${contextLabel} · ${k}` : undefined;
+        addField(
+          tabId,
+          childKey,
+          childVal,
+          defaultScalarForType(defaultType),
+          defaultType,
+          undefined,
+          undefined,
+          fallbackLabel
+        );
       } else if (isContainer(childVal)) {
         visitGenericJsonNode(
           childVal,
@@ -761,7 +813,8 @@ function visitGenericJsonNode(
           state,
           activeStack,
           addField,
-          shouldCancel
+          shouldCancel,
+          contextLabel
         );
       }
     }
