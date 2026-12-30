@@ -329,20 +329,25 @@ describe('ESM / CJS / Subpath & Type Contracts', () => {
     assert.equal('readSafeDialectId' in cjsEngine, false);
   });
 
-  it('throws cjs.SaveCodecError with PARSE_FAILED on cjs.extractGenericJsonSchema initialVisits overflow', () => {
+  it('throws cjs.SaveCodecError with SAVE_VISIT_LIMIT_EXCEEDED on cjs.extractGenericJsonSchema initialVisits overflow', () => {
     assert.throws(
       () => {
         cjsEngine.extractGenericJsonSchema({}, () => {}, undefined, { initialVisits: 100_001 });
       },
       (err: unknown) =>
-        err instanceof cjsEngine.SaveCodecError && err.code === 'PARSE_FAILED'
+        err instanceof cjsEngine.SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 100_000
     );
 
     assert.throws(
       () => {
         extractGenericJsonSchema({}, () => {}, undefined, { initialVisits: 100_001 });
       },
-      (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 100_000
     );
   });
 });

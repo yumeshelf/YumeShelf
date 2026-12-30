@@ -11,6 +11,7 @@ import {
   type SaveUpdatesPayload,
   type SaveCodecOptions,
   type EngineLogger,
+  type JsonSchemaDialect,
 } from '../dist/index.js';
 import type {
   SaveFieldScalar as SubpathSaveFieldScalar,
@@ -345,6 +346,70 @@ describe('Surgical Save Delta Applicator (applySaveUpdates)', () => {
         options: { maxBufferSizeBytes: Number.POSITIVE_INFINITY },
       });
       assert.equal(decoded.variables._data[1], 42);
+    });
+
+    it('forwards resolved maxNodeVisits and allowLargeSaves through applySaveUpdates to dialects', async () => {
+      const seenMatchOpts: Array<{ maxNodeVisits?: number; allowLargeSaves?: boolean } | undefined> = [];
+      const seenApplyOpts: Array<{ maxNodeVisits?: number; allowLargeSaves?: boolean } | undefined> = [];
+
+      const spyDialect: JsonSchemaDialect = {
+        id: 'spy-visit-options',
+        match(_root, opts) {
+          seenMatchOpts.push(opts);
+          return true;
+        },
+        extract() {},
+        applyDelta(root, _tabId, key, rawVal, _logger, opts) {
+          seenApplyOpts.push(opts);
+          (root as Record<string, unknown>)[key] = rawVal;
+        },
+      };
+
+      const raw = Buffer.from(JSON.stringify({ gold: 10 }), 'utf8');
+      const updated = await applySaveUpdates(
+        'pure-json',
+        raw,
+        { 'variables:gold': 99 },
+        { dialects: [spyDialect], maxNodeVisits: 250, allowLargeSaves: true }
+      );
+      assert.equal(JSON.parse(updated.toString('utf8')).gold, 99);
+      assert.deepEqual(seenMatchOpts[0], { maxNodeVisits: 250, allowLargeSaves: true });
+      assert.deepEqual(seenApplyOpts[0], { maxNodeVisits: 250, allowLargeSaves: true });
+
+      // Invalid explicit maxNodeVisits resolves to safe fallback before reaching dialect
+      await applySaveUpdates(
+        'pure-json',
+        raw,
+        { 'variables:gold': 123 },
+        { dialects: [spyDialect], maxNodeVisits: -5, allowLargeSaves: true }
+      );
+      assert.deepEqual(seenMatchOpts[1], { maxNodeVisits: 1_000_000, allowLargeSaves: true });
+      assert.deepEqual(seenApplyOpts[1], { maxNodeVisits: 1_000_000, allowLargeSaves: true });
+
+      // Batch applyDeltas path also receives forwarded options
+      const seenBatchOpts: Array<{ maxNodeVisits?: number; allowLargeSaves?: boolean } | undefined> = [];
+      const batchSpyDialect: JsonSchemaDialect = {
+        id: 'spy-batch-visit-options',
+        match() {
+          return true;
+        },
+        extract() {},
+        applyDelta() {},
+        applyDeltas(root, entries, _logger, opts) {
+          seenBatchOpts.push(opts);
+          for (const e of entries) {
+            (root as Record<string, unknown>)[e.key] = e.rawVal;
+          }
+        },
+      };
+      const updatedBatch = await applySaveUpdates(
+        'pure-json',
+        raw,
+        { 'variables:gold': 555 },
+        { dialects: [batchSpyDialect], maxNodeVisits: 75 }
+      );
+      assert.equal(JSON.parse(updatedBatch.toString('utf8')).gold, 555);
+      assert.deepEqual(seenBatchOpts[0], { maxNodeVisits: 75 });
     });
   });
 });

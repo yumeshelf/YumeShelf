@@ -4,6 +4,12 @@ import * as zlib from 'node:zlib';
 import {
   YumeEngine,
   extractSaveSchema,
+  extractGenericJsonSchema,
+  applyGenericJsonDelta,
+  isOversizedOpaqueBlob,
+  MAX_GENERIC_JSON_VISITS,
+  LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
   normalizeSaveStrategy,
   STRATEGY_CANONICAL_MAP,
   safeLog,
@@ -20,12 +26,14 @@ import {
   type ShorthandSaveStrategy,
   type SupportedSaveStrategy,
 } from '../dist/index.js';
-import type {
-  NormalizedSaveDto as SubpathNormalizedSaveDto,
-  SaveFieldDto as SubpathSaveFieldDto,
-  SaveTabDto as SubpathSaveTabDto,
-  SaveSchemaOptions as SubpathSaveSchemaOptions,
-  SaveCodecOptions as SubpathSaveCodecOptions,
+import {
+  formatSaveVisitLimitError,
+  parseSaveVisitLimitError,
+  type NormalizedSaveDto as SubpathNormalizedSaveDto,
+  type SaveFieldDto as SubpathSaveFieldDto,
+  type SaveTabDto as SubpathSaveTabDto,
+  type SaveSchemaOptions as SubpathSaveSchemaOptions,
+  type SaveCodecOptions as SubpathSaveCodecOptions,
 } from '../dist/types.js';
 import {
   createRpgMakerMvSaveFixture,
@@ -889,6 +897,281 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
           return true;
         }
       );
+    });
+  });
+
+  describe('Visit Cap Seam, Runtime Error Contract & Opaque Blob Exclusion', () => {
+    it('exports visit-cap constants, resolver fallback boundaries, and runtime error helpers from @yumeshelf/engine/types', () => {
+      assert.equal(MAX_GENERIC_JSON_VISITS, 100_000);
+      assert.equal(LARGE_SAVE_MAX_GENERIC_JSON_VISITS, 1_000_000);
+
+      // Explicit positive finite values win via Math.trunc
+      assert.equal(resolveMaxGenericJsonVisits({ maxNodeVisits: 50 }), 50);
+      assert.equal(resolveMaxGenericJsonVisits({ maxNodeVisits: 42.9 }), 42);
+      assert.equal(resolveMaxGenericJsonVisits({ maxNodeVisits: 50, allowLargeSaves: true }), 50);
+
+      // Default & allowLargeSaves
+      assert.equal(resolveMaxGenericJsonVisits(), 100_000);
+      assert.equal(resolveMaxGenericJsonVisits({ allowLargeSaves: false }), 100_000);
+      assert.equal(resolveMaxGenericJsonVisits({ allowLargeSaves: true }), 1_000_000);
+
+      // Invalid / non-positive / non-finite / NaN / sub-1 values fall back safely
+      for (const bad of [0, -1, -100, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        assert.equal(resolveMaxGenericJsonVisits({ maxNodeVisits: bad }), 100_000);
+        assert.equal(
+          resolveMaxGenericJsonVisits({ maxNodeVisits: bad, allowLargeSaves: true }),
+          1_000_000
+        );
+      }
+
+      // Runtime helper exports from ../dist/types.js (@yumeshelf/engine/types)
+      const formatted = formatSaveVisitLimitError(154_727, 100_000, 'Generic JSON');
+      assert.equal(
+        formatted,
+        'SAVE_VISIT_LIMIT_EXCEEDED:154727:100000: Generic JSON exceeded maximum node visit limit (154727 > 100000 nodes)'
+      );
+      assert.deepEqual(parseSaveVisitLimitError(formatted), {
+        actualVisits: 154_727,
+        limitVisits: 100_000,
+      });
+
+      const formattedUnknown = formatSaveVisitLimitError(null, 1_000_000, 'Generic JSON');
+      assert.deepEqual(parseSaveVisitLimitError(formattedUnknown), {
+        actualVisits: null,
+        limitVisits: 1_000_000,
+      });
+      assert.equal(parseSaveVisitLimitError('unrelated error'), null);
+      assert.equal(parseSaveVisitLimitError('SAVE_VISIT_LIMIT_EXCEEDED:10:0: bad limit'), null);
+    });
+
+    it('enforces default 100_000 cap, allowLargeSaves 1_000_000 cap, and initialVisits against resolved maxVisits', () => {
+      // Build a flat root object with 100_001 scalar properties -> 100_001 visits
+      const payload: Record<string, number> = {};
+      for (let i = 0; i < 100_001; i += 1) {
+        payload[`k${i}`] = i;
+      }
+
+      assert.throws(
+        () => extractSaveSchema('pure-json', payload),
+        (err: unknown) => {
+          assert.ok(err instanceof SaveCodecError);
+          assert.equal(err.code, 'SAVE_VISIT_LIMIT_EXCEEDED');
+          assert.deepEqual(err.meta, { actualVisits: 100_001, limitVisits: 100_000 });
+          assert.deepEqual(parseSaveVisitLimitError(err.message), {
+            actualVisits: 100_001,
+            limitVisits: 100_000,
+          });
+          return true;
+        }
+      );
+
+      // allowLargeSaves: true permits 100_001..1_000_000
+      const largeDto = extractSaveSchema('pure-json', payload, { allowLargeSaves: true });
+      assert.equal(largeDto.fields.length, 100_001);
+
+      // initialVisits validated against resolved maxVisits (not hardcoded 100_000)
+      assert.throws(
+        () =>
+          extractGenericJsonSchema({ a: 1 }, () => {}, undefined, {
+            initialVisits: 150_000,
+          }),
+        (err: unknown) =>
+          err instanceof SaveCodecError &&
+          err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+          err.meta?.actualVisits === 150_000 &&
+          err.meta?.limitVisits === 100_000
+      );
+
+      const emitted: string[] = [];
+      extractGenericJsonSchema(
+        { a: 1 },
+        (_tabId, key) => emitted.push(key),
+        undefined,
+        { initialVisits: 150_000, allowLargeSaves: true }
+      );
+      assert.deepEqual(emitted, ['a']);
+
+      // Exceeding 1_000_000 even with allowLargeSaves: true rejects with SAVE_VISIT_LIMIT_EXCEEDED
+      assert.throws(
+        () =>
+          extractGenericJsonSchema({ a: 1 }, () => {}, undefined, {
+            initialVisits: 1_000_000,
+            allowLargeSaves: true,
+          }),
+        (err: unknown) =>
+          err instanceof SaveCodecError &&
+          err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+          err.meta?.actualVisits === 1_000_001 &&
+          err.meta?.limitVisits === 1_000_000
+      );
+
+      // Infinite initialVisits reports actualVisits: null
+      assert.throws(
+        () =>
+          extractGenericJsonSchema({ a: 1 }, () => {}, undefined, {
+            initialVisits: Number.POSITIVE_INFINITY,
+          }),
+        (err: unknown) =>
+          err instanceof SaveCodecError &&
+          err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+          err.meta?.actualVisits === null &&
+          err.meta?.limitVisits === 100_000
+      );
+    });
+
+    it('skips oversized opaque blobs across all 4 call sites after counting visits, keeps prose/short-padded strings editable, and preserves skipped blobs on round-trip', () => {
+      const rawBase64 = 'A'.repeat(4_096);
+      const dataUri = `data:image/png;base64,${'B'.repeat(4_096)}`;
+      const paddedBase64 = `   ${'C'.repeat(4_096)}   `;
+      const shortPadded = `   ${'D'.repeat(4_090)}   `;
+      const longProse = `${'dialogue text '.repeat(350)}end`;
+
+      assert.equal(isOversizedOpaqueBlob(rawBase64), true);
+      assert.equal(isOversizedOpaqueBlob(dataUri), true);
+      assert.equal(isOversizedOpaqueBlob(paddedBase64), true);
+      assert.equal(isOversizedOpaqueBlob(shortPadded), false);
+      assert.equal(isOversizedOpaqueBlob(longProse), false);
+      assert.equal(isOversizedOpaqueBlob('A'.repeat(4_095)), false);
+
+      interface BlobCase {
+        name: string;
+        build: () => Record<string, unknown>;
+        blobTab: string;
+        blobKey: string;
+        siblingTab: string;
+        siblingKey: string;
+        readBlob: (root: Record<string, unknown>) => unknown;
+        readSibling: (root: Record<string, unknown>) => unknown;
+        visitLimitBeforeBlob: number;
+      }
+
+      const cases: BlobCase[] = [
+        {
+          name: 'root-level scalar (extractGenericJsonSchema)',
+          build: () => ({
+            thumbnail: dataUri,
+            note: shortPadded,
+            prose: longProse,
+            counter: 7,
+          }),
+          blobTab: 'variables',
+          blobKey: 'thumbnail',
+          siblingTab: 'variables',
+          siblingKey: 'counter',
+          readBlob: (r) => r.thumbnail,
+          readSibling: (r) => r.counter,
+          visitLimitBeforeBlob: 0,
+        },
+        {
+          name: 'nested object (visitGenericJsonNode object branch)',
+          build: () => ({
+            slot: {
+              snapshot: rawBase64,
+              padded: paddedBase64,
+              note: shortPadded,
+              prose: longProse,
+              hp: 100,
+            },
+          }),
+          blobTab: 'slot',
+          blobKey: 'snapshot',
+          siblingTab: 'slot',
+          siblingKey: 'hp',
+          readBlob: (r) => (r.slot as Record<string, unknown>).snapshot,
+          readSibling: (r) => (r.slot as Record<string, unknown>).hp,
+          visitLimitBeforeBlob: 1,
+        },
+        {
+          name: 'nested array (visitGenericJsonNode array branch)',
+          build: () => ({
+            items: [rawBase64, shortPadded, longProse, 42],
+          }),
+          blobTab: 'items',
+          blobKey: '[0]',
+          siblingTab: 'items',
+          siblingKey: '[3]',
+          readBlob: (r) => (r.items as unknown[])[0],
+          readSibling: (r) => (r.items as unknown[])[3],
+          visitLimitBeforeBlob: 1,
+        },
+        {
+          name: 'flat map (extractFlatMap)',
+          build: () => ({
+            string_map: {
+              shot: paddedBase64,
+              note: shortPadded,
+              prose: longProse,
+              hero: 'Alice',
+            },
+          }),
+          blobTab: 'variables',
+          blobKey: 'shot',
+          siblingTab: 'variables',
+          siblingKey: 'hero',
+          readBlob: (r) => (r.string_map as Record<string, unknown>).shot,
+          readSibling: (r) => (r.string_map as Record<string, unknown>).hero,
+          visitLimitBeforeBlob: 0,
+        },
+        {
+          name: 'scoped container object (extractScopedContainer object branch)',
+          build: () => ({
+            variables: {
+              shot: dataUri,
+              note: shortPadded,
+              prose: longProse,
+              gold: 10,
+            },
+          }),
+          blobTab: 'variables',
+          blobKey: 'shot',
+          siblingTab: 'variables',
+          siblingKey: 'gold',
+          readBlob: (r) => (r.variables as Record<string, unknown>).shot,
+          readSibling: (r) => (r.variables as Record<string, unknown>).gold,
+          visitLimitBeforeBlob: 0,
+        },
+        {
+          name: 'scoped container array (extractScopedContainer array branch)',
+          build: () => ({
+            variables: [rawBase64, shortPadded, longProse, 55],
+          }),
+          blobTab: 'variables',
+          blobKey: '0',
+          siblingTab: 'variables',
+          siblingKey: '3',
+          readBlob: (r) => (r.variables as unknown[])[0],
+          readSibling: (r) => (r.variables as unknown[])[3],
+          visitLimitBeforeBlob: 0,
+        },
+      ];
+
+      for (const tc of cases) {
+        const root = tc.build();
+        const originalBlob = tc.readBlob(root);
+        const dto = extractSaveSchema('pure-json', root);
+        const ids = new Set(dto.fields.map((f) => f.id));
+
+        assert.equal(ids.has(`${tc.blobTab}:${tc.blobKey}`), false, `${tc.name}: blob must be skipped`);
+        assert.equal(ids.has(`${tc.siblingTab}:${tc.siblingKey}`), true, `${tc.name}: sibling must remain`);
+        assert.ok(dto.fields.some((f) => f.value === shortPadded), `${tc.name}: short padded string must remain editable`);
+        assert.ok(dto.fields.some((f) => f.value === longProse), `${tc.name}: long prose must remain editable`);
+
+        // Confirm incrementVisits ran BEFORE skipping opaque blob
+        assert.throws(
+          () =>
+            extractGenericJsonSchema(tc.build(), () => {}, undefined, {
+              maxNodeVisits: Math.max(1, tc.visitLimitBeforeBlob),
+            }),
+          (err: unknown) => err instanceof SaveCodecError && err.code === 'SAVE_VISIT_LIMIT_EXCEEDED',
+          `${tc.name}: skipped blob must still count toward visit budget`
+        );
+
+        // Sibling mutation preserves skipped blob byte-for-byte
+        const nextSiblingVal = typeof tc.readSibling(root) === 'string' ? 'Bob' : 999;
+        applyGenericJsonDelta(root, tc.siblingTab, tc.siblingKey, nextSiblingVal);
+        assert.equal(tc.readSibling(root), nextSiblingVal, `${tc.name}: sibling mutated`);
+        assert.strictEqual(tc.readBlob(root), originalBlob, `${tc.name}: skipped blob preserved verbatim`);
+      }
     });
   });
 });

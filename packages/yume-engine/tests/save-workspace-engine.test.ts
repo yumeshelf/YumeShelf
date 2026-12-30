@@ -27,6 +27,7 @@ import {
   type SaveWorkspaceGamePaths,
   type SaveWorkspaceLoadOptions,
   type SaveWorkspaceWriteOptions,
+  type JsonSchemaDialect,
 } from '../dist/index.js';
 
 // Compile-time contract assertions verified by `tsc --noEmit -p tsconfig.test.json`
@@ -1707,5 +1708,64 @@ describe('SaveWorkspaceEngine', () => {
       { fileName: 'existing_finfo.dat' }
     );
     assert.deepEqual(decExisting.flag_map, ['mem_a', 'mem_b']);
+  });
+
+  it('forwards explicit maxNodeVisits and allowLargeSaves from loadSave and writeSave into schema extraction and dialects', async () => {
+    const saveDir = path.resolve('/virtual/visit-cap-saves');
+    const mappingDir = path.resolve('/virtual/visit-cap-mappings');
+    const jsonPath = path.join(saveDir, 'many.json');
+    const obj: Record<string, number> = {};
+    for (let i = 0; i < 60; i += 1) {
+      obj[`k${i}`] = i;
+    }
+    const mem = createMemoryWritableFs({
+      initialFiles: { [jsonPath]: JSON.stringify(obj) },
+    });
+    const engine = new SaveWorkspaceEngine({
+      getGamePaths: async () => ({
+        exeDir: path.resolve('/virtual/visit-cap-exe'),
+        saveDir,
+        dataDir: path.resolve('/virtual/visit-cap-data'),
+        langDataDir: null,
+      }),
+      customMappingDir: mappingDir,
+      fileSystem: mem.fileSystem,
+    });
+
+    await assert.rejects(
+      () => engine.loadSave('g-visit', 'many.json', { maxNodeVisits: 50 }),
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 50
+    );
+
+    const loaded = await engine.loadSave('g-visit', 'many.json', { maxNodeVisits: 100 });
+    assert.equal(loaded.fields.length, 60);
+
+    let capturedWriteOpts: { maxNodeVisits?: number; allowLargeSaves?: boolean } | undefined;
+    const spyDialect: JsonSchemaDialect = {
+      id: 'workspace-spy',
+      match() {
+        return true;
+      },
+      extract() {},
+      applyDelta(root, _tabId, key, rawVal, _logger, opts) {
+        capturedWriteOpts = opts;
+        (root as Record<string, unknown>)[key] = rawVal;
+      },
+    };
+    const writeRes = await engine.writeSave(
+      'g-visit',
+      'many.json',
+      { 'variables:k0': 777 },
+      { dialects: [spyDialect], maxNodeVisits: 80, allowLargeSaves: true, createBackup: false }
+    );
+    assert.equal(writeRes.ok, true);
+    assert.deepEqual(capturedWriteOpts, { maxNodeVisits: 80, allowLargeSaves: true });
+    assert.equal(
+      JSON.parse(mem.files.get(path.resolve(jsonPath))!.data.toString('utf8')).k0,
+      777
+    );
   });
 });

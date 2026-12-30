@@ -38,6 +38,7 @@ import {
 import { parseSaveUpdateKey } from './update-key.js';
 import type {
   CanonicalSaveStrategy,
+  GenericJsonDeltaOptions,
   JsonSchemaDeltaEntry,
   JsonSchemaDialect,
   SaveCodecContext,
@@ -53,7 +54,14 @@ import {
   readSafeDialectId,
   resolveJsonSchemaDialect,
 } from './schema/dialects/index.js';
-import { applyGenericJsonDelta, extractGenericJsonSchema } from './schema/generic-json.js';
+import {
+  applyGenericJsonDelta,
+  extractGenericJsonSchema,
+  isOversizedOpaqueBlob,
+  LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
+  MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
+} from './schema/generic-json.js';
 import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
 import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
@@ -154,6 +162,10 @@ export {
   GenericJsonDialect,
   extractGenericJsonSchema,
   applyGenericJsonDelta,
+  isOversizedOpaqueBlob,
+  MAX_GENERIC_JSON_VISITS,
+  LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
 };
 export { normalizeSaveEngineFamily } from './engine-family.js';
 export type {
@@ -995,8 +1007,19 @@ export async function applySaveUpdates(
     throw new SaveCodecError('Decoded save payload is not a plain object', 'PARSE_FAILED');
   }
 
-  const jsonDialect = isJsonDialectStrategy(effectiveStrategy)
-    ? resolveJsonSchemaDialect(decoded, snapshotDialects, options?.logger)
+  const isJsonDialect = isJsonDialectStrategy(effectiveStrategy);
+  const maxNodeVisits = isJsonDialect ? resolveMaxGenericJsonVisits(options) : undefined;
+  const jsonDialectOptions: GenericJsonDeltaOptions | undefined =
+    maxNodeVisits !== undefined
+      ? {
+          maxNodeVisits,
+          ...(options?.allowLargeSaves !== undefined
+            ? { allowLargeSaves: options.allowLargeSaves }
+            : {}),
+        }
+      : undefined;
+  const jsonDialect = isJsonDialect
+    ? resolveJsonSchemaDialect(decoded, snapshotDialects, options?.logger, jsonDialectOptions)
     : undefined;
   const rawApplyDeltas = jsonDialect?.applyDeltas;
   const useBatchApplyDeltas = typeof rawApplyDeltas === 'function';
@@ -1189,7 +1212,8 @@ export async function applySaveUpdates(
               tabId,
               key,
               rawVal,
-              options?.logger
+              options?.logger,
+              jsonDialectOptions
             );
           }
         }
@@ -1218,7 +1242,8 @@ export async function applySaveUpdates(
       jsonDialect,
       decoded as Record<string, unknown>,
       jsonDeltaEntries,
-      options?.logger
+      options?.logger,
+      jsonDialectOptions
     );
   }
 

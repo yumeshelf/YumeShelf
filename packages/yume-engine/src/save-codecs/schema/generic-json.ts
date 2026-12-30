@@ -4,7 +4,7 @@ import {
   isPlainObject,
   normalizeScalarValue,
 } from '../sanitize.js';
-import { SaveCodecError } from '../errors.js';
+import { formatSaveVisitLimitError, SaveCodecError } from '../errors.js';
 import { safeLog } from '../safe-log.js';
 import type {
   AddSaveFieldFn,
@@ -27,12 +27,56 @@ export const GENERIC_JSON_RESERVED_ROOT_KEYS = new Set([
 
 export const MAX_GENERIC_JSON_DEPTH = 64;
 export const MAX_GENERIC_JSON_VISITS = 100_000;
+export const LARGE_SAVE_MAX_GENERIC_JSON_VISITS = 1_000_000;
+
+const OPAQUE_BLOB_MIN_LENGTH = 4_096;
+const DATA_URI_IMAGE_BASE64_REGEX = /^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=_-]+$/;
+const BASE64_LIKE_PAYLOAD_REGEX = /^[A-Za-z0-9+/=_-]+$/;
 
 const VALID_TAB_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const CANONICAL_ARRAY_INDEX_REGEX = /^(0|[1-9]\d*)$/;
 
 interface TraversalState {
   visits: number;
+  maxVisits: number;
+}
+
+export function resolveMaxGenericJsonVisits(options?: {
+  maxNodeVisits?: number;
+  allowLargeSaves?: boolean;
+}): number {
+  const raw = options?.maxNodeVisits;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const truncated = Math.trunc(raw);
+    if (truncated > 0) {
+      return truncated;
+    }
+  }
+  return options?.allowLargeSaves === true
+    ? LARGE_SAVE_MAX_GENERIC_JSON_VISITS
+    : MAX_GENERIC_JSON_VISITS;
+}
+
+export function isOversizedOpaqueBlob(val: string): boolean {
+  if (val.length < OPAQUE_BLOB_MIN_LENGTH) {
+    return false;
+  }
+  let start = 0;
+  let end = val.length;
+  while (start < end && /\s/.test(val[start])) {
+    start += 1;
+  }
+  while (end > start && /\s/.test(val[end - 1])) {
+    end -= 1;
+  }
+  if (end - start < OPAQUE_BLOB_MIN_LENGTH) {
+    return false;
+  }
+  const trimmed = start === 0 && end === val.length ? val : val.slice(start, end);
+  return (
+    DATA_URI_IMAGE_BASE64_REGEX.test(trimmed) ||
+    BASE64_LIKE_PAYLOAD_REGEX.test(trimmed)
+  );
 }
 
 export type GenericJsonPathSegment =
@@ -128,10 +172,15 @@ export function parseGenericJsonPath(pathStr: string): GenericJsonPathSegment[] 
 
 function incrementVisits(state: TraversalState): void {
   state.visits += 1;
-  if (state.visits > MAX_GENERIC_JSON_VISITS) {
+  if (state.visits > state.maxVisits) {
     throw new SaveCodecError(
-      'Generic JSON schema traversal exceeded maximum node visit limit',
-      'PARSE_FAILED'
+      formatSaveVisitLimitError(
+        state.visits,
+        state.maxVisits,
+        'Generic JSON schema traversal'
+      ),
+      'SAVE_VISIT_LIMIT_EXCEEDED',
+      { meta: { actualVisits: state.visits, limitVisits: state.maxVisits } }
     );
   }
 }
@@ -171,6 +220,7 @@ function visitGenericJsonNode(
         const childVal = node[i];
         if (isScalar(childVal)) {
           incrementVisits(state);
+          if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
           const defaultType = inferScalarTargetType(childVal);
           addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
         } else if (isContainer(childVal)) {
@@ -201,6 +251,7 @@ function visitGenericJsonNode(
 
       if (isScalar(childVal)) {
         incrementVisits(state);
+        if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
         const defaultType = inferScalarTargetType(childVal);
         addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
       } else if (isContainer(childVal)) {
@@ -236,7 +287,9 @@ function extractFlatMap(
     }
     if (key === '@c' || key.startsWith('@') || isDangerousKey(key)) continue;
     incrementVisits(state);
-    addField(tabId, key, collection[key], defaultScalar, defaultType);
+    const rawVal = collection[key];
+    if (typeof rawVal === 'string' && isOversizedOpaqueBlob(rawVal)) continue;
+    addField(tabId, key, rawVal, defaultScalar, defaultType);
   }
 }
 
@@ -274,6 +327,7 @@ function extractScopedContainer(
           );
         } else {
           incrementVisits(state);
+          if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
           addField(tabId, String(i), childVal, defaultScalar, defaultType);
         }
       }
@@ -299,6 +353,7 @@ function extractScopedContainer(
         );
       } else {
         incrementVisits(state);
+        if (typeof childVal === 'string' && isOversizedOpaqueBlob(childVal)) continue;
         addField(tabId, key, childVal, defaultScalar, defaultType);
       }
     }
@@ -316,10 +371,15 @@ export function extractGenericJsonSchema(
   if (!isPlainObject(rawData)) {
     return;
   }
-  if (typeof options?.initialVisits === 'number' && options.initialVisits > MAX_GENERIC_JSON_VISITS) {
+  const maxVisits = resolveMaxGenericJsonVisits(options);
+  if (typeof options?.initialVisits === 'number' && options.initialVisits > maxVisits) {
+    const safeActual = Number.isFinite(options.initialVisits)
+      ? Math.trunc(options.initialVisits)
+      : null;
     throw new SaveCodecError(
-      'Generic JSON schema traversal exceeded maximum node visit limit',
-      'PARSE_FAILED'
+      formatSaveVisitLimitError(safeActual, maxVisits, 'Generic JSON schema traversal'),
+      'SAVE_VISIT_LIMIT_EXCEEDED',
+      { meta: { actualVisits: safeActual, limitVisits: maxVisits } }
     );
   }
   const initialVisits =
@@ -333,7 +393,7 @@ export function extractGenericJsonSchema(
 
   const activeStack = new WeakSet<object>();
   activeStack.add(rawData);
-  const state: TraversalState = { visits: initialVisits };
+  const state: TraversalState = { visits: initialVisits, maxVisits };
 
   if (!excludedRootKeys?.has('int_map') && isPlainObject(rawData.int_map)) {
     extractFlatMap('variables', rawData.int_map, 0, 'number', state, addField, shouldCancel);
@@ -401,6 +461,7 @@ export function extractGenericJsonSchema(
       );
     } else {
       incrementVisits(state);
+      if (typeof val === 'string' && isOversizedOpaqueBlob(val)) continue;
       addField('variables', propKey, val, 0, 'number');
     }
   }

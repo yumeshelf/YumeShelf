@@ -20,6 +20,7 @@ import {
   loadWolfRpgMetadataWithSource,
   normalizeSaveEngineFamily,
   normalizeSaveStrategy,
+  resolveMaxGenericJsonVisits,
   type UnityAesKeyDescriptor,
 } from '../save-codecs/index.js';
 import { isDotNetBinaryFormatterMagic } from '../save-codecs/binary-magic.js';
@@ -702,6 +703,7 @@ export class SaveWorkspaceEngine {
         activeStrategy ||
         detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
       const resolvedStrategy = normalizeSaveStrategy(detected || fileName);
+      const maxNodeVisits = resolveMaxGenericJsonVisits(restOptions);
       const schemaOptions: SaveSchemaOptions = {
         ...(restOptions.stalenessTimeoutMs !== undefined
           ? { stalenessTimeoutMs: restOptions.stalenessTimeoutMs }
@@ -722,6 +724,7 @@ export class SaveWorkspaceEngine {
         ...(restOptions.allowLargeSaves !== undefined
           ? { allowLargeSaves: restOptions.allowLargeSaves }
           : {}),
+        maxNodeVisits,
         ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
         gameKey,
         fileName,

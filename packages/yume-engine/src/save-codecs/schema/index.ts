@@ -12,8 +12,10 @@ import { extractRpgMakerRgssSchema } from './rpg-maker-rgss.js';
 import { extractUnrealGvasSchema } from './unreal-gvas.js';
 import { extractUnityUtageSchema } from './unity-utage.js';
 import { readSafeDialectId, resolveJsonSchemaDialect } from './dialects/index.js';
+import { resolveMaxGenericJsonVisits } from './generic-json.js';
 import type {
   EngineLogger,
+  GenericJsonDeltaOptions,
   JsonSchemaDialect,
   NormalizedSaveDto,
   SaveFieldDto,
@@ -716,13 +718,29 @@ export function extractSaveSchema(
           { rawType: rawDialects === null ? 'null' : typeof rawDialects }
         );
       }
-      const dialect = resolveJsonSchemaDialect(rawData, validDialects, options?.logger);
+      const maxNodeVisits = resolveMaxGenericJsonVisits(options);
+      const dialectOptions: GenericJsonDeltaOptions = {
+        maxNodeVisits,
+        ...(options?.allowLargeSaves !== undefined
+          ? { allowLargeSaves: options.allowLargeSaves }
+          : {}),
+      };
+      const dialect = resolveJsonSchemaDialect(
+        rawData,
+        validDialects,
+        options?.logger,
+        dialectOptions
+      );
       resolvedDialect = dialect;
       dialect.extract(rawData, {
         addField: dialectAddField,
         setTabLabel,
         shouldCancel: options?.shouldCancel,
         logger: options?.logger,
+        maxNodeVisits,
+        ...(options?.allowLargeSaves !== undefined
+          ? { allowLargeSaves: options.allowLargeSaves }
+          : {}),
       });
       break;
     }

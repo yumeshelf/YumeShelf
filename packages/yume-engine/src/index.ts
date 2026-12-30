@@ -119,6 +119,10 @@ import {
   GenericJsonDialect,
   extractGenericJsonSchema,
   applyGenericJsonDelta,
+  isOversizedOpaqueBlob,
+  MAX_GENERIC_JSON_VISITS,
+  LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
   toFungusFlowchartTabId,
   encodeFungusVariableKey,
   decodeFungusVariableKey,
@@ -150,7 +154,11 @@ import {
   type PeResourceDecoderOptions,
   type PeVersionMetadata,
 } from './pe/index.js';
-import { formatSaveTooLargeCodecMessage } from './saves/errors.js';
+import {
+  formatSaveTooLargeCodecMessage,
+  formatSaveVisitLimitError,
+  parseSaveVisitLimitError,
+} from './saves/errors.js';
 import {
   createAbortError,
   throwIfCancelled,
@@ -275,6 +283,8 @@ export type {
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
   formatSaveTooLargeCodecMessage,
+  formatSaveVisitLimitError,
+  parseSaveVisitLimitError,
   STRATEGY_CANONICAL_MAP,
   normalizeSaveEngineFamily,
   normalizeSaveStrategy,
@@ -288,6 +298,10 @@ export {
   GenericJsonDialect,
   extractGenericJsonSchema,
   applyGenericJsonDelta,
+  isOversizedOpaqueBlob,
+  MAX_GENERIC_JSON_VISITS,
+  LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
+  resolveMaxGenericJsonVisits,
   toFungusFlowchartTabId,
   encodeFungusVariableKey,
   decodeFungusVariableKey,
@@ -621,9 +635,10 @@ export class YumeEngine {
   static resolveJsonSchemaDialect(
     root: unknown,
     dialects?: readonly JsonSchemaDialect[],
-    logger?: EngineLogger
+    logger?: EngineLogger,
+    options?: GenericJsonDeltaOptions
   ): JsonSchemaDialect {
-    return resolveJsonSchemaDialect(root, dialects, logger);
+    return resolveJsonSchemaDialect(root, dialects, logger, options);
   }
 
   static async applySaveUpdates(

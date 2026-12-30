@@ -790,7 +790,11 @@ describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () =>
         () => {
           extractGenericJsonSchema(singleScalar, () => {}, undefined, { initialVisits: 100_000 });
         },
-        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+        (err: unknown) =>
+          err instanceof SaveCodecError &&
+          err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+          err.meta?.actualVisits === 100_001 &&
+          err.meta?.limitVisits === 100_000
       );
 
       // 100_001 and Number.POSITIVE_INFINITY fail fast immediately even on {}
@@ -799,7 +803,10 @@ describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () =>
           () => {
             extractGenericJsonSchema({}, () => {}, undefined, { initialVisits: overflowVal });
           },
-          (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+          (err: unknown) =>
+            err instanceof SaveCodecError &&
+            err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+            err.meta?.limitVisits === 100_000
         );
       }
     });

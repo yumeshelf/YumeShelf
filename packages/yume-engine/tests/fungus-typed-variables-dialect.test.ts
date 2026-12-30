@@ -3,6 +3,7 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as esmEngine from '../dist/index.js';
 import {
+  YumeEngine,
   SaveCodecError,
   JSON_SCHEMA_DIALECTS,
   FungusTypedVariablesDialect,
@@ -1505,7 +1506,8 @@ describe('FungusTypedVariablesDialect Matcher, Extraction & Batch applyDeltas (T
 
     const isFungusValidationOverflow = (err: unknown): boolean =>
       err instanceof SaveCodecError &&
-      err.code === 'PARSE_FAILED' &&
+      err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+      err.meta?.limitVisits === 100_000 &&
       err.message.includes('Fungus schema validation exceeded maximum node visit limit');
 
     assert.throws(() => resolveJsonSchemaDialect(oversized100001), isFungusValidationOverflow);
@@ -1524,7 +1526,10 @@ describe('FungusTypedVariablesDialect Matcher, Extraction & Batch applyDeltas (T
         applyDeltasFn(oversized100001, [
           { tabId: 'flow_Main', key: 'fv~savedVariables~Main~HP~0~intValue', rawVal: 2 },
         ]),
-      (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 100_000
     );
 
     // 2. Per-emitted-slot visit bounds: 60k ints + sibling OK; 25k Colors OK; 25k Colors + 1 scalar / 30k Colors / combined > 100k fail fast
@@ -1548,7 +1553,8 @@ describe('FungusTypedVariablesDialect Matcher, Extraction & Batch applyDeltas (T
 
     const isVisitLimitError = (err: unknown): boolean =>
       err instanceof SaveCodecError &&
-      err.code === 'PARSE_FAILED' &&
+      err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+      err.meta?.limitVisits === 100_000 &&
       /maximum node visit limit/i.test(err.message);
 
     assert.throws(
@@ -1573,6 +1579,79 @@ describe('FungusTypedVariablesDialect Matcher, Extraction & Batch applyDeltas (T
           sibling: { a: 1 },
         }),
       isVisitLimitError
+    );
+
+    // Verify legacy positional callers of SaveCodecError and JsonSchemaDialect methods remain compatible
+    const legacyErr = new SaveCodecError('legacy', 'PARSE_FAILED', { cause: new Error('c') });
+    assert.equal(legacyErr.meta, undefined);
+    assert.ok(legacyErr.cause instanceof Error);
+
+    // Verify allowLargeSaves / explicit maxNodeVisits forwarding across match, extract, applyDelta, applyDeltas
+    assert.equal(
+      FungusTypedVariablesDialect.match(oversized100001, { allowLargeSaves: true }),
+      true
+    );
+    assert.equal(
+      YumeEngine.resolveJsonSchemaDialect(oversized100001, undefined, undefined, {
+        allowLargeSaves: true,
+      }).id,
+      'fungus-typed-variables'
+    );
+    assert.throws(
+      () => FungusTypedVariablesDialect.match(oversized100001, { maxNodeVisits: 50 }),
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 50
+    );
+
+    const largeSingleTarget = new Array<Record<string, unknown>>(100_001);
+    for (let i = 0; i < 100_001; i += 1) {
+      largeSingleTarget[i] =
+        i === 0 || i === 100_000
+          ? { flowchartName: 'Main', key: `Big${i}`, variableType: 'Integer', intValue: i }
+          : sharedIntRec;
+    }
+    const largeFungusRoot = { savedVariables: largeSingleTarget };
+    const largeDto = extractSaveSchema('pure-json', largeFungusRoot, { allowLargeSaves: true });
+    assert.equal(largeDto.fields.length, 100_001);
+
+    FungusTypedVariablesDialect.applyDelta(
+      largeFungusRoot,
+      'flow_Main',
+      'fv~savedVariables~Main~Big100000~0~intValue',
+      777,
+      undefined,
+      { allowLargeSaves: true }
+    );
+    assert.equal(largeFungusRoot.savedVariables[100_000].intValue, 777);
+
+    applyDeltasFn(
+      largeFungusRoot,
+      [
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Big0~0~intValue', rawVal: 123 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Big100000~0~intValue', rawVal: 456 },
+      ],
+      undefined,
+      { allowLargeSaves: true }
+    );
+    assert.equal(largeFungusRoot.savedVariables[0].intValue, 123);
+    assert.equal(largeFungusRoot.savedVariables[100_000].intValue, 456);
+
+    assert.throws(
+      () =>
+        FungusTypedVariablesDialect.applyDelta(
+          largeFungusRoot,
+          'flow_Main',
+          'fv~savedVariables~Main~Big100000~0~intValue',
+          999,
+          undefined,
+          { maxNodeVisits: 50 }
+        ),
+      (err: unknown) =>
+        err instanceof SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 50
     );
 
     // 3. Independent per-pass 60_000-record write-back across all 4 sub-cases (fvCount >= 2, === 1, mixed 1 + sibling, === 0)
@@ -1781,7 +1860,10 @@ describe('FungusTypedVariablesDialect Matcher, Extraction & Batch applyDeltas (T
     );
     assert.throws(
       () => cjsEngine.FungusTypedVariablesDialect.match(oversized100001),
-      (err: unknown) => err instanceof cjsEngine.SaveCodecError && err.code === 'PARSE_FAILED'
+      (err: unknown) =>
+        err instanceof cjsEngine.SaveCodecError &&
+        err.code === 'SAVE_VISIT_LIMIT_EXCEEDED' &&
+        err.meta?.limitVisits === 100_000
     );
   });
 });
