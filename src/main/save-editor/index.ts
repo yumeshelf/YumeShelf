@@ -66,6 +66,13 @@ export interface SaveEditorService {
     fileName: string,
     options?: SaveWorkspaceLoadOptions
   ): Promise<Awaited<ReturnType<SaveWorkspaceEngine['loadSave']>>>;
+  loadSaveTab(
+    gameKey: string,
+    fileName: string,
+    tabId: string,
+    options?: SaveWorkspaceLoadOptions
+  ): Promise<Awaited<ReturnType<SaveWorkspaceEngine['loadSaveTab']>>>;
+  evictCachedSave?(gameKey?: string): void;
   writeSaveData(
     gameKeyOrPayload: string | WriteSaveDataPayload,
     fileName?: string,
@@ -441,6 +448,78 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     }
   }
 
+  async function loadSaveTab(
+    gameKey: string,
+    fileName: string,
+    tabId: string,
+    options?: SaveWorkspaceLoadOptions
+  ) {
+    const record = await libraryState.getGameRecord(gameKey);
+    const hasExplicitPassword = typeof options?.password === 'string';
+    const manualPassword = typeof record?.es3Password === 'string' ? record.es3Password : undefined;
+    const engineExePath = record?.exePath
+      ? resolveEffectiveEngineExePath({
+          exePath: record.exePath,
+          engineExePath: record.engineExePath ?? undefined,
+        })
+      : undefined;
+
+    try {
+      return await workspaceEngine.loadSaveTab(gameKey, fileName, tabId, {
+        ...options,
+        manualPassword,
+        ...(engineExePath !== undefined ? { exePath: engineExePath } : {}),
+        logger: options?.logger ?? engineLogger,
+      });
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        console.error('[SAVE-EDITOR] Error loading save tab:', {
+          gameKey: sanitizeUserPaths(gameKey),
+          fileName: sanitizeUserPaths(fileName),
+          tabId: sanitizeUserPaths(tabId),
+          error: sanitizeUserPaths(err.message),
+          stack: err.stack ? sanitizeUserPaths(err.stack) : undefined,
+          causeChain: err.cause ? extractSanitizedCauseChain(err.cause) : undefined,
+        });
+        throw err;
+      }
+
+      if (
+        err instanceof SaveCodecError &&
+        (err.code === 'ES3_KEY_REQUIRED' || err.code === 'ES3_KEY_INVALID')
+      ) {
+        const code = hasExplicitPassword || manualPassword !== undefined ? 'ES3_KEY_INVALID' : 'ES3_KEY_REQUIRED';
+        const baseMessage =
+          err.message || (code === 'ES3_KEY_INVALID' ? 'Invalid ES3 password' : 'ES3 password required');
+        const wrappedErr = new SaveCodecError(sanitizeUserPaths(baseMessage), code, { cause: err });
+        console.error('[SAVE-EDITOR] Error loading save tab:', {
+          gameKey: sanitizeUserPaths(gameKey),
+          fileName: sanitizeUserPaths(fileName),
+          tabId: sanitizeUserPaths(tabId),
+          error: sanitizeUserPaths(wrappedErr.message),
+          stack: wrappedErr.stack ? sanitizeUserPaths(wrappedErr.stack) : undefined,
+          causeChain: wrappedErr.cause ? extractSanitizedCauseChain(wrappedErr.cause) : undefined,
+        });
+        throw wrappedErr;
+      }
+
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      console.error('[SAVE-EDITOR] Error loading save tab:', {
+        gameKey: sanitizeUserPaths(gameKey),
+        fileName: sanitizeUserPaths(fileName),
+        tabId: sanitizeUserPaths(tabId),
+        error: sanitizeUserPaths(rawMsg),
+        stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+        causeChain: err instanceof Error && err.cause ? extractSanitizedCauseChain(err.cause) : undefined,
+      });
+      throw err;
+    }
+  }
+
+  function evictCachedSave(gameKey?: string): void {
+    workspaceEngine.evictCachedSave(gameKey);
+  }
+
   async function writeSaveData(
     gameKeyOrPayload: string | WriteSaveDataPayload,
     fileName?: string,
@@ -541,6 +620,8 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
   return {
     listSaveFiles,
     loadSaveData,
+    loadSaveTab,
+    evictCachedSave,
     writeSaveData,
     renameSaveFile,
     deleteSaveFile,

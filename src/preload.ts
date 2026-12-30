@@ -102,6 +102,7 @@ const bridge: IpcBridgeAPI = {
     // Save Editor
     listSaveFiles: (gameKey: string) => ipcRenderer.invoke('save-editor:list-files', gameKey),
     loadSaveData: (data: Parameters<ElectronAPI['loadSaveData']>[0]) => ipcRenderer.invoke('save-editor:load-data', data),
+    loadSaveTab: (data: Parameters<ElectronAPI['loadSaveTab']>[0]) => ipcRenderer.invoke('save-editor:load-tab', data),
     cancelLoadSaveData: (params: { gameKey: string; fileName: string }) => ipcRenderer.invoke('save-editor:cancel-load', params),
     onSaveLoadProgress: (callback: (payload: { gameKey: string; fileName: string; percent: number; current: number; total: number; unit: string; pos?: number; totalBytes?: number }) => void) => {
         const handler = (_event: Electron.IpcRendererEvent, payload: Parameters<Parameters<ElectronAPI['onSaveLoadProgress']>[0]>[0]) => callback(payload);

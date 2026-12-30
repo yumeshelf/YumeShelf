@@ -1,5 +1,5 @@
 import type { EngineCompatibilityResult } from '@yumeshelf/engine';
-import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
+import type { NormalizedSaveDto, SaveCodecOptions, SaveFieldDto, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
 import type {
     AddonCatalogUpdateSummary,
     AddonCleanOnExitGlobalMode,
@@ -506,6 +506,10 @@ export interface IpcInvokeChannelMap {
         readonly args: readonly [data: { gameKey: string; fileName: string; earlyExit?: boolean; stalenessTimeoutMs?: number; options?: SaveSchemaOptions & { password?: string } }];
         readonly result: NormalizedSaveDto;
     };
+    'save-editor:load-tab': {
+        readonly args: readonly [data: { gameKey: string; fileName: string; tabId: string; options?: SaveSchemaOptions & { password?: string } }];
+        readonly result: { gameKey: string; fileName: string; tabId: string; fields: SaveFieldDto[]; count: number };
+    };
     'save-editor:cancel-load': { readonly args: readonly [params: { gameKey: string; fileName: string }]; readonly result: { cancelled: boolean } };
     'save-editor:write-data': {
         readonly args: readonly [data: { gameKey: string; fileName: string; updates: SaveUpdatesPayload; options?: SaveCodecOptions & { isUpdates?: boolean; createBackup?: boolean; preserveBackup?: boolean; maxBackups?: number; maxBufferSizeBytes?: number; allowLargeSaves?: boolean } }];
@@ -725,6 +729,7 @@ export interface ElectronAPI {
     // Save Editor
     listSaveFiles: InvokeMethod<'save-editor:list-files'>;
     loadSaveData: InvokeMethod<'save-editor:load-data'>;
+    loadSaveTab: InvokeMethod<'save-editor:load-tab'>;
     cancelLoadSaveData: InvokeMethod<'save-editor:cancel-load'>;
     onSaveLoadProgress: EventListenerMethod<'save-editor:load-progress'>;
     writeSaveData: InvokeMethod<'save-editor:write-data'>;

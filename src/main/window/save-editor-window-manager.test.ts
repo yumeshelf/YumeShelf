@@ -130,6 +130,9 @@ describe('createSaveEditorWindowManager', () => {
             browserWindow: (
                 'browserWindow' in customOverrides ? customOverrides.browserWindow : mockBrowserWindow
             ) as unknown as typeof Electron.BrowserWindow,
+            saveEditorService: customOverrides.saveEditorService as
+                | { evictCachedSave?: (gameKey?: string) => void }
+                | undefined,
             platform,
         });
         manager.registerHandlers();
@@ -339,5 +342,90 @@ describe('createSaveEditorWindowManager', () => {
         );
         expect(siblingEvt.preventDefault).toHaveBeenCalledTimes(1);
         expect(warnSpy).toHaveBeenCalled();
+    });
+
+    it('evicts single game cache on closed and render-process-gone, guards stale windows, and isolates evictCachedSave throws', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const evictCachedSave = vi.fn();
+
+        const createdWindows: Array<{
+            winListeners: Map<string, (...args: unknown[]) => unknown>;
+            webContentsListeners: Map<string, (...args: unknown[]) => unknown>;
+            instance: Record<string, unknown>;
+        }> = [];
+
+        const mockBrowserWindow = vi.fn(function () {
+            const winListeners = new Map<string, (...args: unknown[]) => unknown>();
+            const webContentsListeners = new Map<string, (...args: unknown[]) => unknown>();
+            const instance = {
+                isDestroyed: vi.fn(() => false),
+                isMinimized: vi.fn(() => false),
+                restore: vi.fn(),
+                focus: vi.fn(),
+                destroy: vi.fn(),
+                removeMenu: vi.fn(),
+                setMenuBarVisibility: vi.fn(),
+                loadFile: vi.fn(async () => {}),
+                loadURL: vi.fn(async () => {}),
+                on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+                    winListeners.set(event, cb);
+                }),
+                webContents: {
+                    on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+                        webContentsListeners.set(event, cb);
+                    }),
+                    setWindowOpenHandler: vi.fn(),
+                },
+            };
+            createdWindows.push({ winListeners, webContentsListeners, instance });
+            return instance;
+        });
+
+        const { listeners } = createWindowManagerHarness({
+            browserWindow: mockBrowserWindow,
+            saveEditorService: { evictCachedSave },
+        });
+        const open = listeners.get('save-editor:open-window')!;
+
+        // 1. closed evicts single gameKey
+        open({}, 'game-a');
+        const firstWin = createdWindows[0];
+        firstWin.winListeners.get('closed')!();
+        expect(evictCachedSave).toHaveBeenCalledTimes(1);
+        expect(evictCachedSave).toHaveBeenCalledWith('game-a');
+
+        // 2. render-process-gone evicts single gameKey BEFORE destroy()
+        evictCachedSave.mockClear();
+        open({}, 'game-b');
+        const secondWin = createdWindows[1];
+        const callOrder: string[] = [];
+        evictCachedSave.mockImplementationOnce(() => callOrder.push('evict'));
+        (secondWin.instance.destroy as ReturnType<typeof vi.fn>).mockImplementationOnce(() => callOrder.push('destroy'));
+        await secondWin.webContentsListeners.get('render-process-gone')!({}, { reason: 'clean-exit', exitCode: 0 });
+        expect(evictCachedSave).toHaveBeenCalledWith('game-b');
+        expect(callOrder).toEqual(['evict', 'destroy']);
+
+        // 3. Stale window firing closed or render-process-gone does NOT evict replacement window
+        evictCachedSave.mockClear();
+        open({}, 'game-b');
+        const replacementWin = createdWindows[2];
+        expect(replacementWin).not.toBe(secondWin);
+        secondWin.winListeners.get('closed')!();
+        await secondWin.webContentsListeners.get('render-process-gone')!({}, { reason: 'clean-exit', exitCode: 0 });
+        expect(evictCachedSave).not.toHaveBeenCalled();
+
+        // 4. Throwing evictCachedSave is caught and logged sanitized without breaking cleanup
+        evictCachedSave.mockImplementationOnce(() => {
+            throw new Error('evict boom C:\\Users\\alice\\secret.json');
+        });
+        expect(() => replacementWin.winListeners.get('closed')!()).not.toThrow();
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.stringContaining('Non-fatal error evicting cached save'),
+            expect.objectContaining({
+                error: expect.not.stringContaining('alice'),
+            })
+        );
+        errSpy.mockRestore();
     });
 });

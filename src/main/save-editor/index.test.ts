@@ -1100,4 +1100,58 @@ describe('createSaveEditorService translation lifecycle', () => {
       },
     });
   });
+
+  it('delegates loadSaveTab and evictCachedSave cleanly while enriching credentials, exePath, and logger and wrapping ES3 errors', async () => {
+    const exeDir = path.resolve('/games/tab-delegate');
+    const exePath = path.join(exeDir, 'Game.exe');
+    const saveDir = path.join(exeDir, 'Saves');
+    const savePath = path.join(saveDir, 'slot1.json');
+    const es3Path = path.join(saveDir, 'locked.es3');
+
+    const mem = createMemoryFsPromises({
+      [exePath]: Buffer.from('MZ'),
+      [savePath]: JSON.stringify({
+        save: [{ gold: 10 }, { gold: 25 }],
+      }),
+      [es3Path]: encryptEs3('{"gold":{"__type":"System.Int32","value":10}}', 'real-pw'),
+    });
+
+    const service = createSaveEditorService({
+      libraryState: {
+        getGameRecord: vi.fn(async (key: string) => ({
+          exePath,
+          engine: key === 'es3-tab-game' ? 'Unity' : 'Other',
+          es3Password: key === 'es3-tab-game' ? 'wrong-pw' : undefined,
+        })),
+        setGameEs3Password: vi.fn(async () => {}),
+      },
+      saveFolderResolver: {
+        resolveSaveFolder: vi.fn(async () => ({ path: saveDir, engine: 'other' })),
+      },
+      fsPromises: mem.promises,
+      translationsDir: path.resolve('/tmp/yumeshelf-tab-trans'),
+    });
+
+    const tabRes = await service.loadSaveTab('tab-game', 'slot1.json', 'slot_save_1');
+    expect(tabRes.tabId).toBe('slot_save_1');
+    expect(tabRes.count).toBe(1);
+    expect(tabRes.fields[0].value).toBe(25);
+
+    // Warm hit does not re-read savePath
+    const readsBefore = mem.readFile.mock.calls.filter(([p]) => path.resolve(String(p)) === savePath).length;
+    await service.loadSaveTab('tab-game', 'slot1.json', 'slot_save_1');
+    expect(mem.readFile.mock.calls.filter(([p]) => path.resolve(String(p)) === savePath).length).toBe(readsBefore);
+
+    // evictCachedSave triggers fresh read on next loadSaveTab
+    service.evictCachedSave?.('tab-game');
+    await service.loadSaveTab('tab-game', 'slot1.json', 'slot_save_1');
+    expect(mem.readFile.mock.calls.filter(([p]) => path.resolve(String(p)) === savePath).length).toBe(readsBefore + 1);
+
+    // ES3 error wrapping on loadSaveTab matches loadSaveData
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(
+      service.loadSaveTab('es3-tab-game', 'locked.es3', 'variables')
+    ).rejects.toMatchObject({ code: 'ES3_KEY_INVALID' });
+    errSpy.mockRestore();
+  });
 });
