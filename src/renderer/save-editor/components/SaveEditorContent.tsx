@@ -514,7 +514,11 @@ export function SaveEditorContent({
       </div>
     );
   } else if (fileStatus.state === 'error') {
-    if (fileStatus.errorCode === 'SAVE_TOO_LARGE') {
+    if (
+      fileStatus.errorCode === 'SAVE_TOO_LARGE' ||
+      fileStatus.errorCode === 'SAVE_VISIT_LIMIT_EXCEEDED'
+    ) {
+      const isVisitLimit = fileStatus.errorCode === 'SAVE_VISIT_LIMIT_EXCEEDED';
       const handleProceedLargeSave = async () => {
         if (isProceedingLargeSave) return;
         setIsProceedingLargeSave(true);
@@ -535,18 +539,56 @@ export function SaveEditorContent({
         }
       };
 
-      const rawActualBytes = fileStatus.errorMeta?.actualBytes;
-      const hasValidActualBytes =
-        typeof rawActualBytes === 'number' &&
-        Number.isFinite(rawActualBytes) &&
-        rawActualBytes >= 0;
-      const sizeDesc = hasValidActualBytes
-        ? (
-            strings.save_editor_large_file_desc ||
-            'This save file is {size}, which is larger than the 64 MB limit.'
-          ).replace('{size}', formatBytesMiB(rawActualBytes))
-        : strings.save_editor_large_file_desc_unknown ||
-          'This save file expands beyond the 64 MB limit.';
+      let promptTitle: string;
+      let sizeDesc: string;
+      let autoAllowLabel: string;
+
+      if (isVisitLimit) {
+        const rawActualVisits = fileStatus.errorMeta?.actualVisits;
+        const rawLimitVisits = fileStatus.errorMeta?.limitVisits;
+        const hasValidActualVisits =
+          typeof rawActualVisits === 'number' &&
+          Number.isFinite(rawActualVisits) &&
+          rawActualVisits >= 0;
+        const safeLimitVisits =
+          typeof rawLimitVisits === 'number' &&
+          Number.isFinite(rawLimitVisits) &&
+          Math.trunc(rawLimitVisits) > 0
+            ? Math.trunc(rawLimitVisits)
+            : 100_000;
+
+        promptTitle =
+          strings.save_editor_visit_limit_title || 'Large Save Structure (>100,000 nodes)';
+        sizeDesc = hasValidActualVisits
+          ? (
+              strings.save_editor_visit_limit_desc ||
+              'This save file contains {count} nodes, which exceeds the {limit} node safety limit.'
+            )
+              .replace('{count}', Math.trunc(rawActualVisits).toLocaleString())
+              .replace('{limit}', safeLimitVisits.toLocaleString())
+          : strings.save_editor_visit_limit_desc_unknown ||
+            'This save file exceeds the node safety limit.';
+        autoAllowLabel =
+          strings.save_editor_visit_limit_auto_allow ||
+          'Always allow large saves from now on';
+      } else {
+        const rawActualBytes = fileStatus.errorMeta?.actualBytes;
+        const hasValidActualBytes =
+          typeof rawActualBytes === 'number' &&
+          Number.isFinite(rawActualBytes) &&
+          rawActualBytes >= 0;
+        promptTitle = strings.save_editor_large_file_title || 'Large Save File (>64 MB)';
+        sizeDesc = hasValidActualBytes
+          ? (
+              strings.save_editor_large_file_desc ||
+              'This save file is {size}, which is larger than the 64 MB limit.'
+            ).replace('{size}', formatBytesMiB(rawActualBytes))
+          : strings.save_editor_large_file_desc_unknown ||
+            'This save file expands beyond the 64 MB limit.';
+        autoAllowLabel =
+          strings.save_editor_large_file_auto_allow ||
+          'Always allow saves over 64 MB from now on';
+      }
 
       const warningInfoText =
         strings.setting_auto_allow_large_saves_info ||
@@ -554,9 +596,7 @@ export function SaveEditorContent({
 
       content = (
         <div className="save-editor-large-file-state" role="alert">
-          <div className="save-editor-large-file-title">
-            {strings.save_editor_large_file_title || 'Large Save File (>64 MB)'}
-          </div>
+          <div className="save-editor-large-file-title">{promptTitle}</div>
           <p className="save-editor-large-file-desc">{sizeDesc}</p>
           <div className="save-editor-large-file-opt">
             <label>
@@ -565,10 +605,7 @@ export function SaveEditorContent({
                 checked={autoAllowLargeSavesChecked}
                 onChange={(e) => setAutoAllowLargeSavesChecked(e.target.checked)}
               />
-              <span>
-                {strings.save_editor_large_file_auto_allow ||
-                  'Always allow saves over 64 MB from now on'}
-              </span>
+              <span>{autoAllowLabel}</span>
             </label>
             <button
               type="button"

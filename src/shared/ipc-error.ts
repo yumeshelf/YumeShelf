@@ -26,6 +26,8 @@ export type IpcErrorCode =
 export interface IpcErrorMeta {
   readonly actualBytes?: number | null;
   readonly limitBytes?: number;
+  readonly actualVisits?: number | null;
+  readonly limitVisits?: number;
   readonly missingPairs?: readonly string[];
   readonly collisionPaths?: readonly string[];
 }

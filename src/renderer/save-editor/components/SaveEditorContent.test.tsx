@@ -1773,5 +1773,56 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
       expect(document.activeElement).toBe(contentEl);
       expect(screen.getByRole('textbox', { name: 'Gold' })).toBeInTheDocument();
     });
+
+    it('renders visit-limit recovery prompt on SAVE_VISIT_LIMIT_EXCEEDED (including verbatim unknown copy for actualVisits === null) and forwards allowLargeSaves: true on Proceed anyway', async () => {
+      const store = createSaveEditorStore('game-visit');
+      const onRetryLoad = vi.fn();
+      const updateLibraryConfig = vi.fn().mockResolvedValue({ autoAllowLargeSaves: true });
+      const mockApi = { updateLibraryConfig } as any;
+
+      render(
+        <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+          <SaveEditorContent onRetryLoad={onRetryLoad} />
+        </SaveEditorStoreProvider>
+      );
+
+      act(() => {
+        store.setFileError('multi-slot.json', 'Visit limit exceeded', {
+          code: 'SAVE_VISIT_LIMIT_EXCEEDED',
+          meta: { actualVisits: 154_727, limitVisits: 100_000 },
+        });
+      });
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveClass('save-editor-large-file-state');
+      expect(alert.textContent).toContain('Large Save Structure (>100,000 nodes)');
+      expect(alert.textContent).toContain((154_727).toLocaleString());
+      expect(alert.textContent).toContain((100_000).toLocaleString());
+      expect(alert.textContent).toContain('Always allow large saves from now on');
+
+      // actualVisits === null must render save_editor_visit_limit_desc_unknown verbatim with no null/NaN
+      act(() => {
+        store.setFileError('multi-slot.json', 'Visit limit exceeded', {
+          code: 'SAVE_VISIT_LIMIT_EXCEEDED',
+          meta: { actualVisits: null, limitVisits: 100_000 },
+        });
+      });
+      const unknownDesc = screen.getByRole('alert').querySelector('.save-editor-large-file-desc');
+      expect(unknownDesc?.textContent).toBe('This save file exceeds the node safety limit.');
+      expect(unknownDesc?.textContent).not.toMatch(/null|NaN/i);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }));
+      });
+      expect(updateLibraryConfig).not.toHaveBeenCalled();
+      expect(onRetryLoad).toHaveBeenCalledWith('multi-slot.json', { allowLargeSaves: true });
+
+      fireEvent.click(screen.getByRole('checkbox'));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }));
+      });
+      expect(updateLibraryConfig).toHaveBeenCalledWith({ autoAllowLargeSaves: true });
+      expect(onRetryLoad).toHaveBeenLastCalledWith('multi-slot.json', { allowLargeSaves: true });
+    });
   });
 });

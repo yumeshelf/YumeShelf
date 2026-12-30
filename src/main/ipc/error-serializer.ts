@@ -1,5 +1,5 @@
 import { isAddonError, ShimFileCollisionError } from '@yumeshelf/addons';
-import { SaveCodecError } from '@yumeshelf/engine/types';
+import { parseSaveVisitLimitError, SaveCodecError } from '@yumeshelf/engine/types';
 import { I18nError } from '@yumeshelf/i18n';
 import { LibraryError } from '@yumeshelf/library';
 import { redactSecrets, TranslationError } from '@yumeshelf/translator';
@@ -74,6 +74,39 @@ export function serializeIpcError(
     }
 
     if (current instanceof SaveCodecError) {
+      if (current.code === 'SAVE_VISIT_LIMIT_EXCEEDED') {
+        const rawMeta = current.meta;
+        const hasValidMetaLimit =
+          rawMeta !== undefined &&
+          typeof rawMeta.limitVisits === 'number' &&
+          Number.isFinite(rawMeta.limitVisits) &&
+          Math.trunc(rawMeta.limitVisits) > 0;
+        const parsedVisitLimit = hasValidMetaLimit
+          ? {
+              actualVisits:
+                typeof rawMeta.actualVisits === 'number' &&
+                Number.isFinite(rawMeta.actualVisits) &&
+                Math.trunc(rawMeta.actualVisits) >= 0
+                  ? Math.trunc(rawMeta.actualVisits)
+                  : null,
+              limitVisits: Math.trunc(rawMeta.limitVisits),
+            }
+          : parseSaveVisitLimitError(current.message);
+        return {
+          code: 'SAVE_VISIT_LIMIT_EXCEEDED',
+          domain: 'engine',
+          name: current.name,
+          message: safeMessage,
+          ...(parsedVisitLimit
+            ? {
+                meta: {
+                  actualVisits: parsedVisitLimit.actualVisits,
+                  limitVisits: parsedVisitLimit.limitVisits,
+                },
+              }
+            : {}),
+        };
+      }
       const parsedLarge = parseSaveTooLargeError(current.message);
       if (parsedLarge) {
         return {
