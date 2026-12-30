@@ -5,6 +5,10 @@ import {
   YumeEngine,
   extractSaveSchema,
   extractGenericJsonSchema,
+  discoverGenericJsonTabs,
+  extractGenericJsonTab,
+  encodeSlotRootKey,
+  decodeSlotTabId,
   applyGenericJsonDelta,
   isOversizedOpaqueBlob,
   MAX_GENERIC_JSON_VISITS,
@@ -1172,6 +1176,143 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
         assert.equal(tc.readSibling(root), nextSiblingVal, `${tc.name}: sibling mutated`);
         assert.strictEqual(tc.readBlob(root), originalBlob, `${tc.name}: skipped blob preserved verbatim`);
       }
+    });
+  });
+
+  describe('Root-Array Slot Encoding, Discovery & Per-Tab Extraction', () => {
+    it('round-trips encodeSlotRootKey and decodeSlotTabId across special, Unicode, and astral-plane characters', () => {
+      const validTabIdRegex = /^[a-zA-Z0-9_-]+$/;
+      const rootKeys = [
+        'save',
+        'my_save',
+        'slot-data',
+        'user saves',
+        'v1.2.3',
+        'a__b_c-d.e f',
+        'セーブデータ',
+        'café_データ',
+        '🎮_slots',
+        'slot_0',
+      ];
+
+      for (const rootKey of rootKeys) {
+        const encoded = encodeSlotRootKey(rootKey);
+        for (const index of [0, 1, 42]) {
+          const tabId = `slot_${encoded}_${index}`;
+          assert.match(tabId, validTabIdRegex, `tabId ${tabId} must match VALID_TAB_ID_REGEX`);
+          const decoded = decodeSlotTabId(tabId);
+          assert.deepEqual(decoded, { rootKey, index }, `Round-trip failed for ${rootKey}[${index}]`);
+        }
+      }
+
+      // Reject malformed or non-canonical encodings
+      for (const bad of [
+        '',
+        'save_0',
+        'slot_',
+        'slot__0',
+        'slot_save_01',
+        'slot_save_-1',
+        'slot_save_abc',
+        'slot__5f_0', // non-canonical underscore hex
+        'slot__61_0', // non-canonical 'a' hex
+        'slot__2E_0', // uppercase hex
+        'slot__u0041_0', // BMP <= 0xFF must not use _uXXXX
+        'slot_save__0', // dangling escape before separator
+        'slot_____proto_____0', // dangerous rootKey '__proto__' (doubled underscores)
+        'slot_constructor_0',
+      ]) {
+        assert.equal(decodeSlotTabId(bad), null, `Expected decodeSlotTabId(${JSON.stringify(bad)}) === null`);
+      }
+    });
+
+    it('discovers per-slot tabs without deep counts, avoids collision with real root key slot_save_0, and keeps small JSON eager', () => {
+      const small = {
+        meta: { version: 1 },
+        save: [{ gold: 10 }, { gold: 20 }],
+        slot_save_0: { realRoot: 99 },
+      };
+
+      const discovered = discoverGenericJsonTabs(small);
+      assert.equal(discovered.shouldUseLazyTabs, false);
+      assert.equal(discovered.slotDescriptors.size, 2);
+      assert.deepEqual(discovered.slotDescriptors.get('slot_save_0'), { rootKey: 'save', index: 0 });
+      assert.deepEqual(discovered.slotDescriptors.get('slot_save_1'), { rootKey: 'save', index: 1 });
+
+      // Every tab in discovery has count: undefined and loaded: false
+      for (const tab of discovered.tabs) {
+        assert.equal(tab.count, undefined);
+        assert.equal(tab.loaded, false);
+      }
+      // Real colliding root key `slot_save_0` must NOT appear as a duplicate root tab
+      assert.equal(
+        discovered.tabs.filter((t) => t.id === 'slot_save_0').length,
+        1
+      );
+      assert.equal(discovered.tabs.find((t) => t.id === 'slot_save_0')?.kind, 'array-slot');
+      assert.equal(discovered.tabs.find((t) => t.id === 'slot_save_0')?.slotRoot, 'save');
+      assert.equal(discovered.tabs.find((t) => t.id === 'slot_save_0')?.slotIndex, 0);
+
+      // Real colliding root key `slot_save_0` extracts cleanly under `variables`
+      const varFields: Array<{ tabId: string; key: string; value: unknown }> = [];
+      const slotReserved = new Set(discovered.slotDescriptors.keys());
+      extractGenericJsonTab(
+        small,
+        'variables',
+        undefined,
+        (tabId, key, value) => varFields.push({ tabId, key, value }),
+        undefined,
+        { reservedTabIds: slotReserved, slotDescriptors: discovered.slotDescriptors }
+      );
+      assert.deepEqual(varFields, [{ tabId: 'variables', key: 'slot_save_0.realRoot', value: 99 }]);
+
+      // Reserved & excluded root keys are never split
+      const withReserved = {
+        variables: [{ a: 1 }, { b: 2 }],
+        customExcluded: [{ c: 1 }, { d: 2 }],
+        save: [{ e: 1 }, { f: 2 }],
+      };
+      const reservedDiscovered = discoverGenericJsonTabs(withReserved, {
+        excludedRootKeys: new Set(['customExcluded']),
+      });
+      assert.equal(reservedDiscovered.slotDescriptors.size, 2);
+      assert.equal(
+        [...reservedDiscovered.slotDescriptors.values()].every((d) => d.rootKey === 'save'),
+        true
+      );
+    });
+
+    it('triggers lazy tabs on large multi-slot saves and extracts empty initial slot with count 0', () => {
+      const makeSlot = (prefix: string, n: number) => {
+        const obj: Record<string, number> = {};
+        for (let i = 0; i < n; i += 1) obj[`${prefix}_${i}`] = i;
+        return obj;
+      };
+      const large = {
+        save: [{}, makeSlot('s1', 4_000), makeSlot('s2', 4_000), makeSlot('s3', 4_000)],
+      };
+
+      const discovered = discoverGenericJsonTabs(large);
+      assert.equal(discovered.shouldUseLazyTabs, true);
+      assert.equal(discovered.tabs.length, 4);
+
+      const slot0Fields: string[] = [];
+      extractGenericJsonTab(
+        large,
+        discovered.tabs[0].id,
+        discovered.slotDescriptors.get(discovered.tabs[0].id),
+        (tabId, key) => slot0Fields.push(`${tabId}:${key}`)
+      );
+      assert.equal(slot0Fields.length, 0);
+
+      const slot1Fields: string[] = [];
+      extractGenericJsonTab(
+        large,
+        discovered.tabs[1].id,
+        discovered.slotDescriptors.get(discovered.tabs[1].id),
+        (tabId, key) => slot1Fields.push(`${tabId}:${key}`)
+      );
+      assert.equal(slot1Fields.length, 4_000);
     });
   });
 });

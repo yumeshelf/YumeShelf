@@ -4,6 +4,9 @@ import * as zlib from 'node:zlib';
 import {
   YumeEngine,
   applySaveUpdates,
+  applyGenericJsonDelta,
+  discoverGenericJsonTabs,
+  FungusTypedVariablesDialect,
   normalizeSaveStrategy,
   SaveCodecError,
   DEFAULT_MAX_DECOMPRESSED_BYTES,
@@ -12,6 +15,7 @@ import {
   type SaveCodecOptions,
   type EngineLogger,
   type JsonSchemaDialect,
+  type SlotDescriptor,
 } from '../dist/index.js';
 import type {
   SaveFieldScalar as SubpathSaveFieldScalar,
@@ -410,6 +414,135 @@ describe('Surgical Save Delta Applicator (applySaveUpdates)', () => {
       );
       assert.equal(JSON.parse(updatedBatch.toString('utf8')).gold, 555);
       assert.deepEqual(seenBatchOpts[0], { maxNodeVisits: 75 });
+    });
+
+    it('mutates array-slot targets via hot-cache and cold-cache applySaveUpdates while preserving all other slots verbatim', async () => {
+      const payload = {
+        header: { version: 3, author: 'tester' },
+        save: [
+          { gold: 10, hp: 100 },
+          { gold: 20, hp: 200, bag: { potions: 2 } },
+          { gold: 30, hp: 300 },
+          { gold: 40, hp: 400 },
+        ],
+      };
+      const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+      const { slotDescriptors } = discoverGenericJsonTabs(payload);
+
+      // Hot-cache with explicit slotDescriptors
+      const hotUpdated = await applySaveUpdates(
+        'pure-json',
+        raw,
+        { 'slot_save_1:bag.potions': 99 },
+        { slotDescriptors }
+      );
+      const hotDecoded = JSON.parse(hotUpdated.toString('utf8'));
+      assert.equal(hotDecoded.save[1].bag.potions, 99);
+      assert.equal(hotDecoded.save[1].gold, 20);
+      assert.deepEqual(hotDecoded.save[0], payload.save[0]);
+      assert.deepEqual(hotDecoded.save[2], payload.save[2]);
+      assert.deepEqual(hotDecoded.save[3], payload.save[3]);
+      assert.deepEqual(hotDecoded.header, payload.header);
+
+      // Cold-cache without slotDescriptors (auto-discovered once inside applySaveUpdates)
+      const coldUpdated = await applySaveUpdates('pure-json', raw, {
+        'slot_save_1:bag.potions': 77,
+      });
+      const coldDecoded = JSON.parse(coldUpdated.toString('utf8'));
+      assert.equal(coldDecoded.save[1].bag.potions, 77);
+      assert.deepEqual(coldDecoded.save[0], payload.save[0]);
+      assert.deepEqual(coldDecoded.save[2], payload.save[2]);
+      assert.deepEqual(coldDecoded.save[3], payload.save[3]);
+      assert.deepEqual(coldDecoded.header, payload.header);
+    });
+
+    it('resolves slotDescriptors before reservedTabIds and rejects malformed descriptors with warnings', () => {
+      const warnings: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
+      const logger: EngineLogger = {
+        warn(msg, ctx) {
+          warnings.push({ msg, ctx });
+        },
+      };
+      const doc: Record<string, unknown> = {
+        save: [{ gold: 10 }, { gold: 20 }, 'not-a-container'],
+        notArray: 42,
+        excludedRoot: [{ secret: 1 }],
+      };
+
+      const slotDescriptors = new Map<string, SlotDescriptor>([
+        ['slot_save_0', { rootKey: 'save', index: 0 }],
+        ['bad_danger', { rootKey: '__proto__', index: 0 }],
+        ['bad_excluded', { rootKey: 'excludedRoot', index: 0 }],
+        ['bad_missing', { rootKey: 'doesNotExist', index: 0 }],
+        ['bad_not_array', { rootKey: 'notArray', index: 0 }],
+        ['bad_oob', { rootKey: 'save', index: 99 }],
+        ['bad_scalar_slot', { rootKey: 'save', index: 2 }],
+      ]);
+
+      // Must succeed even when tabId is also in reservedTabIds
+      applyGenericJsonDelta(doc, 'slot_save_0', 'gold', 555, logger, {
+        slotDescriptors,
+        reservedTabIds: new Set(['slot_save_0']),
+        excludedRootKeys: new Set(['excludedRoot']),
+      });
+      assert.equal((doc.save as Array<{ gold: number }>)[0].gold, 555);
+      assert.equal((doc.save as Array<{ gold: number }>)[1].gold, 20);
+
+      for (const badId of [
+        'bad_danger',
+        'bad_excluded',
+        'bad_missing',
+        'bad_not_array',
+        'bad_oob',
+        'bad_scalar_slot',
+      ]) {
+        applyGenericJsonDelta(doc, badId, 'gold', 999, logger, {
+          slotDescriptors,
+          excludedRootKeys: new Set(['excludedRoot']),
+        });
+      }
+      assert.equal(warnings.length, 6);
+      assert.equal((doc.excludedRoot as Array<{ secret: number }>)[0].secret, 1);
+      assert.equal(doc.notArray, 42);
+    });
+
+    it('does not synthesize slotDescriptors for cold-cache Fungus saves and preserves colliding root key slot_save_0', async () => {
+      const fungusPayload = {
+        savedVariables: [
+          {
+            flowchartName: 'Main',
+            key: 'coins',
+            variableType: 'Integer',
+            intValue: 10,
+          },
+        ],
+        save: [{ gold: 1 }, { gold: 2 }],
+        slot_save_0: { gold: 100 },
+      };
+      const raw = Buffer.from(JSON.stringify(fungusPayload), 'utf8');
+      const updated = await applySaveUpdates('pure-json', raw, {
+        'slot_save_0:gold': 999,
+      });
+      const decoded = JSON.parse(updated.toString('utf8'));
+      assert.equal(decoded.slot_save_0.gold, 999);
+      assert.equal(decoded.save[0].gold, 1);
+      assert.equal(decoded.save[1].gold, 2);
+
+      // Union check: caller excludedRootKeys and reservedTabIds are unioned, not overwritten
+      const fungusDirect = JSON.parse(JSON.stringify(fungusPayload)) as Record<string, unknown>;
+      FungusTypedVariablesDialect.applyDeltas!(
+        fungusDirect,
+        [
+          { tabId: 'slot_save_0', key: 'gold', rawVal: 123 },
+          { tabId: 'reservedCustom', key: 'x', rawVal: 456 },
+        ],
+        undefined,
+        {
+          excludedRootKeys: new Set(['slot_save_0']),
+          reservedTabIds: new Set(['reservedCustom']),
+        }
+      );
+      assert.equal((fungusDirect.slot_save_0 as { gold: number }).gold, 100);
     });
   });
 });

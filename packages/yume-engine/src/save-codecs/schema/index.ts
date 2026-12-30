@@ -14,11 +14,13 @@ import { extractUnityUtageSchema } from './unity-utage.js';
 import { readSafeDialectId, resolveJsonSchemaDialect } from './dialects/index.js';
 import { resolveMaxGenericJsonVisits } from './generic-json.js';
 import type {
+  AddSaveFieldFn,
   EngineLogger,
   GenericJsonDeltaOptions,
   JsonSchemaDialect,
   NormalizedSaveDto,
   SaveFieldDto,
+  SaveMetadataDto,
   SaveSchemaOptions,
   SaveTabDto,
   SupportedSaveStrategy,
@@ -168,7 +170,7 @@ function unwrapRpgMakerContainer(obj: unknown): unknown {
   return obj;
 }
 
-const TAB_LABELS: Record<string, string> = {
+export const TAB_LABELS: Record<string, string> = {
   variables: 'Variables',
   switches: 'Switches',
   party: 'Party',
@@ -178,6 +180,138 @@ const TAB_LABELS: Record<string, string> = {
   weapons: 'Weapons',
   armors: 'Armors',
 };
+
+export interface SaveFieldCollectorOptions {
+  readonly metadata?: SaveMetadataDto;
+  readonly userMappings?: unknown;
+  readonly shouldCancel?: () => boolean;
+  readonly logger?: EngineLogger;
+  readonly onFieldAdded?: (fieldCount: number) => void;
+}
+
+export interface SaveFieldCollector {
+  readonly fields: SaveFieldDto[];
+  readonly seenFieldIds: Set<string>;
+  readonly tabCounts: Map<string, number>;
+  readonly addField: AddSaveFieldFn;
+  readonly dialectAddField: AddSaveFieldFn;
+}
+
+export function createSaveFieldCollector(
+  options?: SaveFieldCollectorOptions
+): SaveFieldCollector {
+  const fields: SaveFieldDto[] = [];
+  const seenFieldIds = new Set<string>();
+  const tabCounts = new Map<string, number>();
+  const metadata = options?.metadata;
+  const userMappings = options?.userMappings;
+  const shouldCancel = options?.shouldCancel;
+  const logger = options?.logger;
+  const onFieldAdded = options?.onFieldAdded;
+
+  const addField: AddSaveFieldFn = (
+    tabId,
+    key,
+    rawVal,
+    defaultScalar,
+    defaultType,
+    customLabel,
+    readOnly
+  ) => {
+    if (shouldCancel?.()) {
+      throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+    }
+    if (isDangerousKey(key) || isDangerousKey(tabId)) {
+      return;
+    }
+
+    const fieldId = `${tabId}:${key}`;
+    if (seenFieldIds.has(fieldId)) {
+      return;
+    }
+
+    const coerced = coerceScalar(rawVal, defaultScalar, defaultType);
+    if (!coerced) {
+      return;
+    }
+
+    let label: string;
+    if (customLabel !== undefined) {
+      label = customLabel.replace(/[\r\n]+/g, ' ').trim().normalize('NFC');
+    } else if (tabId === 'switches') {
+      label = resolveMetadataLabel(metadata?.switches, key, userMappings, `Switch ${key}`);
+    } else if (tabId === 'items' || tabId === 'weapons' || tabId === 'armors') {
+      const singular = tabId === 'items' ? 'Item' : tabId === 'weapons' ? 'Weapon' : 'Armor';
+      label = resolveMetadataLabel(metadata?.[tabId], key, userMappings, `${singular} ${key}`);
+    } else {
+      label = resolveMetadataLabel(metadata?.variables, key, userMappings, `Variable ${key}`);
+    }
+
+    const field: SaveFieldDto = {
+      id: fieldId,
+      tabId,
+      key,
+      label,
+      value: coerced.value,
+      type: coerced.type,
+    };
+    if (coerced.forceReadOnly === true || readOnly === true) {
+      field.readOnly = true;
+    } else if (readOnly !== undefined) {
+      field.readOnly = readOnly;
+    }
+
+    seenFieldIds.add(fieldId);
+    fields.push(field);
+    tabCounts.set(tabId, (tabCounts.get(tabId) ?? 0) + 1);
+    onFieldAdded?.(fields.length);
+  };
+
+  const dialectAddField: AddSaveFieldFn = (
+    tabId,
+    key,
+    rawVal,
+    defaultScalar,
+    defaultType,
+    customLabel,
+    readOnly
+  ) => {
+    if (typeof tabId !== 'string' || typeof key !== 'string' || !tabId || tabId.includes(':')) {
+      if (logger) {
+        safeLog(
+          logger,
+          'warn',
+          '[extractSaveSchema] Ignored invalid custom dialect field registration',
+          {
+            tabIdType: tabId === null ? 'null' : typeof tabId,
+            keyType: key === null ? 'null' : typeof key,
+            ...(typeof tabId === 'string' && typeof key === 'string'
+              ? { reason: !tabId ? 'empty-tab-id' : 'colon-in-tab-id' }
+              : {}),
+          }
+        );
+      }
+      return;
+    }
+    addField(
+      tabId,
+      key,
+      rawVal,
+      defaultScalar,
+      defaultType,
+      typeof customLabel === 'string' ? customLabel : undefined,
+      typeof readOnly === 'boolean' ? readOnly : undefined
+    );
+  };
+
+  return {
+    fields,
+    seenFieldIds,
+    tabCounts,
+    addField,
+    dialectAddField,
+  };
+}
 
 const RPG_MAKER_RESERVED_KEYS = new Set([
   '$type',
@@ -288,11 +422,20 @@ export function extractSaveSchema(
     tracker.update(0);
   }
 
-  const fields: SaveFieldDto[] = [];
-  const seenFieldIds = new Set<string>();
-  const tabCounts = new Map<string, number>();
-  const customTabLabels = new Map<string, string>();
   const userMappings = rawData._userMappings;
+  const collector = createSaveFieldCollector({
+    metadata: options?.metadata,
+    userMappings,
+    shouldCancel: options?.shouldCancel,
+    logger: options?.logger,
+    onFieldAdded: (count) => {
+      if (tracker && count % 250 === 0) {
+        tracker.update(count);
+      }
+    },
+  });
+  const { fields, seenFieldIds, tabCounts, addField, dialectAddField } = collector;
+  const customTabLabels = new Map<string, string>();
   let resolvedDialect: JsonSchemaDialect | undefined;
 
   function setTabLabel(tabId: string, label: string): void {
@@ -330,104 +473,6 @@ export function extractSaveSchema(
       return;
     }
     customTabLabels.set(tabId, normalized);
-  }
-
-  function addField(
-    tabId: string,
-    key: string,
-    rawVal: unknown,
-    defaultScalar: number | string | boolean,
-    defaultType: 'number' | 'string' | 'boolean',
-    customLabel?: string,
-    readOnly?: boolean
-  ): void {
-    if (options?.shouldCancel?.()) {
-      throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
-    }
-    if (isDangerousKey(key) || isDangerousKey(tabId)) {
-      return;
-    }
-
-    const fieldId = `${tabId}:${key}`;
-    if (seenFieldIds.has(fieldId)) {
-      return;
-    }
-
-    const coerced = coerceScalar(rawVal, defaultScalar, defaultType);
-    if (!coerced) {
-      return;
-    }
-
-    let label: string;
-    if (customLabel !== undefined) {
-      label = customLabel.replace(/[\r\n]+/g, ' ').trim().normalize('NFC');
-    } else if (tabId === 'switches') {
-      label = resolveMetadataLabel(options?.metadata?.switches, key, userMappings, `Switch ${key}`);
-    } else if (tabId === 'items' || tabId === 'weapons' || tabId === 'armors') {
-      const singular = tabId === 'items' ? 'Item' : tabId === 'weapons' ? 'Weapon' : 'Armor';
-      label = resolveMetadataLabel(options?.metadata?.[tabId], key, userMappings, `${singular} ${key}`);
-    } else {
-      label = resolveMetadataLabel(options?.metadata?.variables, key, userMappings, `Variable ${key}`);
-    }
-
-    const field: SaveFieldDto = {
-      id: fieldId,
-      tabId,
-      key,
-      label,
-      value: coerced.value,
-      type: coerced.type,
-    };
-    if (coerced.forceReadOnly === true || readOnly === true) {
-      field.readOnly = true;
-    } else if (readOnly !== undefined) {
-      field.readOnly = readOnly;
-    }
-
-    seenFieldIds.add(fieldId);
-    fields.push(field);
-    tabCounts.set(tabId, (tabCounts.get(tabId) ?? 0) + 1);
-
-    if (tracker && fields.length % 250 === 0) {
-      tracker.update(fields.length);
-    }
-  }
-
-  function dialectAddField(
-    tabId: string,
-    key: string,
-    rawVal: unknown,
-    defaultScalar: number | string | boolean,
-    defaultType: 'number' | 'string' | 'boolean',
-    customLabel?: string,
-    readOnly?: boolean
-  ): void {
-    if (typeof tabId !== 'string' || typeof key !== 'string' || !tabId || tabId.includes(':')) {
-      if (options?.logger) {
-        safeLog(
-          options.logger,
-          'warn',
-          '[extractSaveSchema] Ignored invalid custom dialect field registration',
-          {
-            tabIdType: tabId === null ? 'null' : typeof tabId,
-            keyType: key === null ? 'null' : typeof key,
-            ...(typeof tabId === 'string' && typeof key === 'string'
-              ? { reason: !tabId ? 'empty-tab-id' : 'colon-in-tab-id' }
-              : {}),
-          }
-        );
-      }
-      return;
-    }
-    addField(
-      tabId,
-      key,
-      rawVal,
-      defaultScalar,
-      defaultType,
-      typeof customLabel === 'string' ? customLabel : undefined,
-      typeof readOnly === 'boolean' ? readOnly : undefined
-    );
   }
 
   function extractNormalizedMetadataName(entry: unknown): string {

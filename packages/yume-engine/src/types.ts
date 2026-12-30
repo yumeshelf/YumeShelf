@@ -300,17 +300,24 @@ export interface JsonSchemaDialect {
   ): void;
 }
 
+export interface SlotDescriptor {
+  readonly rootKey: string;
+  readonly index: number;
+}
+
 export interface GenericJsonExtractOptions extends JsonDialectVisitOptions {
   readonly excludedRootKeys?: ReadonlySet<string>;
   /** Reserves dialect-owned non-fallback tab IDs (e.g. 'save-info', 'flow_*'); do not include built-in tabs 'variables' or 'switches' without also excluding their source root keys via excludedRootKeys. */
   readonly reservedTabIds?: ReadonlySet<string>;
   readonly initialVisits?: number;
+  readonly slotDescriptors?: ReadonlyMap<string, SlotDescriptor>;
 }
 
 export interface GenericJsonDeltaOptions extends JsonDialectVisitOptions {
   readonly excludedRootKeys?: ReadonlySet<string>;
   /** Reserves dialect-owned non-fallback tab IDs (e.g. 'save-info', 'flow_*'); do not include built-in tabs 'variables' or 'switches' without also excluding their source root keys via excludedRootKeys. */
   readonly reservedTabIds?: ReadonlySet<string>;
+  readonly slotDescriptors?: ReadonlyMap<string, SlotDescriptor>;
 }
 
 export interface SaveSchemaOptions {
@@ -345,6 +352,7 @@ export interface SaveCodecOptions {
   allowLargeSaves?: boolean;
   readonly maxNodeVisits?: number;
   readonly dialects?: readonly JsonSchemaDialect[];
+  readonly slotDescriptors?: ReadonlyMap<string, SlotDescriptor>;
   savePath?: string;
   originalBuffer?: Buffer;
   wrapInZip?: boolean;
@@ -505,7 +513,11 @@ export interface SaveFieldDto {
 export interface SaveTabDto {
   id: string;
   label: string;
-  count: number;
+  readonly count?: number;
+  readonly loaded?: boolean;
+  readonly kind?: 'root' | 'array-slot';
+  readonly slotRoot?: string;
+  readonly slotIndex?: number;
 }
 
 export interface NormalizedSaveDto {
@@ -514,6 +526,7 @@ export interface NormalizedSaveDto {
   strategy: SupportedSaveStrategy;
   tabs: SaveTabDto[];
   fields: SaveFieldDto[];
+  readonly lazyTabs?: boolean;
 }
 
 export const DEFAULT_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB

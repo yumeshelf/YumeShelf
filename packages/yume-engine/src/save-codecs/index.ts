@@ -46,7 +46,7 @@ import type {
   SaveUpdatesPayload,
   SupportedSaveStrategy,
 } from '../types.js';
-import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
+import { extractSaveSchema, safeLog, resolveMetadataLabel, TAB_LABELS, createSaveFieldCollector } from './schema/index.js';
 import {
   FungusTypedVariablesDialect,
   GenericJsonDialect,
@@ -56,7 +56,11 @@ import {
 } from './schema/dialects/index.js';
 import {
   applyGenericJsonDelta,
+  decodeSlotTabId,
+  discoverGenericJsonTabs,
+  encodeSlotRootKey,
   extractGenericJsonSchema,
+  extractGenericJsonTab,
   isOversizedOpaqueBlob,
   LARGE_SAVE_MAX_GENERIC_JSON_VISITS,
   MAX_GENERIC_JSON_VISITS,
@@ -156,11 +160,17 @@ export {
   extractSaveSchema,
   safeLog,
   resolveMetadataLabel,
+  TAB_LABELS,
+  createSaveFieldCollector,
   JSON_SCHEMA_DIALECTS,
   resolveJsonSchemaDialect,
   FungusTypedVariablesDialect,
   GenericJsonDialect,
   extractGenericJsonSchema,
+  discoverGenericJsonTabs,
+  extractGenericJsonTab,
+  encodeSlotRootKey,
+  decodeSlotTabId,
   applyGenericJsonDelta,
   isOversizedOpaqueBlob,
   MAX_GENERIC_JSON_VISITS,
@@ -176,6 +186,7 @@ export type {
   JsonSchemaDialect,
   GenericJsonExtractOptions,
   GenericJsonDeltaOptions,
+  SlotDescriptor,
   SaveEngineFamily,
 } from '../types.js';
 export {
@@ -1009,18 +1020,42 @@ export async function applySaveUpdates(
 
   const isJsonDialect = isJsonDialectStrategy(effectiveStrategy);
   const maxNodeVisits = isJsonDialect ? resolveMaxGenericJsonVisits(options) : undefined;
-  const jsonDialectOptions: GenericJsonDeltaOptions | undefined =
+  let jsonDialectOptions: GenericJsonDeltaOptions | undefined =
     maxNodeVisits !== undefined
       ? {
           maxNodeVisits,
           ...(options?.allowLargeSaves !== undefined
             ? { allowLargeSaves: options.allowLargeSaves }
             : {}),
+          ...(options?.slotDescriptors ? { slotDescriptors: options.slotDescriptors } : {}),
         }
       : undefined;
   const jsonDialect = isJsonDialect
     ? resolveJsonSchemaDialect(decoded, snapshotDialects, options?.logger, jsonDialectOptions)
     : undefined;
+  if (
+    jsonDialect &&
+    jsonDialectOptions &&
+    !options?.slotDescriptors
+  ) {
+    let targetsSyntheticSlot = false;
+    for (const qualifiedKey of Object.keys(updates)) {
+      const parsed = parseSaveUpdateKey(qualifiedKey);
+      if (parsed && parsed.tabId.startsWith('slot_')) {
+        targetsSyntheticSlot = true;
+        break;
+      }
+    }
+    if (targetsSyntheticSlot && readSafeDialectId(jsonDialect) === 'generic-json') {
+      const discovered = discoverGenericJsonTabs(decoded as Record<string, unknown>);
+      if (discovered.slotDescriptors.size > 0) {
+        jsonDialectOptions = {
+          ...jsonDialectOptions,
+          slotDescriptors: discovered.slotDescriptors,
+        };
+      }
+    }
+  }
   const rawApplyDeltas = jsonDialect?.applyDeltas;
   const useBatchApplyDeltas = typeof rawApplyDeltas === 'function';
   if (jsonDialect && rawApplyDeltas !== undefined && !useBatchApplyDeltas && options?.logger) {

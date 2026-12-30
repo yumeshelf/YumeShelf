@@ -10,7 +10,7 @@ export type Es3RecoveryOutcome<T> =
   | { readonly recoveredAs: 'unity-aes-json'; readonly value: T };
 
 export interface Es3RecoveryParams<T> {
-  readonly operation: 'loadSave' | 'writeSave';
+  readonly operation: 'loadSave' | 'loadSaveTab' | 'writeSave';
   readonly gameKey: string;
   readonly fileName: string;
   readonly rawBuffer: Buffer;

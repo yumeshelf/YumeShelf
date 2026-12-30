@@ -1137,11 +1137,19 @@ function applyFungusTypedVariableDeltas(
     }
 
     // Step 4: Scoped sibling delegation
+    const mergedExcludedRootKeys = options?.excludedRootKeys
+      ? new Set<string>([...ownedRootKeys, ...options.excludedRootKeys])
+      : ownedRootKeys;
+    const baseReservedTabIds = tabId.startsWith('flow_') ? ensureReservedTabIds() : BASE_RESERVED_TABS;
+    const mergedReservedTabIds = options?.reservedTabIds
+      ? new Set<string>([...baseReservedTabIds, ...options.reservedTabIds])
+      : baseReservedTabIds;
     applyGenericJsonDelta(root, tabId, key, rawVal, logger, {
-      excludedRootKeys: ownedRootKeys,
-      reservedTabIds: tabId.startsWith('flow_') ? ensureReservedTabIds() : BASE_RESERVED_TABS,
+      excludedRootKeys: mergedExcludedRootKeys,
+      reservedTabIds: mergedReservedTabIds,
       maxNodeVisits,
       allowLargeSaves: options?.allowLargeSaves,
+      ...(options?.slotDescriptors ? { slotDescriptors: options.slotDescriptors } : {}),
     });
   }
 }

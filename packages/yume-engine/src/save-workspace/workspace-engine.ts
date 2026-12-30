@@ -8,7 +8,9 @@ import {
   applySaveUpdates,
   decodeSaveFile,
   detectSaveStrategy,
+  discoverGenericJsonTabs,
   encodeSaveFile,
+  extractGenericJsonTab,
   extractSaveSchema,
   extractUnityEs3PasswordCandidates,
   isCandidateSaveFile,
@@ -20,27 +22,35 @@ import {
   loadWolfRpgMetadataWithSource,
   normalizeSaveEngineFamily,
   normalizeSaveStrategy,
+  resolveJsonSchemaDialect,
   resolveMaxGenericJsonVisits,
   type UnityAesKeyDescriptor,
 } from '../save-codecs/index.js';
+import { readSafeDialectId } from '../save-codecs/schema/dialects/index.js';
+import { createSaveFieldCollector, TAB_LABELS } from '../save-codecs/schema/index.js';
 import { isDotNetBinaryFormatterMagic } from '../save-codecs/binary-magic.js';
+import { isDangerousKey, isPlainObject } from '../save-codecs/sanitize.js';
 import { safeLog } from '../save-codecs/safe-log.js';
 import {
   DEFAULT_MAX_DECOMPRESSED_BYTES,
   type CanonicalSaveStrategy,
   type EngineLogger,
+  type GenericJsonDeltaOptions,
   type IFileHandle,
   type IWritableFileHandle,
   type IWritableFileSystem,
   type JsonSchemaDialect,
   type SaveCodecOptions,
+  type SaveFieldDto,
   type SaveFormatOverride,
   type SaveMetadataDto,
-  type SaveSchemaOptions,
+  type SaveTabDto,
   type SaveUpdatesPayload,
   type SaveWorkspaceGamePaths,
   type SaveWorkspaceLoadOptions,
+  type SlotDescriptor,
 } from '../types.js';
+import { DecodedSaveSessionCache } from './decoded-save-session-cache.js';
 import { recoverFromEs3KeyFailure, throwIfCancelled } from './es3-recovery.js';
 import { SaveMappingLoader } from './mapping-loader.js';
 import { sweepOrphanedTmpFiles } from './sweep-tmp.js';
@@ -147,10 +157,26 @@ function isEnoentError(err: unknown): boolean {
   return err instanceof Error && /^ENOENT[:\s]/.test(err.message);
 }
 
+function isJsonDialectStrategy(strategy: CanonicalSaveStrategy | 'generic'): boolean {
+  switch (strategy) {
+    case 'unity-aes-json':
+    case 'pure-json':
+    case 'keyed-json':
+    case 'unity-binary-formatter':
+    case 'generic':
+      return true;
+    default:
+      return false;
+  }
+}
+
 export class SaveWorkspaceEngine {
   readonly #autoKeyCache = new Map<string, AutoKeyCacheEntry>();
   readonly #unityAesKeyCache = new Map<string, UnityAesKeyCacheEntry>();
   readonly #staleManualGames = new Set<string>();
+  readonly #sessionCache: DecodedSaveSessionCache;
+  #globalEvictionEpoch = 0;
+  readonly #gameEvictionEpoch = new Map<string, number>();
 
   private readonly getGamePaths: (gameKey: string) => Promise<SaveWorkspaceGamePaths | null>;
   private readonly customMappingDir: string;
@@ -178,6 +204,38 @@ export class SaveWorkspaceEngine {
     this.logger = config.logger ?? NOOP_LOGGER;
     this.nowProvider = config.nowProvider;
     this.platform = config.platform;
+    this.#sessionCache = new DecodedSaveSessionCache({
+      now: this.nowProvider ?? (() => performance.now()),
+      logger: this.logger,
+    });
+  }
+
+  #captureEvictionEpoch(gameKey: string): { readonly global: number; readonly game: number } {
+    return {
+      global: this.#globalEvictionEpoch,
+      game: this.#gameEvictionEpoch.get(gameKey) ?? 0,
+    };
+  }
+
+  #isEvictionEpochCurrent(
+    gameKey: string,
+    snapshot: { readonly global: number; readonly game: number }
+  ): boolean {
+    return (
+      this.#globalEvictionEpoch === snapshot.global &&
+      (this.#gameEvictionEpoch.get(gameKey) ?? 0) === snapshot.game
+    );
+  }
+
+  evictCachedSave(gameKey?: string): void {
+    if (typeof gameKey === 'string' && gameKey.length > 0) {
+      this.#gameEvictionEpoch.set(gameKey, (this.#gameEvictionEpoch.get(gameKey) ?? 0) + 1);
+      this.#sessionCache.evictGame(gameKey);
+      return;
+    }
+    this.#globalEvictionEpoch += 1;
+    this.#gameEvictionEpoch.clear();
+    this.#sessionCache.clear();
   }
 
   clearEs3Password(gameKey: string): void {
@@ -481,6 +539,7 @@ export class SaveWorkspaceEngine {
   }
 
   async loadSave(gameKey: string, fileName: string, options?: SaveWorkspaceLoadOptions) {
+    const evictionEpoch = this.#captureEvictionEpoch(gameKey);
     const activeLogger = options?.logger ?? this.logger;
     const rawDialects = options?.dialects;
     const snapshotDialects: readonly JsonSchemaDialect[] | undefined = Array.isArray(rawDialects)
@@ -501,6 +560,7 @@ export class SaveWorkspaceEngine {
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
+      try {
       const {
         resolveEs3Candidates: callerResolveEs3Candidates,
         onEs3CandidateMatched: callerOnEs3CandidateMatched,
@@ -704,35 +764,147 @@ export class SaveWorkspaceEngine {
         detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
       const resolvedStrategy = normalizeSaveStrategy(detected || fileName);
       const maxNodeVisits = resolveMaxGenericJsonVisits(restOptions);
-      const schemaOptions: SaveSchemaOptions = {
-        ...(restOptions.stalenessTimeoutMs !== undefined
-          ? { stalenessTimeoutMs: restOptions.stalenessTimeoutMs }
-          : {}),
-        ...(restOptions.stalenessTracker !== undefined
-          ? { stalenessTracker: restOptions.stalenessTracker }
-          : {}),
-        ...(restOptions.earlyExit !== undefined ? { earlyExit: restOptions.earlyExit } : {}),
-        ...(restOptions.earlyExitRoots !== undefined
-          ? { earlyExitRoots: restOptions.earlyExitRoots }
-          : {}),
-        ...(restOptions.onProgress !== undefined ? { onProgress: restOptions.onProgress } : {}),
-        ...(shouldCancel !== undefined ? { shouldCancel } : {}),
-        logger: activeLogger,
-        ...(restOptions.maxBufferSizeBytes !== undefined
-          ? { maxBufferSizeBytes: restOptions.maxBufferSizeBytes }
-          : {}),
+      const dialectOptions: GenericJsonDeltaOptions = {
+        maxNodeVisits,
         ...(restOptions.allowLargeSaves !== undefined
           ? { allowLargeSaves: restOptions.allowLargeSaves }
           : {}),
-        maxNodeVisits,
-        ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
-        gameKey,
-        fileName,
-        metadata,
       };
-      const normalizedDto = extractSaveSchema(resolvedStrategy, decodedData, schemaOptions);
+
+      const isJsonDialect = isJsonDialectStrategy(resolvedStrategy);
+      let resolvedDialectId: string | undefined;
+      let discoveredSlotDescriptors: Map<string, SlotDescriptor> | undefined;
+      let lazyResult: {
+        tabs: SaveTabDto[];
+        fields: SaveFieldDto[];
+      } | null = null;
+
+      if (isJsonDialect && isPlainObject(decodedData)) {
+        const dialect = resolveJsonSchemaDialect(
+          decodedData,
+          snapshotDialects,
+          activeLogger,
+          dialectOptions
+        );
+        resolvedDialectId = readSafeDialectId(dialect);
+        if (resolvedDialectId === 'generic-json') {
+          const discovered = discoverGenericJsonTabs(decodedData);
+          discoveredSlotDescriptors = discovered.slotDescriptors;
+          if (discovered.shouldUseLazyTabs && discovered.tabs.length > 0) {
+            const initialTab = discovered.tabs[0];
+            const collector = createSaveFieldCollector({
+              metadata,
+              userMappings: decodedData._userMappings,
+              shouldCancel,
+              logger: activeLogger,
+            });
+            const slotReservedIds =
+              discovered.slotDescriptors.size > 0
+                ? new Set<string>(discovered.slotDescriptors.keys())
+                : undefined;
+            extractGenericJsonTab(
+              decodedData,
+              initialTab.id,
+              discovered.slotDescriptors.get(initialTab.id),
+              collector.addField,
+              shouldCancel,
+              {
+                maxNodeVisits,
+                ...(restOptions.allowLargeSaves !== undefined
+                  ? { allowLargeSaves: restOptions.allowLargeSaves }
+                  : {}),
+                ...(slotReservedIds ? { reservedTabIds: slotReservedIds } : {}),
+                ...(discovered.slotDescriptors.size > 0
+                  ? { slotDescriptors: discovered.slotDescriptors }
+                  : {}),
+              }
+            );
+
+            throwIfCancelled(signal, shouldCancel);
+
+            const fields = collector.fields;
+            const tabs: SaveTabDto[] = discovered.tabs.map((tab, idx) =>
+              idx === 0
+                ? { ...tab, loaded: true, count: fields.length }
+                : { ...tab, loaded: false, count: undefined }
+            );
+
+            restOptions.onProgress?.({
+              current: fields.length,
+              total: fields.length,
+              percent: 100,
+              unit: 'items',
+            });
+
+            safeLog(activeLogger, 'info', 'Completed lazy save schema extraction', {
+              strategy: resolvedStrategy,
+              tabCount: tabs.length,
+              loadedTabId: initialTab.id,
+              fieldCount: fields.length,
+              lazyTabs: true,
+              ...(resolvedDialectId ? { dialectId: resolvedDialectId } : {}),
+            });
+
+            lazyResult = { tabs, fields };
+          }
+        }
+      }
+
+      const normalizedDto = lazyResult
+        ? {
+            gameKey,
+            fileName,
+            strategy: resolvedStrategy,
+            tabs: lazyResult.tabs,
+            fields: lazyResult.fields,
+            lazyTabs: true as const,
+          }
+        : extractSaveSchema(resolvedStrategy, decodedData, {
+            ...(restOptions.stalenessTimeoutMs !== undefined
+              ? { stalenessTimeoutMs: restOptions.stalenessTimeoutMs }
+              : {}),
+            ...(restOptions.stalenessTracker !== undefined
+              ? { stalenessTracker: restOptions.stalenessTracker }
+              : {}),
+            ...(restOptions.earlyExit !== undefined ? { earlyExit: restOptions.earlyExit } : {}),
+            ...(restOptions.earlyExitRoots !== undefined
+              ? { earlyExitRoots: restOptions.earlyExitRoots }
+              : {}),
+            ...(restOptions.onProgress !== undefined ? { onProgress: restOptions.onProgress } : {}),
+            ...(shouldCancel !== undefined ? { shouldCancel } : {}),
+            logger: activeLogger,
+            ...(restOptions.maxBufferSizeBytes !== undefined
+              ? { maxBufferSizeBytes: restOptions.maxBufferSizeBytes }
+              : {}),
+            ...(restOptions.allowLargeSaves !== undefined
+              ? { allowLargeSaves: restOptions.allowLargeSaves }
+              : {}),
+            maxNodeVisits,
+            ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
+            gameKey,
+            fileName,
+            metadata,
+          });
 
       throwIfCancelled(signal, shouldCancel);
+
+      if (
+        this.#isEvictionEpochCurrent(gameKey, evictionEpoch) &&
+        typeof stat.mtimeMs === 'number' &&
+        Number.isFinite(stat.mtimeMs)
+      ) {
+        this.#sessionCache.evictOtherFilesForGame(gameKey, fileName);
+        this.#sessionCache.set(gameKey, fileName, {
+          strategy: resolvedStrategy,
+          decodedData,
+          metadata,
+          fileSize: stat.size,
+          mtimeMs: stat.mtimeMs,
+          allowLargeSaves: restOptions.allowLargeSaves === true,
+          slotDescriptors: discoveredSlotDescriptors ?? new Map<string, SlotDescriptor>(),
+          tabs: normalizedDto.tabs,
+        });
+      }
 
       if (matchedUnityAesKey !== undefined) {
         const mtimeAfter = engineExePath ? await this.#safeGetExeMtimeMs(engineExePath) : null;
@@ -761,6 +933,405 @@ export class SaveWorkspaceEngine {
       }
 
       return { ...normalizedDto, data: decodedData, metadata };
+      } catch (err) {
+        this.#sessionCache.evictFile(gameKey, fileName);
+        throw err;
+      }
+    });
+  }
+
+  async loadSaveTab(
+    gameKey: string,
+    fileName: string,
+    tabId: string,
+    options?: SaveWorkspaceLoadOptions
+  ): Promise<{
+    gameKey: string;
+    fileName: string;
+    tabId: string;
+    fields: SaveFieldDto[];
+    count: number;
+  }> {
+    if (
+      typeof tabId !== 'string' ||
+      !tabId ||
+      tabId === '$type' ||
+      tabId === '_userMappings' ||
+      isDangerousKey(tabId)
+    ) {
+      throw new Error(`Invalid save tab id: ${String(tabId)}`);
+    }
+
+    const evictionEpoch = this.#captureEvictionEpoch(gameKey);
+    const activeLogger = options?.logger ?? this.logger;
+    const rawDialects = options?.dialects;
+    const snapshotDialects: readonly JsonSchemaDialect[] | undefined = Array.isArray(rawDialects)
+      ? snapshotDialectArray(rawDialects)
+      : undefined;
+
+    const paths = await this.getGamePaths(gameKey);
+    if (!paths) throw new Error('Could not resolve game paths');
+
+    const savePath = this.resolveSafePath(paths.saveDir, fileName);
+
+    return this.queueWrite(savePath, async () => {
+      const {
+        resolveEs3Candidates: callerResolveEs3Candidates,
+        onEs3CandidateMatched: callerOnEs3CandidateMatched,
+        onUnityAesKeyMatched: callerOnUnityAesKeyMatched,
+        manualPassword,
+        maxDecompressedBytes,
+        dialects: _rawDialects,
+        ...restOptions
+      } = options ?? {};
+
+      const signal = restOptions.signal;
+      const shouldCancel = restOptions.shouldCancel;
+      const maxNodeVisits = resolveMaxGenericJsonVisits(restOptions);
+      const dialectOptions: GenericJsonDeltaOptions = {
+        maxNodeVisits,
+        ...(restOptions.allowLargeSaves !== undefined
+          ? { allowLargeSaves: restOptions.allowLargeSaves }
+          : {}),
+      };
+
+      const stat = await this.fileSystem.stat(savePath);
+      if (!stat.isFile()) {
+        throw new Error(`Target save path is not a regular file: ${fileName}`);
+      }
+      if (stat.size === 0) {
+        throw new Error(`Target save file is empty (0 bytes): ${fileName}`);
+      }
+      const maxBytes = resolveMaxBufferSizeBytes(
+        maxDecompressedBytes ?? restOptions.maxBufferSizeBytes,
+        restOptions.allowLargeSaves
+      );
+      if (maxBytes !== undefined && stat.size > maxBytes) {
+        throw new Error(formatSaveTooLargeCodecMessage(stat.size, maxBytes, 'Save file'));
+      }
+
+      let cached = this.#sessionCache.get(gameKey, fileName, stat);
+      let resolvedStrategy: CanonicalSaveStrategy | 'generic';
+      let decodedData: unknown;
+      let metadata: SaveMetadataDto;
+      let slotDescriptors: ReadonlyMap<string, SlotDescriptor>;
+
+      if (cached !== null) {
+        resolvedStrategy = cached.strategy;
+        decodedData = cached.decodedData;
+        metadata = cached.metadata;
+        slotDescriptors = cached.slotDescriptors;
+      } else {
+        try {
+          const hasExplicitPassword = typeof restOptions.password === 'string';
+          const explicitPassword = hasExplicitPassword ? restOptions.password : undefined;
+          const engineExePath = restOptions.exePath ?? paths.exePath;
+          const currentExeMtimeMs = engineExePath ? await this.#safeGetExeMtimeMs(engineExePath) : null;
+
+          const cachedEntry = this.#autoKeyCache.get(gameKey);
+          let validCachedAutoPassword: string | undefined;
+          if (cachedEntry) {
+            if (cachedEntry.exeMtimeMs !== null && cachedEntry.exeMtimeMs === currentExeMtimeMs) {
+              validCachedAutoPassword = cachedEntry.password;
+            } else {
+              this.#autoKeyCache.delete(gameKey);
+            }
+          }
+
+          let effectivePassword: string | undefined;
+          if (hasExplicitPassword) {
+            effectivePassword = explicitPassword;
+          } else if (
+            manualPassword !== undefined &&
+            !(this.#staleManualGames.has(gameKey) && validCachedAutoPassword !== undefined)
+          ) {
+            effectivePassword = manualPassword;
+          } else if (validCachedAutoPassword !== undefined) {
+            effectivePassword = validCachedAutoPassword;
+          }
+
+          const cachedUnityAes = this.#unityAesKeyCache.get(gameKey);
+          let validCachedUnityAesKey: UnityAesKeyDescriptor | undefined;
+          if (cachedUnityAes) {
+            if (cachedUnityAes.exeMtimeMs !== null && cachedUnityAes.exeMtimeMs === currentExeMtimeMs) {
+              validCachedUnityAesKey = cachedUnityAes.descriptor;
+            } else {
+              this.#unityAesKeyCache.delete(gameKey);
+            }
+          }
+
+          let matchedAutoCandidate: string | undefined;
+          let matchedUnityAesKey: UnityAesKeyDescriptor | undefined;
+
+          const onEs3CandidateMatched = !hasExplicitPassword
+            ? (candidate: string) => {
+                matchedAutoCandidate = candidate;
+                callerOnEs3CandidateMatched?.(candidate);
+              }
+            : undefined;
+          const onUnityAesKeyMatched = (descriptor: UnityAesKeyDescriptor) => {
+            matchedUnityAesKey = descriptor;
+            callerOnUnityAesKeyMatched?.(descriptor);
+          };
+          const resolveEs3Candidates = !hasExplicitPassword
+            ? callerResolveEs3Candidates ??
+              (engineExePath
+                ? async (sig?: AbortSignal) =>
+                    extractUnityEs3PasswordCandidates(engineExePath, this.fileSystem, {
+                      signal: sig,
+                      logger: activeLogger,
+                    })
+                : undefined)
+            : undefined;
+
+          const rawData = toBuffer(await this.fileSystem.readFile(savePath));
+          if (rawData.length === 0) {
+            throw new Error(`Target save file is empty (0 bytes): ${fileName}`);
+          }
+
+          const { safePaths } = normalizeGamePathsForContext(paths);
+          const decodeContext: SaveCodecOptions = {
+            ...restOptions,
+            ...safePaths,
+            langDataDir: safePaths.langDataDir ?? undefined,
+            password: effectivePassword,
+            exePath: engineExePath,
+            fileSystem: restOptions.fileSystem ?? this.fileSystem,
+            unityAesKey: restOptions.unityAesKey ?? validCachedUnityAesKey,
+            onUnityAesKeyMatched,
+            logger: activeLogger,
+          };
+          let { override: activeOverride, strategy: activeStrategy } = this.findFormatWithStrategy(
+            fileName,
+            rawData,
+            undefined,
+            decodeContext
+          );
+
+          try {
+            decodedData = await this.decodeWithStrategy(
+              activeStrategy,
+              activeOverride,
+              rawData,
+              paths,
+              decodeContext,
+              fileName
+            );
+          } catch (initialErr: unknown) {
+            const recovered = await recoverFromEs3KeyFailure({
+              operation: 'loadSaveTab',
+              gameKey,
+              fileName,
+              rawBuffer: rawData,
+              activeStrategy: activeStrategy ?? undefined,
+              initialErr,
+              resolveEs3Candidates,
+              onEs3CandidateMatched,
+              signal,
+              shouldCancel,
+              logger: activeLogger,
+              aesFallbackOptions: {
+                ...decodeContext,
+                langDataDir: paths.langDataDir ?? undefined,
+                engine: 'unity',
+              },
+              retryEs3WithPassword: (candidate) =>
+                this.decodeWithStrategy(
+                  activeStrategy,
+                  activeOverride,
+                  rawData,
+                  paths,
+                  { ...decodeContext, password: candidate },
+                  fileName
+                ),
+              tryUnityAesFallback: (aesOpts) =>
+                decodeSaveFile('unity-aes-json', rawData, { fileName, options: aesOpts }),
+            });
+            decodedData = recovered.value;
+            if (recovered.recoveredAs === 'unity-aes-json') {
+              activeStrategy = 'unity-aes-json';
+              activeOverride = this.strategyOverrides['unity-aes-json'];
+            }
+          }
+
+          const mappingLoader = new SaveMappingLoader(gameKey, {
+            fileSystem: this.fileSystem,
+            customMappingDir: this.customMappingDir,
+            nowProvider: this.nowProvider,
+            logger: activeLogger,
+          });
+          const loadedMappings = await mappingLoader.load();
+          if (decodedData && typeof decodedData === 'object') {
+            (decodedData as Record<string, unknown>)._userMappings = loadedMappings.variables;
+          }
+
+          metadata = await this.loadStrategyMetadata(
+            activeStrategy,
+            activeOverride,
+            decodedData,
+            paths,
+            fileName,
+            {
+              ...decodeContext,
+              langDataDir: decodeContext.langDataDir ?? undefined,
+            }
+          );
+
+          const detected =
+            activeStrategy ||
+            detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
+          resolvedStrategy = normalizeSaveStrategy(detected || fileName);
+
+          let discoveredTabs: SaveTabDto[] = [];
+          slotDescriptors = new Map<string, SlotDescriptor>();
+          if (isJsonDialectStrategy(resolvedStrategy) && isPlainObject(decodedData)) {
+            const dialect = resolveJsonSchemaDialect(
+              decodedData,
+              snapshotDialects,
+              activeLogger,
+              dialectOptions
+            );
+            if (readSafeDialectId(dialect) === 'generic-json') {
+              const discovered = discoverGenericJsonTabs(decodedData);
+              slotDescriptors = discovered.slotDescriptors;
+              discoveredTabs = discovered.tabs;
+            }
+          }
+
+          throwIfCancelled(signal, shouldCancel);
+
+          if (
+            this.#isEvictionEpochCurrent(gameKey, evictionEpoch) &&
+            typeof stat.mtimeMs === 'number' &&
+            Number.isFinite(stat.mtimeMs)
+          ) {
+            this.#sessionCache.evictOtherFilesForGame(gameKey, fileName);
+            this.#sessionCache.set(gameKey, fileName, {
+              strategy: resolvedStrategy,
+              decodedData,
+              metadata,
+              fileSize: stat.size,
+              mtimeMs: stat.mtimeMs,
+              allowLargeSaves: restOptions.allowLargeSaves === true,
+              slotDescriptors,
+              tabs: discoveredTabs,
+            });
+          }
+
+          if (matchedUnityAesKey !== undefined) {
+            const mtimeAfter = engineExePath ? await this.#safeGetExeMtimeMs(engineExePath) : null;
+            if (mtimeAfter !== null) {
+              this.#unityAesKeyCache.set(gameKey, {
+                descriptor: matchedUnityAesKey,
+                exeMtimeMs: mtimeAfter,
+              });
+            }
+          }
+
+          if (matchedAutoCandidate !== undefined) {
+            const mtimeAfter = engineExePath ? await this.#safeGetExeMtimeMs(engineExePath) : null;
+            if (mtimeAfter !== null) {
+              this.#autoKeyCache.set(gameKey, {
+                password: matchedAutoCandidate,
+                exeMtimeMs: mtimeAfter,
+              });
+            }
+            if (manualPassword !== undefined) {
+              this.#staleManualGames.add(gameKey);
+            }
+          } else if (hasExplicitPassword && resolvedStrategy === 'unity-es3' && explicitPassword !== undefined) {
+            await this.onPersistEs3Password?.(gameKey, explicitPassword);
+            this.#staleManualGames.delete(gameKey);
+          }
+        } catch (err) {
+          this.#sessionCache.evictFile(gameKey, fileName);
+          throw err;
+        }
+      }
+
+      throwIfCancelled(signal, shouldCancel);
+
+      let fields: SaveFieldDto[];
+      if (isJsonDialectStrategy(resolvedStrategy) && isPlainObject(decodedData)) {
+        const dialect =
+          slotDescriptors.size > 0
+            ? undefined
+            : resolveJsonSchemaDialect(decodedData, snapshotDialects, activeLogger, dialectOptions);
+        const isGenericJson =
+          slotDescriptors.size > 0 || readSafeDialectId(dialect) === 'generic-json';
+        if (isGenericJson) {
+          const collector = createSaveFieldCollector({
+            metadata,
+            userMappings: decodedData._userMappings,
+            shouldCancel,
+            logger: activeLogger,
+          });
+          const slotReservedIds =
+            slotDescriptors.size > 0 ? new Set<string>(slotDescriptors.keys()) : undefined;
+          extractGenericJsonTab(
+            decodedData,
+            tabId,
+            slotDescriptors.get(tabId),
+            collector.addField,
+            shouldCancel,
+            {
+              maxNodeVisits,
+              ...(restOptions.allowLargeSaves !== undefined
+                ? { allowLargeSaves: restOptions.allowLargeSaves }
+                : {}),
+              ...(slotReservedIds ? { reservedTabIds: slotReservedIds } : {}),
+              ...(slotDescriptors.size > 0 ? { slotDescriptors } : {}),
+            }
+          );
+          fields = collector.fields;
+        } else {
+          const fullDto = extractSaveSchema(resolvedStrategy, decodedData, {
+            ...(shouldCancel !== undefined ? { shouldCancel } : {}),
+            logger: activeLogger,
+            ...(restOptions.allowLargeSaves !== undefined
+              ? { allowLargeSaves: restOptions.allowLargeSaves }
+              : {}),
+            maxNodeVisits,
+            ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
+            gameKey,
+            fileName,
+            metadata,
+          });
+          fields = fullDto.fields.filter((f) => f.tabId === tabId);
+        }
+      } else {
+        const fullDto = extractSaveSchema(resolvedStrategy, decodedData, {
+          ...(shouldCancel !== undefined ? { shouldCancel } : {}),
+          logger: activeLogger,
+          ...(restOptions.allowLargeSaves !== undefined
+            ? { allowLargeSaves: restOptions.allowLargeSaves }
+            : {}),
+          maxNodeVisits,
+          ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
+          gameKey,
+          fileName,
+          metadata,
+        });
+        fields = fullDto.fields.filter((f) => f.tabId === tabId);
+      }
+
+      throwIfCancelled(signal, shouldCancel);
+
+      const resolvedLabel = Object.hasOwn(TAB_LABELS, tabId) ? TAB_LABELS[tabId] : tabId;
+      safeLog(activeLogger, 'debug', 'Completed lazy save tab extraction', {
+        strategy: resolvedStrategy,
+        tabId,
+        tabLabel: resolvedLabel,
+        fieldCount: fields.length,
+      });
+
+      return {
+        gameKey,
+        fileName,
+        tabId,
+        fields,
+        count: fields.length,
+      };
     });
   }
 
@@ -815,6 +1386,7 @@ export class SaveWorkspaceEngine {
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
+      try {
       // Defensively strip any runtime `password` passed by untyped/JS callers
       const {
         password: _ignoredPassword,
@@ -939,9 +1511,13 @@ export class SaveWorkspaceEngine {
           fileName;
         const resolvedStrategy = normalizeSaveStrategy(detectedStrategy);
 
+        const cachedForDescriptors = this.#sessionCache.get(gameKey, fileName, stat);
         const codecOptions: SaveCodecOptions = {
           ...encodeContext,
           ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
+          ...(cachedForDescriptors && cachedForDescriptors.slotDescriptors.size > 0
+            ? { slotDescriptors: cachedForDescriptors.slotDescriptors }
+            : {}),
           paths: codecPaths,
           fileName,
           savePath,
@@ -1170,6 +1746,9 @@ export class SaveWorkspaceEngine {
       }
 
       return { ok: true };
+      } finally {
+        this.#sessionCache.evictFile(gameKey, fileName);
+      }
     });
   }
 
@@ -1233,13 +1812,18 @@ export class SaveWorkspaceEngine {
     if (isCaseOnlyRename) {
       // Single mutex lock acquisition for case-only rename to prevent self-deadlock
       return this.queueWrite(oldPath, async () => {
-        if (!(await this.fileSystem.exists(oldPath))) {
-          throw new Error(`Original save file does not exist: ${oldFileName}`);
+        try {
+          if (!(await this.fileSystem.exists(oldPath))) {
+            throw new Error(`Original save file does not exist: ${oldFileName}`);
+          }
+          await this.assertUnitySniffedCandidate(oldPath, trimmedNewName, paths.engine);
+          await this.fileSystem.rename(oldPath, newPath);
+          await migrateBackup();
+          return { ok: true, renamed: true, fileName: trimmedNewName };
+        } finally {
+          this.#sessionCache.evictFile(gameKey, oldFileName);
+          this.#sessionCache.evictFile(gameKey, trimmedNewName);
         }
-        await this.assertUnitySniffedCandidate(oldPath, trimmedNewName, paths.engine);
-        await this.fileSystem.rename(oldPath, newPath);
-        await migrateBackup();
-        return { ok: true, renamed: true, fileName: trimmedNewName };
       });
     }
 
@@ -1250,33 +1834,38 @@ export class SaveWorkspaceEngine {
 
     return this.queueWrite(firstPath, () =>
       this.queueWrite(secondPath, async () => {
-        if (!(await this.fileSystem.exists(oldPath))) {
-          throw new Error(`Original save file does not exist: ${oldFileName}`);
-        }
-        await this.assertUnitySniffedCandidate(oldPath, trimmedNewName, paths.engine);
-        const targetExists = await this.fileSystem.exists(newPath);
-        if (targetExists && !overwrite) {
-          return {
-            ok: false,
-            error: 'FILE_EXISTS',
-            message: `Target save file already exists: ${trimmedNewName}`,
-          };
-        }
-        await this.fileSystem.rename(oldPath, newPath);
-        if (targetExists && overwrite) {
-          const hasSourceBak =
-            (await this.fileSystem.exists(oldBak)) || (await this.fileSystem.exists(legacyOldBak));
-          if (!hasSourceBak) {
-            if (await this.fileSystem.exists(newBak)) {
-              await this.fileSystem.unlink(newBak).catch(() => {});
+        try {
+          if (!(await this.fileSystem.exists(oldPath))) {
+            throw new Error(`Original save file does not exist: ${oldFileName}`);
+          }
+          await this.assertUnitySniffedCandidate(oldPath, trimmedNewName, paths.engine);
+          const targetExists = await this.fileSystem.exists(newPath);
+          if (targetExists && !overwrite) {
+            return {
+              ok: false,
+              error: 'FILE_EXISTS',
+              message: `Target save file already exists: ${trimmedNewName}`,
+            };
+          }
+          await this.fileSystem.rename(oldPath, newPath);
+          if (targetExists && overwrite) {
+            const hasSourceBak =
+              (await this.fileSystem.exists(oldBak)) || (await this.fileSystem.exists(legacyOldBak));
+            if (!hasSourceBak) {
+              if (await this.fileSystem.exists(newBak)) {
+                await this.fileSystem.unlink(newBak).catch(() => {});
+              }
+            }
+            if (await this.fileSystem.exists(legacyNewBak)) {
+              await this.fileSystem.unlink(legacyNewBak).catch(() => {});
             }
           }
-          if (await this.fileSystem.exists(legacyNewBak)) {
-            await this.fileSystem.unlink(legacyNewBak).catch(() => {});
-          }
+          await migrateBackup();
+          return { ok: true, renamed: true, fileName: trimmedNewName };
+        } finally {
+          this.#sessionCache.evictFile(gameKey, oldFileName);
+          this.#sessionCache.evictFile(gameKey, trimmedNewName);
         }
-        await migrateBackup();
-        return { ok: true, renamed: true, fileName: trimmedNewName };
       })
     );
   }
@@ -1288,24 +1877,28 @@ export class SaveWorkspaceEngine {
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
-      if (await this.fileSystem.exists(savePath)) {
-        await this.fileSystem.unlink(savePath);
-      }
-
-      for (const bakPath of [getBackupPath(paths.saveDir, fileName), `${savePath}.bak`]) {
-        try {
-          if (await this.fileSystem.exists(bakPath)) {
-            await this.fileSystem.unlink(bakPath);
-          }
-        } catch (err: unknown) {
-          safeLog(this.logger, 'warn', '[SaveDataEngine] Failed to unlink backup file:', {
-            bakPath,
-            error: err,
-          });
+      try {
+        if (await this.fileSystem.exists(savePath)) {
+          await this.fileSystem.unlink(savePath);
         }
-      }
 
-      return { ok: true };
+        for (const bakPath of [getBackupPath(paths.saveDir, fileName), `${savePath}.bak`]) {
+          try {
+            if (await this.fileSystem.exists(bakPath)) {
+              await this.fileSystem.unlink(bakPath);
+            }
+          } catch (err: unknown) {
+            safeLog(this.logger, 'warn', '[SaveDataEngine] Failed to unlink backup file:', {
+              bakPath,
+              error: err,
+            });
+          }
+        }
+
+        return { ok: true };
+      } finally {
+        this.#sessionCache.evictFile(gameKey, fileName);
+      }
     });
   }
 
