@@ -42,6 +42,8 @@ describe('game-annotations', () => {
 
     const parentAnnotated = annotateGamesForDisplay(games, 'D:\\Games', LOCATION_DISPLAY_MODES.PARENT);
     expect(parentAnnotated[0].relativePathDisplay).toBe('/Games/Action');
+    expect(parentAnnotated[0].relativePathFullDisplay).toBe('/Games/Action/MyGame');
+    expect(parentAnnotated[0].parentLocationLabel).toBe('Games/Action');
     expect(parentAnnotated[0].fullLocationLabel).toBe('Games/Action/MyGame');
 
     const fullAnnotated = annotateGamesForDisplay(games, ['D:\\Games'], LOCATION_DISPLAY_MODES.FULL);
@@ -86,5 +88,123 @@ describe('game-annotations', () => {
     );
     expect(linuxAnnotated[0].fullLocationLabel).toBe('Games/Upper');
     expect(linuxAnnotated[1].fullLocationLabel).toBe('games/Lower');
+  });
+
+  it('annotateGamesForDisplay resolves each game to its own owning library root across multiple libraries', () => {
+    const libraryConfig = {
+      libraryPaths: ['D:\\Games\\H Games', 'D:\\Games\\Wuthering Waves Game'],
+      libraryPath: 'D:\\Games\\H Games',
+    };
+    const games: GameEntry[] = [
+      {
+        gameKey: 'Action/Game1',
+        folderPath: 'D:\\Games\\H Games\\Action\\Game1',
+        relativePath: 'Action/Game1',
+        name: 'Game 1',
+      },
+      {
+        gameKey: 'Wuthering Waves',
+        folderPath: 'D:\\Games\\Wuthering Waves Game\\Wuthering Waves',
+        relativePath: 'Wuthering Waves',
+        name: 'launcher',
+      },
+    ];
+
+    const annotated = annotateGamesForDisplay(games, libraryConfig, LOCATION_DISPLAY_MODES.PARENT);
+    expect(annotated[0].relativePathDisplay).toBe('/H Games/Action');
+    expect(annotated[0].relativePathFullDisplay).toBe('/H Games/Action/Game1');
+    expect(annotated[1].relativePathDisplay).toBe('/Wuthering Waves Game');
+    expect(annotated[1].relativePathFullDisplay).toBe('/Wuthering Waves Game/Wuthering Waves');
+  });
+
+  it.each([
+    {
+      label: 'avoids sibling prefix false collision (Lib vs Lib2)',
+      libraryConfig: { libraryPaths: ['D:\\Games\\Lib', 'D:\\Games\\Lib2'] },
+      game: {
+        gameKey: 'GameInLib2',
+        folderPath: 'D:\\Games\\Lib2\\GameInLib2',
+        relativePath: 'GameInLib2',
+        name: 'Lib2 Game',
+      },
+      expectedDisplay: '/Lib2',
+      expectedFull: '/Lib2/GameInLib2',
+    },
+    {
+      label: 'matches nested library roots using longest prefix',
+      libraryConfig: { libraryPaths: ['D:\\Games', 'D:\\Games\\SubFolder\\SpecialLib'] },
+      game: {
+        gameKey: 'SpecialGame',
+        folderPath: 'D:\\Games\\SubFolder\\SpecialLib\\MyGame',
+        relativePath: 'MyGame',
+        name: 'Special Game',
+      },
+      expectedDisplay: '/SpecialLib',
+      expectedFull: '/SpecialLib/MyGame',
+    },
+    {
+      label: 'deduplicates root segment when relativePath equals root folder name',
+      libraryConfig: ['D:\\Games\\Wuthering Waves Game'],
+      game: {
+        gameKey: 'Wuthering Waves Game',
+        folderPath: 'D:\\Games\\Wuthering Waves Game',
+        relativePath: 'Wuthering Waves Game',
+        name: 'Wuthering Waves',
+      },
+      expectedDisplay: '/Wuthering Waves Game',
+      expectedFull: '/Wuthering Waves Game',
+    },
+    {
+      label: 'matches case-insensitively while preserving configured root casing',
+      libraryConfig: ['D:\\Games\\MyLibrary'],
+      game: {
+        gameKey: 'Sub/Game',
+        folderPath: 'd:\\games\\mylibrary\\sub\\game',
+        relativePath: 'sub/game',
+        name: 'Case Test Game',
+      },
+      expectedDisplay: '/MyLibrary/sub',
+      expectedFull: '/MyLibrary/sub/game',
+    },
+  ])('annotateGamesForDisplay $label', ({ libraryConfig, game, expectedDisplay, expectedFull }) => {
+    const annotated = annotateGamesForDisplay([game], libraryConfig, LOCATION_DISPLAY_MODES.PARENT);
+    expect(annotated[0].relativePathDisplay).toBe(expectedDisplay);
+    expect(annotated[0].relativePathFullDisplay).toBe(expectedFull);
+  });
+
+  it('annotateGamesForDisplay handles null/undefined inputs and propagates annotations to instances', () => {
+    expect(annotateGamesForDisplay(null as unknown as GameEntry[])).toEqual([]);
+    expect(annotateGamesForDisplay(undefined as unknown as GameEntry[])).toEqual([]);
+
+    const games = [
+      null,
+      {
+        gameKey: 'PrimaryGame',
+        folderPath: 'D:\\Games\\LibA\\Sub\\GameA',
+        relativePath: 'Sub/GameA',
+        name: 'Primary Game',
+        primaryInstance: {
+          folderPath: 'D:\\Games\\LibA\\Sub\\GameA',
+          relativePath: 'Sub/GameA',
+        },
+        instances: [
+          {
+            folderPath: 'D:\\Games\\LibB\\Sub\\GameB',
+            relativePath: 'Sub/GameB',
+          },
+        ],
+      },
+    ] as unknown as GameEntry[];
+
+    const annotated = annotateGamesForDisplay(
+      games,
+      ['D:\\Games\\LibA', 'D:\\Games\\LibB'],
+      LOCATION_DISPLAY_MODES.PARENT
+    );
+
+    expect(annotated[0]).toBeNull();
+    expect(annotated[1].relativePathDisplay).toBe('/LibA/Sub');
+    expect(annotated[1].primaryInstance?.relativePathDisplay).toBe('/LibA/Sub');
+    expect(annotated[1].instances?.[0]?.relativePathDisplay).toBe('/LibB/Sub');
   });
 });

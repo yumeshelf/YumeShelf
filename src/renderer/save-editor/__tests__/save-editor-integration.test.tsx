@@ -11,6 +11,8 @@ import type {
 } from '@yumeshelf/engine/types';
 import type {
   ElectronAPI,
+  LanguagePackMeta,
+  LanguageState,
   SaveEditorTranslateProgressPayload,
   SaveEditorTranslationConfigStatus,
   SaveFolderInfo,
@@ -98,7 +100,6 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     setSaveFolderOverride: vi.fn().mockResolvedValue({ ok: true, saveFolderOverride: '/saves/override' }),
     listSaveFiles: vi.fn().mockResolvedValue(['save01.sav', 'save02.sav']),
     loadSaveData: vi.fn().mockResolvedValue(canonicalDto),
-    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     cancelLoadSaveData: vi.fn().mockResolvedValue({ cancelled: true }),
     onSaveLoadProgress: vi.fn().mockReturnValue(() => {}),
     writeSaveData: vi.fn().mockImplementation(
@@ -916,9 +917,22 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
     localStorage.setItem('yumeshelf_lang', 'vi');
     const mockApi = createMockElectronAPI({
       getLanguageState: vi.fn().mockResolvedValue({
+        repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+        manifestUrl: 'https://example.com/manifest.json',
+        appVersion: '3.10.2',
         builtIn: [],
-        installed: [{ code: 'vi', strings: viPack.strings }],
-      }),
+        installed: [
+          {
+            code: 'vi',
+            bcp47: 'vi',
+            englishName: 'Vietnamese',
+            nativeName: 'Tiếng Việt',
+            packVersion: '1.0.2',
+            source: 'downloaded',
+          } satisfies LanguagePackMeta,
+        ],
+        locales: { vi: viPack.strings },
+      } satisfies LanguageState),
     });
     const store = createSaveEditorStore('test-game');
 

@@ -3,7 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ElectronAPI } from '../shared/types/ipc';
+import type { ElectronAPI, LanguagePackMeta, LanguageState } from '../shared/types/ipc';
 import { initRenderer } from '../renderer';
 import { App, AppShell } from './App';
 import { LibraryGrid, type LibraryGridProps } from './components/LibraryGrid';
@@ -62,15 +62,32 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     ]),
     checkConfig: vi.fn().mockResolvedValue({ libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] }),
     getCategoryTree: vi.fn().mockResolvedValue([]),
-    getLibraryConfig: vi.fn().mockResolvedValue({ libraryPath: 'C:\\Games', libraryPaths: ['C:\\Games'], categoryTree: [] }),
     getAppVersion: vi.fn().mockResolvedValue('2.2.9'),
     getLanguageState: vi.fn().mockResolvedValue({
+      repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+      manifestUrl: 'https://example.com/manifest.json',
+      appVersion: '2.2.9',
       builtIn: [
-        { code: 'en', name: 'English' },
-        { code: 'ja', name: 'Japanese' },
+        {
+          code: 'en',
+          bcp47: 'en',
+          englishName: 'English',
+          nativeName: 'English',
+          packVersion: '1.0.0',
+          source: 'built-in',
+        } satisfies LanguagePackMeta,
+        {
+          code: 'ja',
+          bcp47: 'ja',
+          englishName: 'Japanese',
+          nativeName: '日本語',
+          packVersion: '1.0.0',
+          source: 'built-in',
+        } satisfies LanguagePackMeta,
       ],
       installed: [],
-    }),
+      locales: {},
+    } satisfies LanguageState),
     toggleFavorite: vi.fn().mockImplementation(async (_key: string, next: boolean) => next),
     launchYume: vi.fn().mockResolvedValue(undefined),
     renameGame: vi.fn().mockResolvedValue(true),
@@ -80,12 +97,8 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     setSaveFolderOverride: vi.fn().mockResolvedValue({ ok: true }),
     deleteGame: vi.fn().mockResolvedValue({ ok: true }),
     openSaveEditorWindow: vi.fn().mockResolvedValue({ ok: true }),
-    onGameStarted: vi.fn().mockReturnValue(() => {}),
     onGameStopped: vi.fn().mockReturnValue(() => {}),
-    onPlaytimeUpdated: vi.fn().mockReturnValue(() => {}),
     onAppUpdateStatus: vi.fn().mockReturnValue(() => {}),
-    onLibraryUpdated: vi.fn().mockReturnValue(() => {}),
-    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

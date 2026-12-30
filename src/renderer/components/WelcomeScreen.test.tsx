@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ElectronAPI } from '../../shared/types/ipc';
+import type { ElectronAPI, LanguagePackMeta, LanguageState } from '../../shared/types/ipc';
 import { resetLocaleCacheForTests } from '../i18n/locale-strings';
 import { WelcomeScreen } from './WelcomeScreen';
 
@@ -22,9 +22,26 @@ function createMockApi(overrides: Partial<ElectronAPI> = {}): ElectronAPI {
   return {
     setupLibrary: vi.fn(async () => true),
     getLanguageState: vi.fn(async () => ({
+      repoUrl: 'https://github.com/yumeshelf/YumeShelf',
+      manifestUrl: 'https://example.com/manifest.json',
+      appVersion: '3.10.2',
       builtIn: [
-        { code: 'en', nativeName: 'English', englishName: 'English' },
-        { code: 'ja', nativeName: '日本語', englishName: 'Japanese' },
+        {
+          code: 'en',
+          bcp47: 'en',
+          englishName: 'English',
+          nativeName: 'English',
+          packVersion: '1.0.0',
+          source: 'built-in',
+        } satisfies LanguagePackMeta,
+        {
+          code: 'ja',
+          bcp47: 'ja',
+          englishName: 'Japanese',
+          nativeName: '日本語',
+          packVersion: '1.0.0',
+          source: 'built-in',
+        } satisfies LanguagePackMeta,
       ],
       installed: [],
       locales: {
@@ -40,7 +57,7 @@ function createMockApi(overrides: Partial<ElectronAPI> = {}): ElectronAPI {
           welcome: 'YumeShelfへようこそ',
         },
       },
-    })),
+    } satisfies LanguageState)),
     ...overrides,
   } as unknown as ElectronAPI;
 }
