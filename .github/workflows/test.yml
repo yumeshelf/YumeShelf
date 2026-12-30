@@ -68,11 +68,17 @@ jobs:
       - name: Build Translator Package
         run: pnpm --filter @yumeshelf/translator build
 
+      - name: Typecheck Translator Package
+        run: pnpm --filter @yumeshelf/translator typecheck
+
       - name: Run Translator Unit Tests
         run: pnpm --filter @yumeshelf/translator run test:run
 
       - name: Build Addons Package
         run: pnpm --filter @yumeshelf/addons build
+
+      - name: Typecheck Addons Package
+        run: pnpm --filter @yumeshelf/addons typecheck
 
       - name: Run Addons Unit Tests
         run: pnpm --filter @yumeshelf/addons run test:run
@@ -114,7 +120,7 @@ jobs:
         run: pnpm run compile:main
 
       - name: Run Main Process Unit Tests
-        run: pnpm run test:unit
+        run: pnpm run test:vitest && pnpm run test:node
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable

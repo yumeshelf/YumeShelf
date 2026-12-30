@@ -61,7 +61,8 @@
     "test:playtime": "pnpm --filter @yumeshelf/playtime test",
     "test:i18n": "pnpm --filter @yumeshelf/i18n test",
     "test:library": "pnpm --filter @yumeshelf/library test",
-    "test:unit": "npm run test:vitest && npm run test:library && npm run test:node",
+    "test:packages:run": "pnpm --filter @yumeshelf/engine run test:run && pnpm --filter @yumeshelf/translator run test:run && pnpm --filter @yumeshelf/addons run test:run && pnpm --filter @yumeshelf/playtime run test:run && pnpm --filter @yumeshelf/i18n run test:run && pnpm --filter @yumeshelf/library run test:run && pnpm --filter @yumeshelf/library run test:smoke",
+    "test:unit": "npm run test:vitest && npm run test:packages:run && npm run test:node",
     "test": "npm run build:main && npm run test:unit",
     "verify:deps": "node scripts/verify-packaged-dependencies.js",
     "build:preload": "tsup src/preload.ts --out-dir dist --format cjs --external electron"
