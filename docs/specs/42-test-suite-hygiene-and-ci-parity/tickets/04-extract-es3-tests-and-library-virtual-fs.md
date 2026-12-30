@@ -14,7 +14,7 @@ planned
 
 Separate the isolated Unity ES3 auto-key harness out of `save-editor.controller.test.ts` and extract the duplicated `createVirtualFs` helper inside `packages/yume-library/tests/helpers/` reusing the existing package helper directory.
 
-- [ ] 1. **Extract Unity ES3 auto-key suite out of `save-editor.controller.test.ts`**:
+- [x] 1. **Extract Unity ES3 auto-key suite out of `save-editor.controller.test.ts`**:
   - **Files:**
     - **[MODIFY]** [save-editor.controller.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-editor.controller.test.ts)
     - **[NEW]** [save-editor-es3-auto-key.controller.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/ipc/controllers/save-editor-es3-auto-key.controller.test.ts)
@@ -23,7 +23,7 @@ Separate the isolated Unity ES3 auto-key harness out of `save-editor.controller.
   - Keep a top-level `vi.mock('electron', ...)` inside `save-editor-es3-auto-key.controller.test.ts` (Vitest hoists `vi.mock` per module and cannot import hoisted factories from another module).
   - Keep the remaining IPC channel handler describes (`save-folder:open`, `save-editor:select-directory`, `save-editor:load-data`, `save-editor:write-data`, `save-editor:export-json`, before-quit abort, wrapped game `engineExePath`, outcome redaction) together in `save-editor.controller.test.ts`.
   - Preserve 100% of test cases and assertions with zero behavioral changes.
-- [ ] 2. **Extract shared `createVirtualFs` helper inside `packages/yume-library/tests/helpers/`**:
+- [x] 2. **Extract shared `createVirtualFs` helper inside `packages/yume-library/tests/helpers/`**:
   - **Files:**
     - **[NEW]** [virtual-fs.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-library/tests/helpers/virtual-fs.ts)
     - **[MODIFY]** [actions-manual-game.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/packages/yume-library/tests/actions-manual-game.test.ts)
@@ -83,10 +83,10 @@ Separate the isolated Unity ES3 auto-key harness out of `save-editor.controller.
   - **Scope boundary:** Do NOT migrate [host-manual-game.test.ts](file:///d:/Projects/YumeShelf-Org/YumeShelf/src/main/library-state/host-manual-game.test.ts) across the package `rootDir` boundary, and leave `packages/yume-library/tests/game-runner.test.ts` and `library-store.test.ts` local because their fault-injection/probe APIs differ materially.
 
 ## Acceptance Criteria
-- [ ] `src/main/ipc/controllers/save-editor-es3-auto-key.controller.test.ts` contains the complete Unity ES3 auto-key suite together with local `unwrapForSaveEditorLegacy`, `createIpcHarness`, `encodeUnityString`, `buildSyntheticEs3Assets`, and `createMemoryFsPromises` helpers and top-level `vi.mock('electron', ...)` (with zero non-`.test.ts` helper files added under `src/main/`); `save-editor.controller.test.ts` retains all other channel suites.
-- [ ] Combined passing test count across `save-editor.controller.test.ts` and `save-editor-es3-auto-key.controller.test.ts` equals the pre-split `save-editor.controller.test.ts` count exactly (1-to-1 parity).
-- [ ] `packages/yume-library/tests/helpers/virtual-fs.ts` is imported via `./helpers/virtual-fs.js` by both `actions-manual-game.test.ts` and `loader.test.ts` with zero duplicate `function createVirtualFs` definitions remaining in either file, zero cross-package imports from `src/` into `packages/yume-library/tests/helpers/`, root-entry parity preserved (`readdir('/')` and `readdir('')` over `{ '/games/a.exe': {} }` both return `['games']`, matching `stat('/').isDirectory() === true` and `exists('/') === true`), and strict typing preserved for direct `fs.readdir` (`mockImplementation` / `getMockImplementation` / `mockRejectedValueOnce`) and `fs.stat` (`getMockImplementation` / `mockImplementation`) calls in `loader.test.ts` with zero new casts.
-- [ ] `pnpm --filter @yumeshelf/library typecheck`, `pnpm --filter @yumeshelf/library run test:run`, `npm run typecheck`, and `npm run test:vitest` on the split `save-editor` suites all pass.
+- [x] `src/main/ipc/controllers/save-editor-es3-auto-key.controller.test.ts` contains the complete Unity ES3 auto-key suite together with local `unwrapForSaveEditorLegacy`, `createIpcHarness`, `encodeUnityString`, `buildSyntheticEs3Assets`, and `createMemoryFsPromises` helpers and top-level `vi.mock('electron', ...)` (with zero non-`.test.ts` helper files added under `src/main/`); `save-editor.controller.test.ts` retains all other channel suites.
+- [x] Combined passing test count across `save-editor.controller.test.ts` and `save-editor-es3-auto-key.controller.test.ts` equals the pre-split `save-editor.controller.test.ts` count exactly (1-to-1 parity).
+- [x] `packages/yume-library/tests/helpers/virtual-fs.ts` is imported via `./helpers/virtual-fs.js` by both `actions-manual-game.test.ts` and `loader.test.ts` with zero duplicate `function createVirtualFs` definitions remaining in either file, zero cross-package imports from `src/` into `packages/yume-library/tests/helpers/`, root-entry parity preserved (`readdir('/')` and `readdir('')` over `{ '/games/a.exe': {} }` both return `['games']`, matching `stat('/').isDirectory() === true` and `exists('/') === true`), and strict typing preserved for direct `fs.readdir` (`mockImplementation` / `getMockImplementation` / `mockRejectedValueOnce`) and `fs.stat` (`getMockImplementation` / `mockImplementation`) calls in `loader.test.ts` with zero new casts.
+- [x] `pnpm --filter @yumeshelf/library typecheck`, `pnpm --filter @yumeshelf/library run test:run`, `npm run typecheck`, and `npm run test:vitest` on the split `save-editor` suites all pass.
 
 ## Verification Command
 ```bash
