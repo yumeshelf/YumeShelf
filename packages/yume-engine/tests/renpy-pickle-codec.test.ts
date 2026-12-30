@@ -1,8 +1,5 @@
-  import { describe, it } from 'node:test';
-  import * as assert from 'node:assert/strict';
-  import * as fs from 'node:fs';
-  import * as path from 'node:path';
-  import * as child_process from 'node:child_process';
+import { describe, it } from 'node:test';
+import * as assert from 'node:assert/strict';
   import {
     YumeEngine,
     SaveCodecError,
@@ -268,182 +265,95 @@
       assert.equal(reDecoded['store.new_bonus_item'], 'DragonSword');
     });
 
-    it('loads, surgically modifies, and verifies real Sukidara save files without corruption', async () => {
-      const sukidaraSaveDir = 'D:\\Games\\H Games\\Sukidara-v1.70-pc\\Sukidara-v1.70-pc\\game\\saves';
-      const sampleSavePath = path.join(sukidaraSaveDir, '3-4-LT1.save');
-      const pythonExe = 'D:\\Games\\H Games\\Sukidara-v1.70-pc\\Sukidara-v1.70-pc\\lib\\py3-windows-x86_64\\python.exe';
+    it('surgically modifies and re-encodes synthetic multi-frame Protocol 4 pickle streams with accurate FRAME headers', async () => {
+      const shortBinUnicode = (str: string): Buffer => {
+        const data = Buffer.from(str, 'utf8');
+        return Buffer.concat([Buffer.from([0x8c, data.length]), data]);
+      };
+      const buildFrame = (payload: Buffer): Buffer => {
+        const header = Buffer.alloc(9);
+        header[0] = 0x95; // FRAME
+        header.writeBigUInt64LE(BigInt(payload.length), 1);
+        return Buffer.concat([header, payload]);
+      };
 
-      if (!fs.existsSync(sampleSavePath)) {
-        return; // Skip if game directory is not mounted on the current machine
-      }
+      // Frame 0 holds root dict, MARK, and two store entries (store.coins uses BININT1 = 2 bytes)
+      const frame0Payload = Buffer.concat([
+        Buffer.from([0x7d, 0x28]), // EMPTY_DICT, MARK
+        shortBinUnicode('store.coins'),
+        Buffer.from([0x4b, 0x0a]), // BININT1 10 (2 bytes; mutating to 777888 expands to 5 bytes)
+        shortBinUnicode('store.keep_frame0'),
+        shortBinUnicode('alpha'),
+      ]);
+      // Frame 1 holds another store entry, SETITEMS strictly inside frame 1 payload (> frame1.payloadStart), and STOP
+      const frame1Payload = Buffer.concat([
+        shortBinUnicode('store.frame1_flag'),
+        Buffer.from([0x4b, 0x2a]), // BININT1 42
+        Buffer.from([0x75, 0x2e]), // SETITEMS, STOP
+      ]);
 
-      const originalSaveBuf = fs.readFileSync(sampleSavePath);
+      const logBuf = Buffer.concat([
+        Buffer.from([0x80, 0x04]), // PROTO 4
+        buildFrame(frame0Payload),
+        buildFrame(frame1Payload),
+      ]);
+      const zipBuf = ZipContainer.buildZip([
+        { fileName: 'log', data: logBuf, compressionMethod: 8 },
+      ]);
 
-      // 1. Decode real Ren'Py save
-      const decoded = await YumeEngine.decodeSaveFile('renpy-pickle', originalSaveBuf, {
-        fileName: '3-4-LT1.save',
-        options: { savePath: sampleSavePath },
+      // Pre-check scan layout: two frames, SETITEMS strictly inside frame 1
+      const origScan = SandboxedPickleParser.scanRootsOffsets(logBuf);
+      assert.equal(origScan.frames.length, 2);
+      assert.ok(origScan.setitemsPos > origScan.frames[1].payloadStart);
+      assert.ok(origScan.setitemsPos < origScan.frames[1].payloadEnd);
+
+      // Decode initial multi-frame save
+      const decoded = await decodeSaveFile('renpy-pickle', zipBuf, {
+        fileName: 'multiframe.save',
       });
-
       assert.equal(decoded.$type, 'RenpySave');
-      assert.ok(typeof decoded['store.money'] === 'number');
-      const originalMoney = decoded['store.money'];
+      assert.equal(decoded['store.coins'], 10);
+      assert.equal(decoded['store.keep_frame0'], 'alpha');
+      assert.equal(decoded['store.frame1_flag'], 42);
 
-      // 2. Modify money and insert new variable
-      decoded['store.money'] = 987654;
-      decoded['store.yumeshelf_test_token'] = 424242;
+      // Mutate frame-0 variable to a different encoded byte length (+3 bytes) and insert a new variable targeting frame 1
+      decoded['store.coins'] = 777888;
+      decoded['store.inserted_frame1'] = 'MultiFrameOk';
 
-      // 3. Surgically encode modified save
-      const modifiedSaveBuf = await YumeEngine.encodeSaveFile('renpy-pickle', decoded, {
-        fileName: '3-4-LT1.save',
-        options: { originalBuffer: originalSaveBuf },
+      const modifiedZip = await encodeSaveFile('renpy-pickle', decoded, {
+        fileName: 'multiframe.save',
+        options: { originalBuffer: zipBuf },
       });
 
-      assert.ok(modifiedSaveBuf.length > 30);
-      assert.equal(modifiedSaveBuf.readUInt32LE(0), 0x04034b50); // ZIP magic
+      // Inspect re-encoded unzipped log buffer directly for exact FRAME header lengths
+      const entries = ZipContainer.extractEntries(modifiedZip);
+      const patchedLog = entries.find((e) => e.fileName === 'log')?.data;
+      assert.ok(patchedLog, 'Expected log entry in re-encoded ZIP');
 
-      // 4. Verify round-trip decoding in YumeEngine
-      const reDecoded = await YumeEngine.decodeSaveFile('renpy-pickle', modifiedSaveBuf, {
-        fileName: '3-4-LT1.save',
+      const f0HeaderPos = 2; // immediately after PROTO 4 (0x80 0x04)
+      assert.equal(patchedLog[f0HeaderPos], 0x95);
+      const f0Len = Number(patchedLog.readBigUInt64LE(f0HeaderPos + 1));
+      const f0PayloadStart = f0HeaderPos + 9;
+      const f0PayloadEnd = f0PayloadStart + f0Len;
+      assert.equal(f0Len, frame0Payload.length + 3); // BININT1 (2B) -> BININT (5B)
+
+      const f1HeaderPos = f0PayloadEnd;
+      assert.equal(patchedLog[f1HeaderPos], 0x95, 'Expected frame 1 0x95 opcode immediately after frame 0 payload');
+      const f1Len = Number(patchedLog.readBigUInt64LE(f1HeaderPos + 1));
+      const f1PayloadStart = f1HeaderPos + 9;
+      const f1PayloadEnd = f1PayloadStart + f1Len;
+      assert.ok(f1Len > frame1Payload.length, 'Expected frame 1 payload length to grow for inserted variable');
+      assert.equal(f1PayloadEnd, patchedLog.length);
+      assert.equal(patchedLog[f1PayloadEnd - 1], 0x2e, 'Expected STOP opcode at end of frame 1 payload');
+
+      // Re-decode and assert mutated, inserted, and untouched entries all persist
+      const reDecoded = await decodeSaveFile('renpy-pickle', modifiedZip, {
+        fileName: 'multiframe.save',
       });
-      assert.equal(reDecoded['store.money'], 987654);
-      assert.equal(reDecoded['store.yumeshelf_test_token'], 424242);
-
-      // 5. Verify unpickling with Sukidara bundled CPython runtime if available
-      if (fs.existsSync(pythonExe)) {
-        const tempTestPath = path.join(sukidaraSaveDir, '_headless_test_temp.save');
-        try {
-          fs.writeFileSync(tempTestPath, modifiedSaveBuf);
-          const pyScript = `
-import zipfile, pickle, io, sys
-
-with zipfile.ZipFile(r'${tempTestPath.replace(/\\/g, '\\\\')}') as z:
-    log_data = z.read('log')
-
-class SafeUnpickler(pickle.Unpickler):
-    def find_class(self, module, name):
-        if name == 'RevertableList':
-            class RL(list):
-                def __setstate__(self, s): pass
-            return RL
-        if name == 'RevertableDict':
-            class RD(dict):
-                def __setstate__(self, s): pass
-            return RD
-        if name == 'RevertableSet':
-            class RS(set):
-                def __setstate__(self, s): pass
-            return RS
-        class St:
-            def __init__(self, *a): pass
-            def __setstate__(self, s): pass
-        return St
-
-roots, rollback = SafeUnpickler(io.BytesIO(log_data)).load()
-assert roots['store.money'] == 987654, f"store.money mismatch: {roots.get('store.money')}"
-assert roots['store.yumeshelf_test_token'] == 424242, f"new var mismatch: {roots.get('store.yumeshelf_test_token')}"
-print("PYTHON_UNPICKLE_OK")
-`;
-          const result = child_process.execFileSync(pythonExe, ['-c', pyScript], {
-            encoding: 'utf8',
-            timeout: 10000,
-          });
-          assert.ok(result.includes('PYTHON_UNPICKLE_OK'));
-        } finally {
-          try {
-            if (fs.existsSync(tempTestPath)) fs.unlinkSync(tempTestPath);
-          } catch {}
-        }
-      }
-    });
-
-    it('loads, surgically modifies, and verifies multi-frame real Sukidara save files (_tracesave-1-LT1.save)', async () => {
-      const sukidaraSaveDir = 'D:\\Games\\H Games\\Sukidara-v1.70-pc\\Sukidara-v1.70-pc\\game\\saves';
-      const sampleSavePath = path.join(sukidaraSaveDir, '_tracesave-1-LT1.save');
-      const pythonExe =
-        'D:\\Games\\H Games\\Sukidara-v1.70-pc\\Sukidara-v1.70-pc\\lib\\py3-windows-x86_64\\python.exe';
-
-      if (!fs.existsSync(sampleSavePath)) {
-        return; // Skip if game directory is not mounted
-      }
-
-      const originalSaveBuf = fs.readFileSync(sampleSavePath);
-
-      // 1. Decode multi-frame save
-      const decoded = await YumeEngine.decodeSaveFile('renpy-pickle', originalSaveBuf, {
-        fileName: '_tracesave-1-LT1.save',
-        options: { savePath: sampleSavePath },
-      });
-
-      assert.equal(decoded.$type, 'RenpySave');
-      assert.ok(typeof decoded['store.current_inset_id'] === 'number');
-
-      // 2. Modify existing variable in frame 0 and insert new variable before SETITEMS in frame 1
-      decoded['store.current_inset_id'] = 777888;
-      decoded['store.yumeshelf_multiframe_token'] = 'MultiFrameSuccess';
-
-      // 3. Surgically encode modified save
-      const modifiedSaveBuf = await YumeEngine.encodeSaveFile('renpy-pickle', decoded, {
-        fileName: '_tracesave-1-LT1.save',
-        options: { originalBuffer: originalSaveBuf },
-      });
-
-      assert.ok(modifiedSaveBuf.length > 30);
-      assert.equal(modifiedSaveBuf.readUInt32LE(0), 0x04034b50);
-
-      // 4. Verify round-trip decoding in YumeEngine
-      const reDecoded = await YumeEngine.decodeSaveFile('renpy-pickle', modifiedSaveBuf, {
-        fileName: '_tracesave-1-LT1.save',
-      });
-      assert.equal(reDecoded['store.current_inset_id'], 777888);
-      assert.equal(reDecoded['store.yumeshelf_multiframe_token'], 'MultiFrameSuccess');
-
-      // 5. Verify unpickling with Sukidara bundled CPython runtime
-      if (fs.existsSync(pythonExe)) {
-        const tempTestPath = path.join(sukidaraSaveDir, '_headless_multiframe_temp.save');
-        try {
-          fs.writeFileSync(tempTestPath, modifiedSaveBuf);
-          const pyScript = `
-import zipfile, pickle, io, sys
-
-with zipfile.ZipFile(r'${tempTestPath.replace(/\\/g, '\\\\')}') as z:
-    log_data = z.read('log')
-
-class SafeUnpickler(pickle.Unpickler):
-    def find_class(self, module, name):
-        if name == 'RevertableList':
-            class RL(list):
-                def __setstate__(self, s): pass
-            return RL
-        if name == 'RevertableDict':
-            class RD(dict):
-                def __setstate__(self, s): pass
-            return RD
-        if name == 'RevertableSet':
-            class RS(set):
-                def __setstate__(self, s): pass
-            return RS
-        class St:
-            def __init__(self, *a): pass
-            def __setstate__(self, s): pass
-        return St
-
-roots, rollback = SafeUnpickler(io.BytesIO(log_data)).load()
-assert roots['store.current_inset_id'] == 777888, f"current_inset_id mismatch: {roots.get('store.current_inset_id')}"
-assert roots['store.yumeshelf_multiframe_token'] == 'MultiFrameSuccess', f"new token mismatch: {roots.get('store.yumeshelf_multiframe_token')}"
-print("MULTIFRAME_PYTHON_UNPICKLE_OK")
-`;
-          const result = child_process.execFileSync(pythonExe, ['-c', pyScript], {
-            encoding: 'utf8',
-            timeout: 10000,
-          });
-          assert.ok(result.includes('MULTIFRAME_PYTHON_UNPICKLE_OK'));
-        } finally {
-          try {
-            if (fs.existsSync(tempTestPath)) fs.unlinkSync(tempTestPath);
-          } catch {}
-        }
-      }
+      assert.equal(reDecoded['store.coins'], 777888);
+      assert.equal(reDecoded['store.keep_frame0'], 'alpha');
+      assert.equal(reDecoded['store.frame1_flag'], 42);
+      assert.equal(reDecoded['store.inserted_frame1'], 'MultiFrameOk');
     });
 
     it('enforces memory and recursion limit protections', () => {
@@ -467,96 +377,6 @@ print("MULTIFRAME_PYTHON_UNPICKLE_OK")
       );
     });
 
-    it('decodes large Electric Sheep save (1-3-LT1.save, 5MB log, 1M+ opcodes) with early exit and surgically modifies without corruption', async () => {
-      const sheepSaveDir = 'D:\\Games\\H Games\\ElectricSheep-0.8.10-pc\\game\\saves';
-      const sampleSavePath = path.join(sheepSaveDir, '1-3-LT1.save');
-      const pythonExe = 'D:\\Games\\H Games\\ElectricSheep-0.8.10-pc\\lib\\py3-windows-x86_64\\python.exe';
-
-      if (!fs.existsSync(sampleSavePath)) {
-        return; // Skip if game directory is not mounted
-      }
-
-      const originalSaveBuf = fs.readFileSync(sampleSavePath);
-
-      // 1. Decode real 5MB save via YumeEngine (must finish quickly via early exit)
-      const startTime = Date.now();
-      const decoded = await YumeEngine.decodeSaveFile('renpy-pickle', originalSaveBuf, {
-        fileName: '1-3-LT1.save',
-        options: { savePath: sampleSavePath },
-      });
-      const decodeDuration = Date.now() - startTime;
-
-      assert.equal(decoded.$type, 'RenpySave');
-      assert.ok(typeof decoded['store.nightpasscost'] === 'number');
-      assert.ok(decodeDuration < 5000, `Decode took too long: ${decodeDuration}ms`);
-
-      // 2. Modify existing store variable and add a new store variable
-      decoded['store.nightpasscost'] = 777888;
-      decoded['store.yumeshelf_early_exit_token'] = 'EarlyExitBoostSuccess';
-
-      // 3. Surgically encode modified save
-      const modifiedSaveBuf = await YumeEngine.encodeSaveFile('renpy-pickle', decoded, {
-        fileName: '1-3-LT1.save',
-        options: { originalBuffer: originalSaveBuf },
-      });
-
-      assert.ok(modifiedSaveBuf.length > 30);
-      assert.equal(modifiedSaveBuf.readUInt32LE(0), 0x04034b50); // ZIP magic
-
-      // 4. Verify round-trip decoding in YumeEngine
-      const reDecoded = await YumeEngine.decodeSaveFile('renpy-pickle', modifiedSaveBuf, {
-        fileName: '1-3-LT1.save',
-      });
-      assert.equal(reDecoded['store.nightpasscost'], 777888);
-      assert.equal(reDecoded['store.yumeshelf_early_exit_token'], 'EarlyExitBoostSuccess');
-
-      // 5. Verify unpickling with Electric Sheep bundled CPython runtime
-      if (fs.existsSync(pythonExe)) {
-        const tempTestPath = path.join(sheepSaveDir, '_headless_sheep_test_temp.save');
-        try {
-          fs.writeFileSync(tempTestPath, modifiedSaveBuf);
-          const pyScript = `
-import zipfile, pickle, io, sys
-
-with zipfile.ZipFile(r'${tempTestPath.replace(/\\/g, '\\\\')}') as z:
-    log_data = z.read('log')
-
-class SafeUnpickler(pickle.Unpickler):
-    def find_class(self, module, name):
-        if name == 'RevertableList':
-            class RL(list):
-                def __setstate__(self, s): pass
-            return RL
-        if name == 'RevertableDict':
-            class RD(dict):
-                def __setstate__(self, s): pass
-            return RD
-        if name == 'RevertableSet':
-            class RS(set):
-                def __setstate__(self, s): pass
-            return RS
-        class St:
-            def __init__(self, *a, **k): pass
-            def __setstate__(self, s): pass
-        return St
-
-roots, rollback = SafeUnpickler(io.BytesIO(log_data)).load()
-assert roots['store.nightpasscost'] == 777888, f"nightpasscost mismatch: {roots.get('store.nightpasscost')}"
-assert roots['store.yumeshelf_early_exit_token'] == 'EarlyExitBoostSuccess', f"token mismatch: {roots.get('store.yumeshelf_early_exit_token')}"
-print("SHEEP_PYTHON_UNPICKLE_OK")
-`;
-          const result = child_process.execFileSync(pythonExe, ['-c', pyScript], {
-            encoding: 'utf8',
-            timeout: 15000,
-          });
-          assert.ok(result.includes('SHEEP_PYTHON_UNPICKLE_OK'));
-        } finally {
-          try {
-            if (fs.existsSync(tempTestPath)) fs.unlinkSync(tempTestPath);
-          } catch {}
-        }
-      }
-    });
 
     it('supports chunked asynchronous parsing with progress reporting and cancellation', async () => {
       // Create a multi-item pickle buffer
