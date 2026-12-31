@@ -1,12 +1,15 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as crypto from 'node:crypto';
 import * as zlib from 'node:zlib';
 import {
   YumeEngine,
+  decodeSaveFile,
   extractSaveSchema,
   extractGenericJsonSchema,
   discoverGenericJsonTabs,
   extractGenericJsonTab,
+  readJsonIntegritySealMeta,
   encodeSlotRootKey,
   decodeSlotTabId,
   applyGenericJsonDelta,
@@ -1426,6 +1429,76 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
         ['cg', 'game_log', 'slot_save_0', 'slot_save_1', 'slot_save_2', 'slot_save_3']
       );
       assert.equal(discovered.slotDescriptors.size, 4);
+    });
+
+    it('marks verified integrity-seal hashKey readOnly in eager and lazy extraction', async () => {
+      const mData = { gold: 100, day: 3 };
+      const mSha256 = crypto.createHash('sha256').update(JSON.stringify(mData), 'utf8').digest('hex');
+      const raw = Buffer.from(JSON.stringify({ mData, mSha256 }), 'utf8');
+      const decoded = await decodeSaveFile('pure-json', raw);
+      assert.equal(readJsonIntegritySealMeta(decoded)?.hashKey, 'mSha256');
+
+      // Eager extraction via extractSaveSchema
+      const schema = extractSaveSchema('pure-json', decoded);
+      const eagerById = new Map(schema.fields.map((f) => [f.id, f]));
+      assert.equal(eagerById.get('variables:mSha256')?.readOnly, true);
+      assert.equal(eagerById.get('mData:gold')?.readOnly, undefined);
+      assert.equal(eagerById.get('mData:day')?.readOnly, undefined);
+
+      // Lazy extraction via extractGenericJsonTab
+      const lazyFields: SaveFieldDto[] = [];
+      extractGenericJsonTab(
+        decoded,
+        'variables',
+        undefined,
+        (tabId, key, rawVal, _defaultScalar, _defaultType, _label, readOnly) => {
+          lazyFields.push({
+            id: `${tabId}:${key}`,
+            tabId,
+            key,
+            label: key,
+            value: rawVal as string | number | boolean,
+            type: typeof rawVal === 'number' ? 'number' : typeof rawVal === 'boolean' ? 'boolean' : 'string',
+            ...(readOnly !== undefined ? { readOnly } : {}),
+          });
+        }
+      );
+      const lazyHash = lazyFields.find((f) => f.id === 'variables:mSha256');
+      assert.ok(lazyHash);
+      assert.equal(lazyHash.readOnly, true);
+
+      // Unverified hash-like field stays editable in both eager and lazy paths
+      const badDigest = crypto.createHmac('sha256', 'salt').update(JSON.stringify(mData), 'utf8').digest('hex');
+      const unverified = await decodeSaveFile('pure-json', Buffer.from(JSON.stringify({ mData, mSha256: badDigest }), 'utf8'));
+      assert.equal(readJsonIntegritySealMeta(unverified), undefined);
+
+      const unverifiedSchema = extractSaveSchema('pure-json', unverified);
+      assert.equal(
+        unverifiedSchema.fields.find((f) => f.id === 'variables:mSha256')?.readOnly,
+        undefined
+      );
+
+      const unverifiedLazy: SaveFieldDto[] = [];
+      extractGenericJsonTab(
+        unverified,
+        'variables',
+        undefined,
+        (tabId, key, rawVal, _defaultScalar, _defaultType, _label, readOnly) => {
+          unverifiedLazy.push({
+            id: `${tabId}:${key}`,
+            tabId,
+            key,
+            label: key,
+            value: rawVal as string | number | boolean,
+            type: 'string',
+            ...(readOnly !== undefined ? { readOnly } : {}),
+          });
+        }
+      );
+      assert.equal(
+        unverifiedLazy.find((f) => f.id === 'variables:mSha256')?.readOnly,
+        undefined
+      );
     });
   });
 });
