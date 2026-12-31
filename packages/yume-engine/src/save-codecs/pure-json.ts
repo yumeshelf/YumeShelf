@@ -3,6 +3,12 @@ import {
   formatSaveTooLargeCodecMessage,
   resolveMaxDecompressedBytes,
 } from './errors.js';
+import {
+  applyJsonIntegritySeal,
+  formatJsonWithFormatting,
+  probeAndAttachJsonIntegritySeal,
+  readJsonIntegritySealMeta,
+} from './json-integrity-seal.js';
 import { safeJsonParse, sanitizeDeep } from './sanitize.js';
 import type { SaveCodecContext } from '../types.js';
 import { safeLog } from './schema/index.js';
@@ -21,6 +27,7 @@ export class PureJsonSaveCodec {
       const data = safeJsonParse(text);
       if (data && typeof data === 'object' && !Array.isArray(data)) {
         data.$type = 'PureJsonSave';
+        probeAndAttachJsonIntegritySeal(data, text);
       }
       return data;
     } catch (err: any) {
@@ -36,12 +43,19 @@ export class PureJsonSaveCodec {
 
   static encode(jsonData: any, context?: SaveCodecContext): Buffer {
     try {
+      const sealMeta = readJsonIntegritySealMeta(jsonData);
       const cleanData = sanitizeDeep(jsonData);
       if (cleanData && typeof cleanData === 'object') {
         delete cleanData.$type;
         delete cleanData._userMappings;
       }
-      const output = JSON.stringify(cleanData);
+      const finalData =
+        sealMeta && cleanData && typeof cleanData === 'object' && !Array.isArray(cleanData)
+          ? applyJsonIntegritySeal(cleanData, sealMeta)
+          : cleanData;
+      const output = sealMeta
+        ? formatJsonWithFormatting(finalData, sealMeta)
+        : JSON.stringify(finalData);
       return Buffer.from(output, 'utf8');
     } catch (err: any) {
       safeLog(context?.options?.logger, 'error', 'Failed to encode Pure JSON save', {

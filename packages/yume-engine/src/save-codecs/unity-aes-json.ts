@@ -2,6 +2,13 @@ import * as crypto from 'node:crypto';
 import { SaveCodecError } from './errors.js';
 import { isNonEs3BinaryMagic } from './binary-magic.js';
 import { normalizeSaveEngineFamily } from './engine-family.js';
+import {
+  applyJsonIntegritySeal,
+  detectJsonFormatting,
+  formatJsonWithFormatting,
+  probeAndAttachJsonIntegritySeal,
+  readJsonIntegritySealMeta,
+} from './json-integrity-seal.js';
 import { safeLog } from './safe-log.js';
 import { sanitizeDeep } from './sanitize.js';
 import { discoverUnityAesPayload, throwIfCancelled } from './unity-aes-discovery.js';
@@ -242,32 +249,6 @@ function unwrapWirePayload(
   return null;
 }
 
-function detectJsonFormatting(text: string): {
-  lineEnding: '\r\n' | '\n';
-  indent: number | string | null;
-  trailingNewline: boolean;
-} {
-  const lineEnding: '\r\n' | '\n' = text.includes('\r\n') ? '\r\n' : '\n';
-  const trailingNewline = text.endsWith('\n');
-  let indent: number | string | null = null;
-
-  const firstNewline = text.indexOf('\n');
-  if (firstNewline !== -1 && firstNewline + 1 < text.length) {
-    const rest = text.slice(firstNewline + 1);
-    const tabMatch = /^(\t+)/.exec(rest);
-    if (tabMatch) {
-      indent = '\t';
-    } else {
-      const spaceMatch = /^( +)/.exec(rest);
-      if (spaceMatch) {
-        indent = Math.min(spaceMatch[1].length, 8);
-      }
-    }
-  }
-
-  return { lineEnding, indent, trailingNewline };
-}
-
 function tryFullDecryptAndParse(
   ciphertext: Buffer,
   key: Buffer,
@@ -394,6 +375,10 @@ function finalizeDecoded(
   const fmt = detectJsonFormatting(plainText);
   const wireMeta = createUnityAesWireMeta(descriptor, fmt);
   attachWireMeta(sanitized, wireMeta);
+  probeAndAttachJsonIntegritySeal(sanitized, plainText, {
+    stringify: stringifyUnityJsonWithNonFinite,
+    hasBom: descriptor.hasInnerBom,
+  });
   options?.onUnityAesKeyMatched?.(descriptor);
   return sanitized;
 }
@@ -551,22 +536,36 @@ export class UnityAesJsonSaveCodec {
     }
     const { keyBuf, ivBuf } = validated;
 
+    const sealMeta = readJsonIntegritySealMeta(jsonData);
+
     let payloadToSerialize: unknown = jsonData;
     if (jsonData && typeof jsonData === 'object' && !Array.isArray(jsonData) && '_userMappings' in jsonData) {
       const { _userMappings: _ignored, ...rest } = jsonData as Record<string, unknown>;
       payloadToSerialize = rest;
     }
+    if (
+      sealMeta &&
+      payloadToSerialize &&
+      typeof payloadToSerialize === 'object' &&
+      !Array.isArray(payloadToSerialize)
+    ) {
+      payloadToSerialize = applyJsonIntegritySeal(
+        payloadToSerialize,
+        sealMeta,
+        stringifyUnityJsonWithNonFinite
+      );
+    }
 
-    let jsonText = stringifyUnityJsonWithNonFinite(payloadToSerialize, meta.indent);
-    if (meta.lineEnding === '\r\n') {
-      jsonText = jsonText.replace(/\r?\n/g, '\r\n');
-    }
-    if (meta.trailingNewline) {
-      jsonText += meta.lineEnding;
-    }
-    if (meta.hasInnerBom === true) {
-      jsonText = `\uFEFF${jsonText}`;
-    }
+    const jsonText = formatJsonWithFormatting(
+      payloadToSerialize,
+      {
+        lineEnding: meta.lineEnding,
+        indent: meta.indent,
+        trailingNewline: meta.trailingNewline,
+        hasBom: meta.hasInnerBom === true,
+      },
+      stringifyUnityJsonWithNonFinite
+    );
 
     const plainBuf = Buffer.from(jsonText, 'utf8');
     let rawCiphertext: Buffer;

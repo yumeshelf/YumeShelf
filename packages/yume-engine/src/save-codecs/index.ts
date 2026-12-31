@@ -93,6 +93,23 @@ export {
 export * from './lz-string.js';
 export * from './pure-json.js';
 export * from './keyed-json.js';
+export {
+  JSON_INTEGRITY_SEAL_META,
+  MAX_INTEGRITY_PROBE_BYTES,
+  MAX_INTEGRITY_CANDIDATE_KEYS,
+  MAX_INTEGRITY_SIBLING_TARGETS,
+  MAX_INTEGRITY_HASH_ATTEMPTS,
+  detectJsonFormatting,
+  formatJsonWithFormatting,
+  probeAndAttachJsonIntegritySeal,
+  readJsonIntegritySealMeta,
+  applyJsonIntegritySeal,
+  type JsonIntegrityAlgorithm,
+  type JsonIntegrityEncoding,
+  type JsonFormatting,
+  type JsonIntegritySealMeta,
+  type JsonIntegrityProbeOptions,
+} from './json-integrity-seal.js';
 export * from './rpg-maker-mv.js';
 export * from './rpg-maker-mz.js';
 export * from './wolf-sav.js';

@@ -5,6 +5,7 @@ import {
   normalizeScalarValue,
 } from '../sanitize.js';
 import { formatSaveVisitLimitError, SaveCodecError } from '../errors.js';
+import { readJsonIntegritySealMeta } from '../json-integrity-seal.js';
 import { safeLog } from '../safe-log.js';
 import type {
   AddSaveFieldFn,
@@ -501,6 +502,7 @@ export function extractGenericJsonTab(
         shouldCancel
       );
     }
+    const sealMeta = readJsonIntegritySealMeta(rawData);
     for (const propKey of Object.keys(rawData)) {
       if (shouldCancel?.()) {
         throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
@@ -530,7 +532,8 @@ export function extractGenericJsonTab(
       } else {
         incrementVisits(state);
         if (typeof val === 'string' && isOversizedOpaqueBlob(val)) continue;
-        addField('variables', propKey, val, 0, 'number');
+        const isSealedHash = propKey === sealMeta?.hashKey;
+        addField('variables', propKey, val, 0, 'number', undefined, isSealedHash ? true : undefined);
       }
     }
     return;
@@ -1000,6 +1003,7 @@ export function extractGenericJsonSchema(
     );
   }
 
+  const sealMeta = readJsonIntegritySealMeta(rawData);
   for (const propKey of Object.keys(rawData)) {
     if (shouldCancel?.()) {
       throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
@@ -1030,7 +1034,8 @@ export function extractGenericJsonSchema(
     } else {
       incrementVisits(state);
       if (typeof val === 'string' && isOversizedOpaqueBlob(val)) continue;
-      addField('variables', propKey, val, 0, 'number');
+      const isSealedHash = propKey === sealMeta?.hashKey;
+      addField('variables', propKey, val, 0, 'number', undefined, isSealedHash ? true : undefined);
     }
   }
 }
