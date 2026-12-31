@@ -3,6 +3,12 @@ import {
   formatSaveTooLargeCodecMessage,
   resolveMaxDecompressedBytes,
 } from './errors.js';
+import {
+  applyJsonIntegritySeal,
+  formatJsonWithFormatting,
+  probeAndAttachJsonIntegritySeal,
+  readJsonIntegritySealMeta,
+} from './json-integrity-seal.js';
 import { safeJsonParse, sanitizeDeep } from './sanitize.js';
 import type { SaveCodecContext } from '../types.js';
 import { safeLog } from './schema/index.js';
@@ -16,7 +22,8 @@ export class KeyedJsonSaveCodec {
         'DECOMPRESSION_FAILED'
       );
     }
-    const str = rawData.toString('utf8').trim();
+    const rawText = rawData.toString('utf8');
+    const str = rawText.trim();
 
     // If it already looks like pure JSON
     if (str.startsWith('{') || str.startsWith('[')) {
@@ -24,6 +31,7 @@ export class KeyedJsonSaveCodec {
         const parsed = safeJsonParse(str);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           parsed.$type = 'SimpleKeyedSave';
+          probeAndAttachJsonIntegritySeal(parsed, rawText);
         }
         return parsed;
       } catch (err: any) {
@@ -92,6 +100,7 @@ export class KeyedJsonSaveCodec {
       const json = safeJsonParse(jsonPart);
       if (json && typeof json === 'object' && !Array.isArray(json)) {
         json.$type = 'SimpleKeyedSave';
+        probeAndAttachJsonIntegritySeal(json, jsonPart);
       }
       return json;
     } catch (err: any) {
@@ -108,13 +117,20 @@ export class KeyedJsonSaveCodec {
         context?.options?.key ||
         'MyGameKey2025';
 
+      const sealMeta = readJsonIntegritySealMeta(jsonData);
       const cleanData = sanitizeDeep(jsonData);
       if (cleanData && typeof cleanData === 'object') {
         delete cleanData.$type;
         delete cleanData._userMappings;
       }
 
-      const jsonStr = JSON.stringify(cleanData);
+      const finalData =
+        sealMeta && cleanData && typeof cleanData === 'object' && !Array.isArray(cleanData)
+          ? applyJsonIntegritySeal(cleanData, sealMeta)
+          : cleanData;
+      const jsonStr = sealMeta
+        ? formatJsonWithFormatting(finalData, { ...sealMeta, hasBom: false })
+        : JSON.stringify(finalData);
       const payload = key + jsonStr + key;
 
       // 1. Base64 Encode
