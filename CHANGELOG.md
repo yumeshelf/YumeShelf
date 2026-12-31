@@ -6,6 +6,25 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.11.0] - 2026-12-31 — released
+
+### What Changed
+- Large multi-slot JSON saves now open in on-demand tabs.
+- Save Editor now asks before raising the large-save traversal limit.
+- Pinned items in unloaded tabs now load automatically on open.
+- Generic JSON fields now show cleaner sibling name labels.
+- JSON saves with verified integrity hashes now re-sign on save.
+- Fixed garbled non-Latin translations getting saved to the cache.
+
+### For the Nerds
+- [save-codecs] Added shared self-verifying JSON integrity-seal detection and re-signing (`json-integrity-seal.ts`) across `pure-json`, `keyed-json`, and `unity-aes-json` (`md5`, `sha1`, `sha256`, and key-hinted `crc32` for sibling-payload and self-omit root targets), preserving `Symbol` wire metadata before `sanitizeDeep`, bounding probe size/attempts, sharing `detectJsonFormatting`/`formatJsonWithFormatting`, and marking verified hash fields `readOnly: true` in both eager and lazy Generic JSON extraction.
+- [save-codecs] Enforced per-tab `100,000` node-visit caps (`1,000,000` when large saves are allowed) across Generic JSON and Fungus dialects, added `SAVE_VISIT_LIMIT_EXCEEDED` error metadata, omitted oversized opaque base64/data-URI blobs from editable fields while preserving them verbatim, added `discoverGenericJsonTabs`/`extractGenericJsonTab` with `minArrayNodeCount` splitting, and added sibling `name` contextual labels (`contextLabel`).
+- [save-editor] Added `DecodedSaveSessionCache` in main, `save-editor:load-tab` IPC, per-tab loading state machine and progressive bulk loading (`All`, Search, Translate, Export/Copy), priority prefetching for unloaded tabs owning pinned entries, and `contextLabel` deduplication in save translation requests.
+- [translator] Tightened `isSuspiciousIdentityTranslation` to reject caching non-Latin outputs that retain source script with zero new Latin letters.
+- [ci] Cleaned up dead test scripts, aligned Vitest/CI parity across packages, and removed machine-local save fixtures.
+
+---
+
 ## [3.10.2] - 2026-12-30 — released
 
 ### What Changed
