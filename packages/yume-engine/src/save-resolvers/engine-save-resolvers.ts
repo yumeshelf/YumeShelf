@@ -12,7 +12,14 @@ import { resolveBundleRoot } from '../bundle/app-bundle-inspector.js';
 import { RPG_MAKER_CONTENT_ROOTS, joinRpgMakerRoot } from '../rules/rpg-maker-layout.js';
 import { isDeniedAppDataName } from './app-data-denylist.js';
 import { readGodotProjectMetadata } from './godot-metadata.js';
-import { collectAppDataRoots } from './os-roots.js';
+import { collectAppDataRoots, type OsRootEntry } from './os-roots.js';
+
+function rootDedupKey(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const norm = normalizePath(raw);
+  if (!norm) return '';
+  return /^[a-zA-Z]:(?:\/|$)/.test(norm) || norm.startsWith('//') ? norm.toLowerCase() : norm;
+}
 import {
   isDirectory,
   rankSaveCandidates,
@@ -256,54 +263,94 @@ export async function resolveRenPySave(
     { path: joinPaths(exeDir, 'game', 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'renpy-pickle' },
   ];
 
-  const candidateRoots = new Set<string>();
-
-  // 1. macOS Application Support & Library
   const macAppSupport = fs.getMacApplicationSupportHome?.();
   const macPreferences = fs.getMacPreferencesHome?.();
-  if (macAppSupport && macAppSupport.trim() !== '') {
-    candidateRoots.add(joinPaths(macAppSupport, 'RenPy'));
-    const macLibrary = dirName(macAppSupport);
-    if (macLibrary && macLibrary.trim() !== '' && macLibrary !== macAppSupport) {
-      candidateRoots.add(joinPaths(macLibrary, 'RenPy'));
-    }
-  }
-
-  // 2. Windows APPDATA
+  const macLibrary =
+    macAppSupport && macAppSupport.trim() !== '' ? dirName(macAppSupport) : '';
   const appData = fs.getAppDataPath();
-  if (appData) {
-    candidateRoots.add(joinPaths(appData, 'RenPy'));
-  }
-
-  // 3. Linux XDG / Home directories
   const userProfile = fs.getUserProfilePath();
-  if (userProfile) {
-    candidateRoots.add(joinPaths(userProfile, '.renpy'));
-    candidateRoots.add(joinPaths(userProfile, '.local', 'share', 'renpy'));
-  }
-  if (fs.getXdgDataHome) {
-    candidateRoots.add(joinPaths(fs.getXdgDataHome(), 'renpy'));
-  }
+  const xdgConfigHome = fs.getXdgConfigHome?.();
+  const xdgDataHome = fs.getXdgDataHome?.();
 
-  // 4. Wine / Proton prefixes
-  if (fs.getWinePrefixRoots && fs.getWineAppDataPaths) {
-    try {
-      const winePrefixes = await fs.getWinePrefixRoots(exeDir);
-      for (const prefix of winePrefixes) {
-        const roamingPaths = await fs.getWineAppDataPaths(prefix, 'Roaming');
-        for (const roaming of roamingPaths) {
-          candidateRoots.add(joinPaths(roaming, 'RenPy'));
-        }
-      }
-    } catch {
-      // ignore prefix discovery errors
+  const xdgConfigKey = rootDedupKey(xdgConfigHome);
+  const protectedRenPyKeys = new Set(
+    [
+      xdgDataHome,
+      userProfile ? joinPaths(userProfile, '.local', 'share') : '',
+      macAppSupport,
+      appData,
+    ]
+      .map(rootDedupKey)
+      .filter(Boolean)
+  );
+  const shouldSkipXdgConfig = Boolean(xdgConfigKey && !protectedRenPyKeys.has(xdgConfigKey));
+
+  interface RenPyRoot {
+    readonly path: string;
+    readonly source: 'appdata' | 'wine';
+    readonly isMacAppSupport: boolean;
+  }
+  const renpyRoots: RenPyRoot[] = [];
+  const seenRenPyRootKeys = new Set<string>();
+  const addRenPyRoot = (rawPath: string, source: 'appdata' | 'wine', isMacAppSupport: boolean): void => {
+    const norm = normalizePath(rawPath);
+    if (!norm) return;
+    const key = `${source}:${rootDedupKey(norm)}`;
+    if (seenRenPyRootKeys.has(key)) return;
+    seenRenPyRootKeys.add(key);
+    renpyRoots.push({ path: norm, source, isMacAppSupport });
+  };
+  const addMacLibraryRenPy = (): void => {
+    if (macLibrary && macLibrary.trim() !== '' && macLibrary !== macAppSupport) {
+      addRenPyRoot(joinPaths(macLibrary, 'RenPy'), 'appdata', false);
+    }
+  };
+
+  const { roaming } = await collectAppDataRoots(exeDir, fs, { includeUnscopedWineRoaming: true });
+  for (const root of roaming) {
+    if (
+      shouldSkipXdgConfig &&
+      root.source === 'appdata' &&
+      root.kind === 'linux-xdg' &&
+      rootDedupKey(root.path) === xdgConfigKey
+    ) {
+      continue;
+    }
+    const subDir = root.kind === 'linux-xdg' ? 'renpy' : 'RenPy';
+    addRenPyRoot(joinPaths(root.path, subDir), root.source, root.kind === 'macos');
+
+    if (root.kind === 'macos') {
+      addMacLibraryRenPy();
     }
   }
+  addMacLibraryRenPy();
+  if (userProfile) {
+    addRenPyRoot(joinPaths(userProfile, '.renpy'), 'appdata', false);
+  }
 
-  for (const renpySaveRoot of candidateRoots) {
+  for (const renpyRoot of renpyRoots) {
+    const renpySaveRoot = renpyRoot.path;
     try {
       if (!(await fs.exists(renpySaveRoot))) continue;
       const entries = await fs.readdir(renpySaveRoot);
+
+      const pushRenPyCandidate = (entryName: string, confidence: 'high' | 'medium'): void => {
+        const candidatePath = joinPaths(renpySaveRoot, entryName);
+        if (renpyRoot.isMacAppSupport && macAppSupport) {
+          if (!isStrictlyContained(candidatePath, macAppSupport, [macAppSupport, macPreferences])) {
+            return;
+          }
+        }
+        if (macPreferences && rootDedupKey(candidatePath) === rootDedupKey(macPreferences)) {
+          return;
+        }
+        candidates.push({
+          path: candidatePath,
+          confidence,
+          source: renpyRoot.source,
+          matchedStrategy: renpyRoot.isMacAppSupport ? 'renpy-appsupport-saves' : 'renpy-pickle',
+        });
+      };
 
       // Exact prefix match: GameName-1234567890
       const match = entries.find((entry) => {
@@ -313,24 +360,7 @@ export async function resolveRenPySave(
         return normalized === sanitizedStem.toLowerCase();
       });
       if (match) {
-        const candidatePath = joinPaths(renpySaveRoot, match);
-        if (macAppSupport && candidatePath.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
-          if (!isStrictlyContained(candidatePath, macAppSupport, [macAppSupport, macPreferences])) {
-            continue;
-          }
-        }
-        if (macPreferences && candidatePath.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
-          continue;
-        }
-
-        candidates.push({
-          path: candidatePath,
-          confidence: 'high',
-          source: renpySaveRoot.includes('.wine') || renpySaveRoot.includes('pfx') ? 'wine' : 'appdata',
-          matchedStrategy: (macAppSupport && candidatePath.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase()))
-            ? 'renpy-appsupport-saves'
-            : 'renpy-pickle',
-        });
+        pushRenPyCandidate(match, 'high');
       }
 
       // Fuzzy match
@@ -339,24 +369,7 @@ export async function resolveRenPySave(
         return cleanEntry.toLowerCase().includes(sanitizedStem.toLowerCase()) && sanitizedStem.length >= 4;
       });
       if (fuzzyMatch && fuzzyMatch !== match) {
-        const candidatePath = joinPaths(renpySaveRoot, fuzzyMatch);
-        if (macAppSupport && candidatePath.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
-          if (!isStrictlyContained(candidatePath, macAppSupport, [macAppSupport, macPreferences])) {
-            continue;
-          }
-        }
-        if (macPreferences && candidatePath.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
-          continue;
-        }
-
-        candidates.push({
-          path: candidatePath,
-          confidence: 'medium',
-          source: renpySaveRoot.includes('.wine') || renpySaveRoot.includes('pfx') ? 'wine' : 'appdata',
-          matchedStrategy: (macAppSupport && candidatePath.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase()))
-            ? 'renpy-appsupport-saves'
-            : 'renpy-pickle',
-        });
+        pushRenPyCandidate(fuzzyMatch, 'medium');
       }
     } catch {
       // ignore
@@ -443,7 +456,7 @@ async function collectUtageSubdirCandidates(
 async function resolveUnityFromAppInfo(
   exeDir: string,
   dataFolder: string,
-  candidateRoots: Iterable<string>,
+  candidateRoots: readonly OsRootEntry[],
   fs: FileSystemProvider
 ): Promise<SaveCandidate | null> {
   const appInfoPath = joinPaths(exeDir, dataFolder, 'app.info');
@@ -486,13 +499,13 @@ async function resolveUnityFromAppInfo(
       }
 
       for (const root of candidateRoots) {
-        const savePath = joinPaths(root, company, product);
-        if (macAppSupport && root.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
+        const savePath = joinPaths(root.path, company, product);
+        if (root.kind === 'macos' && macAppSupport) {
           if (!isStrictlyContained(savePath, macAppSupport, [macAppSupport, macPreferences])) {
             continue;
           }
         }
-        if (macPreferences && savePath.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
+        if (macPreferences && rootDedupKey(savePath) === rootDedupKey(macPreferences)) {
           continue;
         }
 
@@ -500,33 +513,29 @@ async function resolveUnityFromAppInfo(
           return {
             path: savePath,
             confidence: 'high',
-            source: root.includes('.wine') || root.includes('pfx') ? 'wine' : 'appdata',
-            matchedStrategy: (macAppSupport && root.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase()))
-              ? 'unity-appsupport-playerprefs'
-              : 'unity',
+            source: root.source,
+            matchedStrategy: root.kind === 'macos' ? 'unity-appsupport-playerprefs' : 'unity',
           };
         }
       }
 
-      const primaryRoot = Array.from(candidateRoots)[0];
+      const primaryRoot = candidateRoots[0];
       if (primaryRoot) {
-        const savePath = joinPaths(primaryRoot, company, product);
-        if (macAppSupport && primaryRoot.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
+        const savePath = joinPaths(primaryRoot.path, company, product);
+        if (primaryRoot.kind === 'macos' && macAppSupport) {
           if (!isStrictlyContained(savePath, macAppSupport, [macAppSupport, macPreferences])) {
             return null;
           }
         }
-        if (macPreferences && savePath.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
+        if (macPreferences && rootDedupKey(savePath) === rootDedupKey(macPreferences)) {
           return null;
         }
 
         return {
           path: savePath,
           confidence: 'high',
-          source: primaryRoot.includes('.wine') || primaryRoot.includes('pfx') ? 'wine' : 'appdata',
-          matchedStrategy: (macAppSupport && primaryRoot.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase()))
-            ? 'unity-appsupport-playerprefs'
-            : 'unity',
+          source: primaryRoot.source,
+          matchedStrategy: primaryRoot.kind === 'macos' ? 'unity-appsupport-playerprefs' : 'unity',
         };
       }
     }
@@ -579,44 +588,15 @@ export async function resolveUnitySave(
     );
   }
 
-  const candidateRoots = new Set<string>();
-
   const macAppSupport = fs.getMacApplicationSupportHome?.();
   const macPreferences = fs.getMacPreferencesHome?.();
 
-  // 1. macOS Application Support
-  if (macAppSupport && macAppSupport.trim() !== '') {
-    candidateRoots.add(macAppSupport);
-  }
-
-  // 2. Windows LocalLow
-  const userProfile = fs.getUserProfilePath();
-  if (userProfile) {
-    candidateRoots.add(joinPaths(userProfile, 'AppData', 'LocalLow'));
-  }
-
-  // 3. Linux XDG / Home unity3d directories
-  if (fs.getXdgConfigHome) {
-    candidateRoots.add(joinPaths(fs.getXdgConfigHome(), 'unity3d'));
-  }
-  if (userProfile) {
-    candidateRoots.add(joinPaths(userProfile, '.config', 'unity3d'));
-  }
-
-  // 4. Wine / Proton prefixes
-  if (fs.getWinePrefixRoots && fs.getWineAppDataPaths) {
-    try {
-      const winePrefixes = await fs.getWinePrefixRoots(exeDir);
-      for (const prefix of winePrefixes) {
-        const localLowPaths = await fs.getWineAppDataPaths(prefix, 'LocalLow');
-        for (const localLow of localLowPaths) {
-          candidateRoots.add(localLow);
-        }
-      }
-    } catch {
-      // ignore prefix errors
-    }
-  }
+  // Keep macOS Application Support ahead of unity roots so app.info predicted fallback order is preserved.
+  const { unity, roaming } = await collectAppDataRoots(exeDir, fs);
+  const candidateRoots: OsRootEntry[] = [
+    ...roaming.filter((r) => r.kind === 'macos'),
+    ...unity,
+  ];
 
   for (const dataFolder of candidateDataFolders) {
     try {
@@ -661,29 +641,27 @@ export async function resolveUnitySave(
 
       for (const root of candidateRoots) {
         try {
-          if (!(await fs.exists(root))) continue;
-          const companyEntries = await fs.readdir(root);
+          if (!(await fs.exists(root.path))) continue;
+          const companyEntries = await fs.readdir(root.path);
           for (const companyDir of companyEntries) {
             const cleanCompany = sanitizePathComponent(companyDir);
             if (cleanCompany.length === 0) continue;
-            const productPath = joinPaths(root, cleanCompany, productName);
+            const productPath = joinPaths(root.path, cleanCompany, productName);
 
-            if (macAppSupport && root.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
+            if (root.kind === 'macos' && macAppSupport) {
               if (!isStrictlyContained(productPath, macAppSupport, [macAppSupport, macPreferences])) {
                 continue;
               }
             }
-            if (macPreferences && productPath.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
+            if (macPreferences && rootDedupKey(productPath) === rootDedupKey(macPreferences)) {
               continue;
             }
 
             candidates.push({
               path: productPath,
               confidence: 'medium',
-              source: root.includes('.wine') || root.includes('pfx') ? 'wine' : 'appdata',
-              matchedStrategy: (macAppSupport && root.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase()))
-                ? 'unity-appsupport-playerprefs'
-                : 'unity',
+              source: root.source,
+              matchedStrategy: root.kind === 'macos' ? 'unity-appsupport-playerprefs' : 'unity',
             });
           }
         } catch {
@@ -711,44 +689,9 @@ export async function resolveUnrealSave(
   exeStem: string,
   fs: FileSystemProvider
 ): Promise<ResolvedSaveLocation | null> {
-  const candidateRoots = new Set<string>();
-
   const macAppSupport = fs.getMacApplicationSupportHome?.();
   const macPreferences = fs.getMacPreferencesHome?.();
-
-  // 1. macOS Application Support
-  if (macAppSupport && macAppSupport.trim() !== '') {
-    candidateRoots.add(joinPaths(macAppSupport, 'Epic'));
-  }
-
-  // 2. Windows LOCALAPPDATA
-  const localAppData = fs.getLocalAppDataPath();
-  if (localAppData) {
-    candidateRoots.add(localAppData);
-  }
-
-  // 3. Linux XDG directories
-  if (fs.getXdgConfigHome) {
-    candidateRoots.add(joinPaths(fs.getXdgConfigHome(), 'Epic'));
-  }
-  if (fs.getXdgDataHome) {
-    candidateRoots.add(fs.getXdgDataHome());
-  }
-
-  // 4. Wine / Proton prefixes
-  if (fs.getWinePrefixRoots && fs.getWineAppDataPaths) {
-    try {
-      const winePrefixes = await fs.getWinePrefixRoots(exeDir);
-      for (const prefix of winePrefixes) {
-        const localPaths = await fs.getWineAppDataPaths(prefix, 'Local');
-        for (const local of localPaths) {
-          candidateRoots.add(local);
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
+  const { unreal: candidateRoots } = await collectAppDataRoots(exeDir, fs);
 
   const projectNames = new Set<string>();
   const cleanStem = sanitizePathComponent(exeStem);
@@ -793,21 +736,21 @@ export async function resolveUnrealSave(
     for (const proj of projectNames) {
       const cleanProj = sanitizePathComponent(proj);
       if (cleanProj.length === 0) continue;
-      const unrealSavePath = joinPaths(root, cleanProj, 'Saved', 'SaveGames');
+      const unrealSavePath = joinPaths(root.path, cleanProj, 'Saved', 'SaveGames');
 
-      if (macAppSupport && root.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
+      if (root.kind === 'macos' && macAppSupport) {
         if (!isStrictlyContained(unrealSavePath, macAppSupport, [macAppSupport, macPreferences])) {
           continue;
         }
       }
-      if (macPreferences && unrealSavePath.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
+      if (macPreferences && rootDedupKey(unrealSavePath) === rootDedupKey(macPreferences)) {
         continue;
       }
 
       candidates.push({
         path: unrealSavePath,
         confidence: 'high',
-        source: root.includes('.wine') || root.includes('pfx') ? 'wine' : 'appdata',
+        source: root.source,
         matchedStrategy: 'unreal-sav',
       });
     }
@@ -818,17 +761,17 @@ export async function resolveUnrealSave(
 
   // Predicted path fallback
   const primaryProj = Array.from(projectNames)[0];
-  const primaryRoot = Array.from(candidateRoots)[0];
+  const primaryRoot = candidateRoots[0];
   if (primaryProj && primaryRoot) {
     const cleanProj = sanitizePathComponent(primaryProj);
     if (cleanProj.length > 0) {
-      const predictedPath = joinPaths(primaryRoot, cleanProj, 'Saved', 'SaveGames');
-      if (macAppSupport && primaryRoot.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
+      const predictedPath = joinPaths(primaryRoot.path, cleanProj, 'Saved', 'SaveGames');
+      if (primaryRoot.kind === 'macos' && macAppSupport) {
         if (!isStrictlyContained(predictedPath, macAppSupport, [macAppSupport, macPreferences])) {
           return null;
         }
       }
-      if (macPreferences && predictedPath.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
+      if (macPreferences && rootDedupKey(predictedPath) === rootDedupKey(macPreferences)) {
         return null;
       }
       return {
