@@ -40,6 +40,17 @@ export {
   type CollectAppDataRootsOptions,
 } from './os-roots.js';
 export {
+  MAX_GODOT_CONFIG_BYTES,
+  MAX_PCK_FILE_COUNT,
+  MAX_PCK_PATH_BYTES,
+  MAX_PCK_DIR_BYTES,
+  PCK_DIR_CHUNK_BYTES,
+  parseProjectGodotText,
+  parseGodotProjectBinary,
+  readGodotProjectMetadata,
+  type GodotProjectMetadata,
+} from './godot-metadata.js';
+export {
   SAVE_DIR_NAMES,
   GENERIC_SAVE_EXTENSIONS,
   hasRealSaveFiles,

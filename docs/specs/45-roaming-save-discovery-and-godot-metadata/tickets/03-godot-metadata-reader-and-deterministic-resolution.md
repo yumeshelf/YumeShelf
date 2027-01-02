@@ -14,7 +14,7 @@ planned
 
 Add a pure, fail-closed Godot project metadata reader (`project.godot` and unencrypted Godot 3/4 `GDPC` `.pck` / embedded executable packs) and wire it into `resolveGodotSave` with denylist and `realpath` symlink-escape protection so unencrypted Godot games using `use_custom_user_dir`, custom directory names, or CJK project names resolve deterministically (including before first launch).
 
-- [ ] 1. **Create transitively pure, hardened `godot-metadata.ts` reader and re-export from `save-resolvers/index.ts`**:
+- [x] 1. **Create transitively pure, hardened `godot-metadata.ts` reader and re-export from `save-resolvers/index.ts`**:
   - **Files:**
     - **[NEW]** [`packages/yume-engine/src/save-resolvers/godot-metadata.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/src/save-resolvers/godot-metadata.ts)
     - **[MODIFY]** [`packages/yume-engine/src/save-resolvers/index.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/src/save-resolvers/index.ts)
