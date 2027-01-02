@@ -9,7 +9,9 @@ import {
   normalizeUnicodeExact,
   sanitizePathComponent,
   isStrictlyContained,
+  collectAppDataRoots,
 } from '../dist/index.js';
+import { MockFileSystemProvider } from './fixtures/mock-fs-provider.ts';
 
 describe('path-utils normalization, UNC preservation, and containment', () => {
   describe('normalizeForSearch and normalizeUnicodeExact', () => {
@@ -188,5 +190,177 @@ describe('path-utils normalization, UNC preservation, and containment', () => {
         assert.equal(isStrictlyContained(tc.resolved, tc.base), tc.expected);
       });
     }
+  });
+});
+
+describe('collectAppDataRoots', () => {
+  it('deduplicates Windows/UNC paths case-insensitively while preserving distinct-case POSIX paths', async () => {
+    const winFs = new MockFileSystemProvider({
+      appDataPath: '\\\\SERVER\\Share\\AppData',
+      localAppDataPath: 'C:/Users/Alice/AppData/Local',
+      userProfilePath: 'C:/Users/Alice',
+      xdgDataHome: '\\\\server\\share\\appdata',
+      xdgConfigHome: 'c:/users/alice/appdata/local',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+
+    const winRoots = await collectAppDataRoots('C:/Games/MyGame', winFs);
+    const roamingUnc = winRoots.roaming.filter((r) => r.path.toLowerCase() === '//server/share/appdata');
+    assert.equal(roamingUnc.length, 1);
+    assert.equal(roamingUnc[0].path, '//SERVER/Share/AppData');
+    assert.equal(roamingUnc[0].kind, 'linux-xdg');
+
+    const posixFs = new MockFileSystemProvider({
+      appDataPath: '',
+      localAppDataPath: '',
+      userProfilePath: '/home/Alice',
+      xdgDataHome: '/home/Alice/Data',
+      xdgConfigHome: '/home/Alice/data',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+
+    const posixRoots = await collectAppDataRoots('/home/Alice/Games/MyGame', posixFs);
+    const dataPaths = posixRoots.roaming.map((r) => r.path);
+    assert.ok(dataPaths.includes('/home/Alice/Data'));
+    assert.ok(dataPaths.includes('/home/Alice/data'));
+  });
+
+  it('upgrades colliding OsRootEntry.kind in place while preserving insertion order', async () => {
+    const fs = new MockFileSystemProvider({
+      appDataPath: '/shared/config',
+      localAppDataPath: '/shared/data',
+      userProfilePath: '/home/alice',
+      xdgConfigHome: '/shared/config',
+      xdgDataHome: '/shared/data',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+
+    const roots = await collectAppDataRoots('/home/alice/Games/Demo', fs);
+    assert.equal(roots.roaming[0].path, '/shared/config');
+    assert.equal(roots.roaming[0].kind, 'linux-xdg');
+    assert.equal(roots.unreal[0].path, '/shared/data');
+    assert.equal(roots.unreal[0].kind, 'linux-xdg');
+
+    const macFs = new MockFileSystemProvider({
+      appDataPath: '/Users/alice/Library/Application Support',
+      localAppDataPath: '/Users/alice/Library/Application Support/Epic',
+      userProfilePath: '/Users/alice',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '/Users/alice/Library/Application Support',
+      winePrefixRoots: [],
+    });
+
+    const macRoots = await collectAppDataRoots('/Applications/Demo.app', macFs);
+    assert.equal(macRoots.roaming[0].path, '/Users/alice/Library/Application Support');
+    assert.equal(macRoots.roaming[0].kind, 'macos');
+    assert.equal(macRoots.unreal[0].path, '/Users/alice/Library/Application Support/Epic');
+    assert.equal(macRoots.unreal[0].kind, 'macos');
+  });
+
+  it('includes macOS Epic in unreal, XDG and ~/.local/share in roaming, and excludes non-empty cachesDir', async () => {
+    const fs = new MockFileSystemProvider({
+      appDataPath: '/Users/alice/Library/Caches',
+      localAppDataPath: '/Users/alice/Library/Caches',
+      userProfilePath: '/Users/alice',
+      xdgConfigHome: '/home/alice/.config',
+      xdgDataHome: '/home/alice/.local/share',
+      macApplicationSupportHome: '/Users/alice/Library/Application Support',
+      winePrefixRoots: [],
+    });
+
+    const roots = await collectAppDataRoots('/Applications/Game.app', fs);
+    const roamingPaths = roots.roaming.map((r) => r.path);
+    const unrealPaths = roots.unreal.map((r) => r.path);
+
+    assert.equal(roamingPaths.includes('/Users/alice/Library/Caches'), false);
+    assert.equal(unrealPaths.includes('/Users/alice/Library/Caches'), false);
+    assert.ok(unrealPaths.includes('/Users/alice/Library/Application Support/Epic'));
+    assert.ok(roamingPaths.includes('/home/alice/.local/share'));
+    assert.ok(roamingPaths.includes('/home/alice/.config'));
+    assert.ok(roamingPaths.includes('/Users/alice/.local/share'));
+  });
+
+  it('scopes Wine prefixes with isStrictlyContained, rejects traversal, and gates unscoped Wine Roaming', async () => {
+    const makeMultiPrefixFs = () => {
+      const fs = new MockFileSystemProvider({
+        appDataPath: '',
+        localAppDataPath: '',
+        userProfilePath: '/home/mockuser',
+        xdgConfigHome: '',
+        xdgDataHome: '',
+        macApplicationSupportHome: '',
+        winePrefixRoots: [
+          '/home/mockuser/.wine',
+          '/home/mockuser/.wine2',
+          '/home/mockuser/.wine-alt',
+          '/home/mockuser/../evil',
+        ],
+      });
+      fs.getWineAppDataPaths = (prefix: string, type = 'Roaming') => [
+        `${prefix}/drive_c/users/mockuser/AppData/${type}`,
+      ];
+      return fs;
+    };
+
+    const scopedFs = makeMultiPrefixFs();
+    const scoped = await collectAppDataRoots('/home/mockuser/.wine/drive_c/Games/MyGame', scopedFs);
+    assert.deepEqual(
+      scoped.roaming.filter((r) => r.source === 'wine').map((r) => r.path),
+      ['/home/mockuser/.wine/drive_c/users/mockuser/AppData/Roaming']
+    );
+    assert.deepEqual(
+      scoped.unreal.filter((r) => r.source === 'wine').map((r) => r.path),
+      ['/home/mockuser/.wine/drive_c/users/mockuser/AppData/Local']
+    );
+    assert.deepEqual(
+      scoped.unity.filter((r) => r.source === 'wine').map((r) => r.path),
+      ['/home/mockuser/.wine/drive_c/users/mockuser/AppData/LocalLow']
+    );
+
+    const wine2Scoped = await collectAppDataRoots('/home/mockuser/.wine2/drive_c/Games/MyGame', scopedFs);
+    assert.deepEqual(
+      wine2Scoped.roaming.filter((r) => r.source === 'wine').map((r) => r.path),
+      ['/home/mockuser/.wine2/drive_c/users/mockuser/AppData/Roaming']
+    );
+
+    const wineAltScoped = await collectAppDataRoots('/home/mockuser/.wine-alt/drive_c/Games/MyGame', scopedFs);
+    assert.deepEqual(
+      wineAltScoped.roaming.filter((r) => r.source === 'wine').map((r) => r.path),
+      ['/home/mockuser/.wine-alt/drive_c/users/mockuser/AppData/Roaming']
+    );
+
+    const unscopedDefault = await collectAppDataRoots('/opt/games/NativeGame', scopedFs);
+    assert.equal(unscopedDefault.roaming.filter((r) => r.source === 'wine').length, 0);
+    assert.equal(unscopedDefault.unity.filter((r) => r.source === 'wine').length, 3);
+    assert.equal(unscopedDefault.unreal.filter((r) => r.source === 'wine').length, 3);
+
+    const unscopedIncluded = await collectAppDataRoots('/opt/games/NativeGame', scopedFs, {
+      includeUnscopedWineRoaming: true,
+    });
+    assert.equal(unscopedIncluded.roaming.filter((r) => r.source === 'wine').length, 3);
+  });
+
+  it('keeps wine entries distinct from appdata entries with matching path', async () => {
+    const fs = new MockFileSystemProvider({
+      appDataPath: '/shared/roaming',
+      localAppDataPath: '',
+      userProfilePath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: ['/home/mockuser/.wine'],
+    });
+    fs.getWineAppDataPaths = () => ['/shared/roaming'];
+
+    const roots = await collectAppDataRoots('/home/mockuser/.wine/drive_c/Games/MyGame', fs);
+    const matches = roots.roaming.filter((r) => r.path === '/shared/roaming');
+    assert.equal(matches.length, 2);
+    assert.equal(matches[0].source, 'appdata');
+    assert.equal(matches[1].source, 'wine');
+    assert.equal(matches[1].kind, 'wine');
   });
 });

@@ -33,6 +33,12 @@ import {
 } from './engine-save-resolvers.js';
 
 export * from './path-utils.js';
+export {
+  collectAppDataRoots,
+  type OsRootKind,
+  type OsRootEntry,
+  type CollectAppDataRootsOptions,
+} from './os-roots.js';
 export * from './heuristics.js';
 export * from './engine-save-resolvers.js';
 export {

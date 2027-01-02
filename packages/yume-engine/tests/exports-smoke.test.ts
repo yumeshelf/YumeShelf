@@ -23,6 +23,9 @@ import {
   type SaveSchemaOptions,
   type SaveCodecOptions,
   type EngineLogger,
+  type OsRootKind,
+  type OsRootEntry,
+  type CollectAppDataRootsOptions,
 } from '../dist/index.js';
 import type {
   IFileSystem,
@@ -335,6 +338,17 @@ describe('ESM / CJS / Subpath & Type Contracts', () => {
     assert.equal('DENIED_BRAND_PREFIXES' in cjsEngine, false);
     assert.equal('isDeniedAppDataName' in esmEngine, false);
     assert.equal('isDeniedAppDataName' in cjsEngine, false);
+
+    // Ticket 01 public save-resolver helper exports parity
+    assert.equal(typeof esmEngine.normalizeUnicodeExact, 'function');
+    assert.equal(typeof cjsEngine.normalizeUnicodeExact, 'function');
+    assert.equal(typeof esmEngine.collectAppDataRoots, 'function');
+    assert.equal(typeof cjsEngine.collectAppDataRoots, 'function');
+
+    const _kind: OsRootKind = 'linux-xdg';
+    const _entry: OsRootEntry = { path: '/x', source: 'appdata', kind: _kind };
+    const _opts: CollectAppDataRootsOptions = { includeUnscopedWineRoaming: true };
+    void [_entry, _opts];
   });
 
   it('throws cjs.SaveCodecError with SAVE_VISIT_LIMIT_EXCEEDED on cjs.extractGenericJsonSchema initialVisits overflow', () => {
