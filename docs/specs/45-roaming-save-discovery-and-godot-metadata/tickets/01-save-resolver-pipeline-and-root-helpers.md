@@ -145,7 +145,7 @@ Fix the shared helper, containment, and pipeline defects that block or corrupt r
   - Prefer any populated result over `emptyFallback`; if no step finds a populated folder, return `emptyFallback` (preserving existing predicted/empty deterministic behavior for unlaunched games).
   - Remove Step `6` (`deepenSaveFolder`, lines `135-143`) and remove the unused `deepenSaveFolder` import at line `14`, preserving `if (result?.path) return result;`.
 
-- [ ] 6. **Upgrade `MockFileSystemProvider` shared seams (anchored in Ticket `01` for `01 -> {02, 03}` parallel safety)**:
+- [x] 6. **Upgrade `MockFileSystemProvider` shared seams (anchored in Ticket `01` for `01 -> {02, 03}` parallel safety)**:
   - **Files:** **[MODIFY]** [`packages/yume-engine/tests/fixtures/mock-fs-provider.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/tests/fixtures/mock-fs-provider.ts)
   - Align default `winePrefixRoots` at line `57` from `['/home/mockuser/.wine/drive_c']` to canonical `['/home/mockuser/.wine']`.
   - Update `getWineAppDataPaths(prefix?, type = 'Roaming')` (lines `269-277`) to `async` with boundary-safe trailing-slash prefix matching (`${normalizeLookupKey(normPrefix, this.caseSensitive)}/drive_c/`) so `/home/mockuser/.wine` never matches `/home/mockuser/.wine2` or `/home/mockuser/.wine-alt` (falling back to scanning `${normPrefix}/drive_c/users` when no pre-configured `wineAppDataPaths` entry matches `prefix`).
@@ -155,7 +155,7 @@ Fix the shared helper, containment, and pipeline defects that block or corrupt r
   - Preserve a leading UNC `//` prefix in `normalizeLookupKey`, `cleanPath`, and `ensureDirectory` so UNC-backed tests in `MockFileSystemProvider` never silently collapse `//server/share` into `/server/share`.
   - Handle `length <= 0` explicitly in `open().read()` (`if (offset < 0 || length <= 0 || offset >= buf.length) return Buffer.alloc(0);`).
 
-- [ ] 7. **Add unit tests (`[NEW] save-resolver-roots.test.ts`), e2e regression (`headless-save-resolvers.test.ts`), and export parity (`exports-smoke.test.ts`)**:
+- [x] 7. **Add unit tests (`[NEW] save-resolver-roots.test.ts`), e2e regression (`headless-save-resolvers.test.ts`), and export parity (`exports-smoke.test.ts`)**:
   - **Files:**
     - **[NEW]** [`packages/yume-engine/tests/save-resolver-roots.test.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/tests/save-resolver-roots.test.ts)
     - **[MODIFY]** [`packages/yume-engine/tests/headless-save-resolvers.test.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/tests/headless-save-resolvers.test.ts) *(strictly e2e `resolveSaveDirectory` empty-folder fallback regressions)*
@@ -183,8 +183,8 @@ Fix the shared helper, containment, and pipeline defects that block or corrupt r
 - [x] `deepenSaveFolder` validates `NaninovelData/NaniSaves` with `isDirectory` (never returning a regular file), never replaces a directory containing matching save files with an empty subdirectory, enforces containment (`isStrictlyContained` + optional `realpath`), runs once per candidate (`checkSaveCandidateDir` / `rankSaveCandidates` with `saveFilePattern` preserved and pre-populated `cand.files` reused without double `readdir`), and Step `6` duplicate deepening is removed from `resolveSaveDirectory`.
 - [x] An empty `exeDir/save` folder does not prevent Step `5` from returning a populated save directory; when Step `5` finds nothing, the empty deterministic/predicted folder is still returned.
 - [x] `appDataFuzzyMatch` derives fallback stem from `baseName(exeDir)`, never `dirName(exeDir)`.
-- [ ] `MockFileSystemProvider` defaults `winePrefixRoots` to `['/home/mockuser/.wine']`, scopes `async getWineAppDataPaths(prefix, type)` cleanly to `prefix`, and provides `realpath()`/`setSymlink()` and `cachesDir` (`??`); `[NEW] tests/save-resolver-roots.test.ts` imports exclusively from `../dist/index.js`, and `exports-smoke.test.ts` verifies ESM/CJS parity for `normalizeUnicodeExact`, `collectAppDataRoots`, and `hasRealSaveFiles`.
-- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/engine test && pnpm --filter @yumeshelf/engine typecheck`.
+- [x] `MockFileSystemProvider` defaults `winePrefixRoots` to `['/home/mockuser/.wine']`, scopes `async getWineAppDataPaths(prefix, type)` cleanly to `prefix`, and provides `realpath()`/`setSymlink()` and `cachesDir` (`??`); `[NEW] tests/save-resolver-roots.test.ts` imports exclusively from `../dist/index.js`, and `exports-smoke.test.ts` verifies ESM/CJS parity for `normalizeUnicodeExact`, `collectAppDataRoots`, and `hasRealSaveFiles`.
+- [x] Execute automated verification command: `pnpm --filter @yumeshelf/engine test && pnpm --filter @yumeshelf/engine typecheck`.
 
 ## Verification Command
 ```bash

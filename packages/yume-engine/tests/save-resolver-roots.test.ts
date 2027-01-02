@@ -288,6 +288,20 @@ describe('collectAppDataRoots', () => {
     assert.ok(roamingPaths.includes('/home/alice/.local/share'));
     assert.ok(roamingPaths.includes('/home/alice/.config'));
     assert.ok(roamingPaths.includes('/Users/alice/.local/share'));
+
+    const emptyCacheFs = new MockFileSystemProvider({
+      appDataPath: '/Users/alice/Library/Caches',
+      localAppDataPath: '/Users/alice/Library/Caches',
+      userProfilePath: '/Users/alice',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      cachesDir: '',
+      winePrefixRoots: [],
+    });
+    const emptyCacheRoots = await collectAppDataRoots('/Applications/Game.app', emptyCacheFs);
+    assert.ok(emptyCacheRoots.roaming.some((r) => r.path === '/Users/alice/Library/Caches'));
+    assert.ok(emptyCacheRoots.unreal.some((r) => r.path === '/Users/alice/Library/Caches'));
   });
 
   it('scopes Wine prefixes with isStrictlyContained, rejects traversal, and gates unscoped Wine Roaming', async () => {
@@ -305,10 +319,13 @@ describe('collectAppDataRoots', () => {
           '/home/mockuser/.wine-alt',
           '/home/mockuser/../evil',
         ],
+        wineAppDataPaths: [
+          '/home/mockuser/.wine/drive_c/users/mockuser/AppData/Roaming',
+          '/home/mockuser/.wine2/drive_c/users/mockuser/AppData/Roaming',
+        ],
       });
-      fs.getWineAppDataPaths = (prefix: string, type = 'Roaming') => [
-        `${prefix}/drive_c/users/mockuser/AppData/${type}`,
-      ];
+      fs.mkdir('/home/mockuser/.wine-alt/drive_c/users/mockuser/AppData/Roaming');
+      fs.mkdir('/home/mockuser/.wine-alt/drive_c/users/Public/AppData/Roaming');
       return fs;
     };
 
@@ -360,7 +377,7 @@ describe('collectAppDataRoots', () => {
       macApplicationSupportHome: '',
       winePrefixRoots: ['/home/mockuser/.wine'],
     });
-    fs.getWineAppDataPaths = () => ['/shared/roaming'];
+    fs.getWineAppDataPaths = async () => ['/shared/roaming'];
 
     const roots = await collectAppDataRoots('/home/mockuser/.wine/drive_c/Games/MyGame', fs);
     const matches = roots.roaming.filter((r) => r.path === '/shared/roaming');
@@ -448,17 +465,14 @@ describe('heuristics hardening (scan, deepen, rank, baseName fallback)', () => {
     fs.mkdir(`${root}/saves`);
     fs.writeFile(`${root}/saves/slot1.sav`, 'data');
 
-    const symlinkFs: typeof fs & { realpath?: (p: string) => Promise<string> } = fs;
-    symlinkFs.realpath = async (p: string) => {
-      if (p.toLowerCase().endsWith('/saves')) return 'C:/Outside/EscapedSaves';
-      return p;
-    };
-    assert.equal(await deepenSaveFolder(root, symlinkFs), root);
+    fs.setSymlink(`${root}/saves`, 'C:/Outside/EscapedSaves');
+    assert.equal(await deepenSaveFolder(root, fs), root);
 
-    symlinkFs.realpath = async () => {
-      throw new Error('ELOOP');
-    };
-    assert.equal(await deepenSaveFolder(root, symlinkFs), root);
+    const errFs = new MockFileSystemProvider();
+    errFs.mkdir(`${root}/saves`);
+    errFs.writeFile(`${root}/saves/slot1.sav`, 'data');
+    errFs.setRealpathError(`${root}/saves`, new Error('ELOOP'));
+    assert.equal(await deepenSaveFolder(root, errFs), root);
   });
 
   it('heuristicSaveScan deepens inside checkSaveCandidateDir and updates confidence to high', async () => {
@@ -524,5 +538,43 @@ describe('heuristics hardening (scan, deepen, rank, baseName fallback)', () => {
     assert.ok(match);
     assert.equal(match.path, 'C:/Users/Alice/AppData/Local/MyRealGame/Saved/SaveGames');
     assert.equal(match.matchedStrategy, 'unreal-sav');
+  });
+});
+
+describe('MockFileSystemProvider shared test seam invariants', () => {
+  it('defaults winePrefixRoots to canonical prefix without /drive_c and preserves empty cachesDir', async () => {
+    const fs = new MockFileSystemProvider({ cachesDir: '' });
+    assert.deepEqual(fs.getWinePrefixRoots(), ['/home/mockuser/.wine']);
+    assert.equal(fs.getCachesDir(), '');
+
+    fs.setCachesDir('C:/Users/MockUser/CustomCaches');
+    assert.equal(fs.getCachesDir(), 'C:/Users/MockUser/CustomCaches');
+
+    fs.writeFile('C:/Sample/file.bin', Buffer.from('abcdef'));
+    const handle = await fs.open('C:/Sample/file.bin');
+    assert.equal((await handle.read(0, 0)).length, 0);
+    assert.equal((await handle.read(0, -5)).length, 0);
+    await handle.close();
+  });
+
+  it('preserves UNC prefix, resolves symlinks, throws ENOENT on missing realpath, and honors injected errors', async () => {
+    const fs = new MockFileSystemProvider({
+      symlinks: { 'C:/Links/SaveLink': 'C:/Target/Saves' },
+    });
+    fs.writeFile('\\\\server\\share\\AppData\\Game\\slot1.sav', 'unc');
+    assert.equal(await fs.exists('//server/share/AppData/Game/slot1.sav'), true);
+    assert.equal(await fs.realpath('C:/Links/SaveLink'), 'C:/Target/Saves');
+    assert.equal(await fs.realpath('//server/share/AppData/Game/slot1.sav'), '//server/share/AppData/Game/slot1.sav');
+
+    await assert.rejects(
+      () => fs.realpath('C:/Missing/Path'),
+      (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT'
+    );
+
+    fs.setRealpathError('C:/Bad/Link', Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+    await assert.rejects(
+      () => fs.realpath('C:/Bad/Link'),
+      (err: unknown) => (err as NodeJS.ErrnoException).code === 'EACCES'
+    );
   });
 });
