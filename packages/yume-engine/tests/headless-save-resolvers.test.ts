@@ -1761,5 +1761,87 @@ describe('resolveSaveDirectory flat Roaming e2e regressions', () => {
       ['pre_shop_save.json', 'save_slot_01.json', 'save_slot_02.json']
     );
   });
+
+  it('resolves an unencrypted Godot custom user dir unrelated to exeStem via resolveSaveDirectory', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+      localAppDataPath: 'C:/Users/Sayu/AppData/Local',
+      appDataPath: 'C:/Users/Sayu/AppData/Roaming',
+      documentsPath: 'C:/Users/Sayu/Documents',
+      savedGamesPath: 'C:/Users/Sayu/Saved Games',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      macPreferencesHome: '',
+      cachesDir: '',
+      winePrefixRoots: [],
+    });
+    fs.writeFile(
+      'D:/Games/CustomLauncher/project.godot',
+      '[application]\nconfig/use_custom_user_dir=true\nconfig/custom_user_dir_name="UnrelatedCustomDir"\n'
+    );
+    fs.writeFile('C:/Users/Sayu/AppData/Roaming/UnrelatedCustomDir/save.dat', 'godot save');
+
+    const profile: GameEngineProfile = {
+      tag: 'Godot',
+      family: 'godot',
+      arch: 'x64',
+      runtime: 'native',
+      saveStrategy: 'godot',
+      detectedBy: 'godot-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      'D:/Games/CustomLauncher/launcher.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Sayu/AppData/Roaming/UnrelatedCustomDir');
+    assert.equal(result.source, 'appdata');
+    assert.equal(result.matchedStrategy, 'godot');
+  });
+
+  it('preserves unscoped Wine GodotWine parity when exeDir is outside /drive_c/', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: '/home/mockuser',
+      appDataPath: '',
+      localAppDataPath: '',
+      documentsPath: '',
+      savedGamesPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      macPreferencesHome: '',
+      cachesDir: '',
+      winePrefixRoots: ['/home/mockuser/.wine'],
+      wineAppDataPaths: ['/home/mockuser/.wine/drive_c/users/mockuser/AppData/Roaming'],
+    });
+    fs.writeFile(
+      '/home/mockuser/.wine/drive_c/users/mockuser/AppData/Roaming/Godot/app_userdata/GodotWine/save.dat',
+      'wine godot save'
+    );
+
+    const profile: GameEngineProfile = {
+      tag: 'Godot',
+      family: 'godot',
+      arch: 'x64',
+      runtime: 'native',
+      saveStrategy: 'godot',
+      detectedBy: 'godot-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      '/games/GodotWine/GodotWine.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(
+      result.path,
+      '/home/mockuser/.wine/drive_c/users/mockuser/AppData/Roaming/Godot/app_userdata/GodotWine'
+    );
+    assert.equal(result.source, 'wine');
+  });
 });
 });

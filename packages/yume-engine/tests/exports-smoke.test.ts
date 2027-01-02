@@ -26,6 +26,7 @@ import {
   type OsRootKind,
   type OsRootEntry,
   type CollectAppDataRootsOptions,
+  type GodotProjectMetadata,
 } from '../dist/index.js';
 import type {
   IFileSystem,
@@ -365,6 +366,28 @@ describe('ESM / CJS / Subpath & Type Contracts', () => {
     assert.equal('matchStemScore' in cjsEngine, false);
     assert.equal('hasRoamingSaveFileEvidence' in esmEngine, false);
     assert.equal('hasRoamingSaveFileEvidence' in cjsEngine, false);
+
+    // Ticket 03 Godot metadata reader public exports parity
+    for (const name of [
+      'parseProjectGodotText',
+      'parseGodotProjectBinary',
+      'readGodotProjectMetadata',
+    ] as const) {
+      assert.equal(typeof (esmEngine as Record<string, unknown>)[name], 'function', `Expected ESM fn ${name}`);
+      assert.equal(typeof (cjsEngine as Record<string, unknown>)[name], 'function', `Expected CJS fn ${name}`);
+    }
+    for (const name of [
+      'MAX_GODOT_CONFIG_BYTES',
+      'MAX_PCK_FILE_COUNT',
+      'MAX_PCK_PATH_BYTES',
+      'MAX_PCK_DIR_BYTES',
+      'PCK_DIR_CHUNK_BYTES',
+    ] as const) {
+      assert.equal(typeof (esmEngine as Record<string, unknown>)[name], 'number', `Expected ESM number ${name}`);
+      assert.equal(typeof (cjsEngine as Record<string, unknown>)[name], 'number', `Expected CJS number ${name}`);
+    }
+    const _godotMeta: GodotProjectMetadata = { useCustomUserDir: true, source: 'project.godot' };
+    void _godotMeta;
 
     const _kind: OsRootKind = 'linux-xdg';
     const _entry: OsRootEntry = { path: '/x', source: 'appdata', kind: _kind };
