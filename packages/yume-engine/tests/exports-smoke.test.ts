@@ -327,6 +327,14 @@ describe('ESM / CJS / Subpath & Type Contracts', () => {
     // readSafeDialectId MUST remain package-private
     assert.equal('readSafeDialectId' in esmEngine, false);
     assert.equal('readSafeDialectId' in cjsEngine, false);
+
+    // app-data-denylist internals MUST remain package-private
+    assert.equal('APP_DATA_DENYLIST' in esmEngine, false);
+    assert.equal('APP_DATA_DENYLIST' in cjsEngine, false);
+    assert.equal('DENIED_BRAND_PREFIXES' in esmEngine, false);
+    assert.equal('DENIED_BRAND_PREFIXES' in cjsEngine, false);
+    assert.equal('isDeniedAppDataName' in esmEngine, false);
+    assert.equal('isDeniedAppDataName' in cjsEngine, false);
   });
 
   it('throws cjs.SaveCodecError with SAVE_VISIT_LIMIT_EXCEEDED on cjs.extractGenericJsonSchema initialVisits overflow', () => {
