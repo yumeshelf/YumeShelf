@@ -1,9 +1,25 @@
 import type { FileSystemProvider, ResolvedSaveLocation } from '../types.js';
-import { dirName, joinPaths, normalizeForSearch } from './path-utils.js';
+import { isDeniedAppDataName } from './app-data-denylist.js';
+import { collectAppDataRoots, type OsRootEntry } from './os-roots.js';
+import {
+  baseName,
+  isStrictlyContained,
+  joinPaths,
+  normalizeForSearch,
+  normalizePath,
+  normalizeUnicodeExact,
+  sanitizePathComponent,
+} from './path-utils.js';
 
 export const SAVE_DIR_NAMES = /^(save|saves|savedata|save_data|savefiles|saved_games|savegames)$/i;
 export const GENERIC_SAVE_EXTENSIONS = /\.(sav|save|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|dat|sol|ksd|asd|bin|bytes|json|ini)$/i;
 const MAX_HEURISTIC_DEPTH = 3;
+const MAX_STAT_CONCURRENCY = 8;
+
+/** Strictly for deterministic/heuristic non-empty checks; do not replace `hasRoamingSaveFileEvidence` in flat-Roaming discovery. */
+export function hasRealSaveFiles(files?: readonly string[]): boolean {
+  return Boolean(files?.some((f) => !/\.(log|ini)$/i.test(f)));
+}
 
 const GENERIC_STEMS = new Set([
   'game', 'app', 'play', 'start', 'main', 'launcher', 'client',
@@ -19,6 +35,7 @@ export interface SaveCandidate {
   saveFilePattern?: RegExp;
   files?: string[];
   score?: number;
+  scoreBonus?: number;
 }
 
 export async function isDirectory(path: string, fs: FileSystemProvider): Promise<boolean> {
@@ -38,27 +55,101 @@ export async function scanDirectoryForSaveFiles(
   try {
     if (!(await isDirectory(dirPath, fs))) return [];
     const entries = await fs.readdir(dirPath);
-    return entries.filter((e) => pattern.test(e));
+    const flags = pattern.flags.replace(/[gy]/g, '');
+    const statelessPattern = flags === pattern.flags ? pattern : new RegExp(pattern.source, flags);
+    const matched = entries.filter(
+      (entry) => entry && entry === sanitizePathComponent(entry) && statelessPattern.test(entry)
+    );
+    if (matched.length === 0) return [];
+
+    const isRegularFile = new Array<boolean>(matched.length).fill(false);
+    let nextIndex = 0;
+    const workerCount = Math.min(MAX_STAT_CONCURRENCY, matched.length);
+    const workers: Promise<void>[] = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (nextIndex < matched.length) {
+            const idx = nextIndex++;
+            const entryPath = joinPaths(dirPath, matched[idx]);
+            try {
+              const stat = await fs.stat(entryPath);
+              isRegularFile[idx] = stat.isFile() === true;
+            } catch {
+              isRegularFile[idx] = false;
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+
+    return matched.filter((_, i) => isRegularFile[i]);
   } catch {
     return [];
   }
 }
 
-export async function deepenSaveFolder(
-  foundPath: string | null | undefined,
+async function isContainedSubdir(
+  candidate: string,
+  foundPath: string,
+  realFoundPath: string | null,
   fs: FileSystemProvider
+): Promise<boolean> {
+  if (!isStrictlyContained(candidate, foundPath)) return false;
+  if (!(await isDirectory(candidate, fs))) return false;
+  if (fs.realpath) {
+    if (realFoundPath === null) return false;
+    try {
+      const realCandidate = await fs.realpath(candidate);
+      if (!isStrictlyContained(realCandidate, realFoundPath)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function deepenSaveFolderInternal(
+  foundPath: string | null | undefined,
+  fs: FileSystemProvider,
+  saveFilePattern: RegExp = GENERIC_SAVE_EXTENSIONS,
+  knownRootFiles?: readonly string[]
 ): Promise<string | null | undefined> {
   if (!foundPath) return foundPath;
   try {
     if (!(await isDirectory(foundPath, fs))) return foundPath;
 
+    let realFoundPath: string | null = null;
+    if (fs.realpath) {
+      try {
+        realFoundPath = await fs.realpath(foundPath);
+      } catch {
+        return foundPath;
+      }
+    }
+
+    const rootFiles = knownRootFiles ?? (await scanDirectoryForSaveFiles(foundPath, fs, saveFilePattern));
+    const rootPopulated = rootFiles.length > 0;
+
+    const shouldDescend = async (candidate: string): Promise<boolean> => {
+      if (!(await isContainedSubdir(candidate, foundPath, realFoundPath, fs))) {
+        return false;
+      }
+      if (!rootPopulated) {
+        return true;
+      }
+      const subFiles = await scanDirectoryForSaveFiles(candidate, fs, saveFilePattern);
+      return subFiles.length > 0;
+    };
+
     const naniPath = joinPaths(foundPath, 'NaninovelData', 'NaniSaves');
-    if (await fs.exists(naniPath)) return naniPath;
+    if (await shouldDescend(naniPath)) return naniPath;
 
     const subDirs = ['Save', 'Saves', 'SaveGames', 'SaveData', 'savedata', 'saves', 'game_save'];
     for (const sub of subDirs) {
       const candidate = joinPaths(foundPath, sub);
-      if (await isDirectory(candidate, fs)) {
+      if (await shouldDescend(candidate)) {
         return candidate;
       }
     }
@@ -66,6 +157,14 @@ export async function deepenSaveFolder(
     // ignore
   }
   return foundPath;
+}
+
+export async function deepenSaveFolder(
+  foundPath: string | null | undefined,
+  fs: FileSystemProvider,
+  saveFilePattern: RegExp = GENERIC_SAVE_EXTENSIONS
+): Promise<string | null | undefined> {
+  return deepenSaveFolderInternal(foundPath, fs, saveFilePattern);
 }
 
 export async function rankSaveCandidates(
@@ -80,14 +179,19 @@ export async function rankSaveCandidates(
   for (const cand of candidates) {
     if (!cand.path) continue;
     try {
-      const exists = await fs.exists(cand.path);
-      if (!exists) continue;
+      const hasPrePopulatedFiles = Array.isArray(cand.files);
+      if (!(hasPrePopulatedFiles && cand.files!.length > 0)) {
+        const exists = await fs.exists(cand.path);
+        if (!exists) continue;
 
-      const isDir = await isDirectory(cand.path, fs);
-      if (!isDir) continue;
+        const isDir = await isDirectory(cand.path, fs);
+        if (!isDir) continue;
+      }
 
       const candidatePattern = cand.saveFilePattern ?? saveFilePattern;
-      const files = await scanDirectoryForSaveFiles(cand.path, fs, candidatePattern);
+      const files = hasPrePopulatedFiles
+        ? cand.files!
+        : await scanDirectoryForSaveFiles(cand.path, fs, candidatePattern);
       
       let baseScore = 0;
       switch (cand.source) {
@@ -112,10 +216,10 @@ export async function rankSaveCandidates(
       }
 
       // Slot files bonus: Any candidate with active save data (excluding config/log files) outranks empty or log-only folders
-      const hasRealSaveFiles = files.some((f) => !/\.(log|ini)$/i.test(f));
-      const populatedBonus = hasRealSaveFiles ? 500 : 0;
+      const populated = hasRealSaveFiles(files);
+      const populatedBonus = populated ? 500 : 0;
       const fileBonus = files.length * 20;
-      const score = baseScore + populatedBonus + fileBonus;
+      const score = baseScore + populatedBonus + fileBonus + (cand.scoreBonus ?? 0);
 
       const confidence = cand.confidence === 'high' || files.length > 0 ? 'high' : cand.confidence;
 
@@ -136,11 +240,12 @@ export async function rankSaveCandidates(
   evaluated.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
   const best = evaluated[0];
-  const deepenedPath = await deepenSaveFolder(best.path, fs);
+  const bestPattern = best.saveFilePattern ?? saveFilePattern;
+  const deepenedPath = await deepenSaveFolderInternal(best.path, fs, bestPattern, best.files);
 
   let finalFiles = best.files;
   if (deepenedPath && deepenedPath !== best.path) {
-    finalFiles = await scanDirectoryForSaveFiles(deepenedPath, fs, best.saveFilePattern ?? saveFilePattern);
+    finalFiles = await scanDirectoryForSaveFiles(deepenedPath, fs, bestPattern);
   }
 
   return {
@@ -161,22 +266,32 @@ async function checkSaveCandidateDir(
   if (!(await isDirectory(fullPath, fs))) return null;
 
   if (SAVE_DIR_NAMES.test(entryName)) {
-    const files = await scanDirectoryForSaveFiles(fullPath, fs);
-    if (files.length > 0) {
+    let files = await scanDirectoryForSaveFiles(fullPath, fs);
+    const match: ResolvedSaveLocation =
+      files.length > 0
+        ? {
+            path: fullPath,
+            confidence: 'high',
+            source: 'heuristic',
+            files,
+          }
+        : {
+            path: fullPath,
+            confidence: 'medium',
+            source: 'heuristic',
+            files: [],
+          };
+    const deepenedPath = await deepenSaveFolderInternal(fullPath, fs, GENERIC_SAVE_EXTENSIONS, files);
+    if (deepenedPath && deepenedPath !== fullPath) {
+      files = await scanDirectoryForSaveFiles(deepenedPath, fs, GENERIC_SAVE_EXTENSIONS);
       return {
-        path: fullPath,
-        confidence: 'high',
-        source: 'heuristic',
+        ...match,
+        path: deepenedPath,
+        confidence: files.length > 0 ? 'high' : match.confidence,
         files,
       };
     }
-    // Even if empty, it matches standard save directory name
-    return {
-      path: fullPath,
-      confidence: 'medium',
-      source: 'heuristic',
-      files: [],
-    };
+    return match;
   }
   return null;
 }
@@ -211,132 +326,248 @@ export async function heuristicSaveScan(
   return null;
 }
 
+type MatchKind = 'exact-unicode' | 'exact-ascii' | 'substring';
+
+const MATCH_SCORE_BONUS: Record<MatchKind, number> = {
+  'exact-unicode': 30,
+  'exact-ascii': 20,
+  substring: 0,
+};
+
+const ROAMING_STRONG_SAVE_EXT_RE =
+  /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|sol|ksd|asd|bytes)$/i;
+const ROAMING_WEAK_SAVE_EXT_RE = /\.(json|dat|bin)$/i;
+const ROAMING_SAVE_CUE_RE =
+  /(^|[-_.\s])(save|savedata|slot|auto[-_]?save|quick[-_]?save|progress|profile(?=$|[-_.\s0-9])|checkpoint|game[-_]?data|player[-_]?data)/i;
+const ROAMING_SCAN_PATTERN =
+  /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|sol|ksd|asd|bytes|json|dat|bin)$/i;
+
+interface AppDataRootSpec {
+  readonly roots: readonly OsRootEntry[];
+  readonly depth: 1 | 2;
+  readonly suffix?: readonly string[];
+  readonly matchedStrategy: 'unity' | 'unreal-sav' | 'generic-appdata';
+  readonly requireRoamingEvidence: boolean;
+}
+
+function hasRoamingSaveFileEvidence(files: string[]): boolean {
+  return files.some(
+    (file) =>
+      ROAMING_STRONG_SAVE_EXT_RE.test(file) ||
+      (ROAMING_WEAK_SAVE_EXT_RE.test(file) && ROAMING_SAVE_CUE_RE.test(file))
+  );
+}
+
+function matchStemScore(
+  entryName: string,
+  effectiveStem: string,
+  unicodeExactStem: string
+): MatchKind | null {
+  if (isDeniedAppDataName(entryName)) return null;
+
+  const normUnicode = normalizeUnicodeExact(entryName);
+  if (
+    unicodeExactStem.length >= 2 &&
+    !GENERIC_STEMS.has(unicodeExactStem) &&
+    !GENERIC_STEMS.has(normUnicode) &&
+    normUnicode === unicodeExactStem
+  ) {
+    return 'exact-unicode';
+  }
+
+  const normAscii = normalizeForSearch(entryName);
+  if (
+    effectiveStem.length >= 3 &&
+    !GENERIC_STEMS.has(effectiveStem) &&
+    !GENERIC_STEMS.has(normAscii) &&
+    normAscii === effectiveStem
+  ) {
+    return 'exact-ascii';
+  }
+
+  if (
+    effectiveStem.length >= 5 &&
+    normAscii.length >= 5 &&
+    !GENERIC_STEMS.has(effectiveStem) &&
+    !GENERIC_STEMS.has(normAscii) &&
+    (normAscii.includes(effectiveStem) || effectiveStem.includes(normAscii))
+  ) {
+    return 'substring';
+  }
+
+  return null;
+}
+
 export async function appDataFuzzyMatch(
   exeDir: string,
   exeStem: string,
   fs: FileSystemProvider
 ): Promise<ResolvedSaveLocation | null> {
-  let effectiveStem = normalizeForSearch(exeStem);
-  if (!effectiveStem || GENERIC_STEMS.has(effectiveStem) || effectiveStem.length < 3) {
-    const parentFolder = dirName(exeDir);
-    effectiveStem = normalizeForSearch(parentFolder);
-  }
-  if (!effectiveStem || GENERIC_STEMS.has(effectiveStem) || effectiveStem.length < 3) return null;
+  const parentFolder = baseName(exeDir);
 
-  const unityRoots = new Set<string>();
-  const unrealRoots = new Set<string>();
-
-  // 1. Windows standard paths
-  const userProfile = fs.getUserProfilePath();
-  if (userProfile) {
-    unityRoots.add(joinPaths(userProfile, 'AppData', 'LocalLow'));
-  }
-  const localAppData = fs.getLocalAppDataPath();
-  if (localAppData) {
-    unrealRoots.add(localAppData);
-  }
-
-  // 2. Linux XDG paths
-  if (fs.getXdgConfigHome) {
-    unityRoots.add(joinPaths(fs.getXdgConfigHome(), 'unity3d'));
-    unrealRoots.add(joinPaths(fs.getXdgConfigHome(), 'Epic'));
-  }
-  if (userProfile) {
-    unityRoots.add(joinPaths(userProfile, '.config', 'unity3d'));
-  }
-  if (fs.getXdgDataHome) {
-    unrealRoots.add(fs.getXdgDataHome());
-  }
-
-  // 3. Wine / Proton prefixes
-  if (fs.getWinePrefixRoots && fs.getWineAppDataPaths) {
-    try {
-      const winePrefixes = await fs.getWinePrefixRoots(exeDir);
-      for (const prefix of winePrefixes) {
-        const localLowPaths = await fs.getWineAppDataPaths(prefix, 'LocalLow');
-        for (const localLow of localLowPaths) {
-          unityRoots.add(localLow);
-        }
-        const localPaths = await fs.getWineAppDataPaths(prefix, 'Local');
-        for (const local of localPaths) {
-          unrealRoots.add(local);
-        }
-      }
-    } catch {
-      // ignore prefix discovery errors
+  const pickAsciiStem = (raw: string): string => {
+    const norm = normalizeForSearch(raw);
+    if (
+      !norm ||
+      norm.length < 3 ||
+      GENERIC_STEMS.has(norm) ||
+      isDeniedAppDataName(raw) ||
+      isDeniedAppDataName(norm)
+    ) {
+      return '';
     }
-  }
+    return norm;
+  };
 
-  // Fuzzy match Unity LocalLow
-  for (const localLow of unityRoots) {
-    try {
-      if (!(await fs.exists(localLow))) continue;
-      const companies = await fs.readdir(localLow);
-      for (const company of companies) {
-        const companyPath = joinPaths(localLow, company);
-        try {
-          if (!(await isDirectory(companyPath, fs))) continue;
-          const products = await fs.readdir(companyPath);
-          const match = products.find((product) => {
-            const normProduct = normalizeForSearch(product);
-            if (!normProduct || GENERIC_STEMS.has(normProduct) || normProduct.length < 3) return false;
-            if (normProduct === effectiveStem) return true;
-            if (effectiveStem.length >= 5 && normProduct.length >= 5) {
-              return normProduct.includes(effectiveStem) || effectiveStem.includes(normProduct);
+  const pickUnicodeStem = (raw: string): string => {
+    const norm = normalizeUnicodeExact(raw);
+    if (
+      !norm ||
+      norm.length < 2 ||
+      GENERIC_STEMS.has(norm) ||
+      isDeniedAppDataName(raw) ||
+      isDeniedAppDataName(norm)
+    ) {
+      return '';
+    }
+    return norm;
+  };
+
+  const effectiveStem = pickAsciiStem(exeStem) || pickAsciiStem(parentFolder);
+  const unicodeExactStem = pickUnicodeStem(exeStem) || pickUnicodeStem(parentFolder);
+  if (!effectiveStem && !unicodeExactStem) return null;
+
+  const appDataRoots = await collectAppDataRoots(exeDir, fs);
+  const excludedDirs = [
+    fs.getMacApplicationSupportHome?.(),
+    fs.getMacPreferencesHome?.(),
+  ].filter((d): d is string => Boolean(d));
+
+  const isContainedAndAllowed = (
+    candidate: string,
+    baseRoot: string,
+    depth: 1 | 2
+  ): boolean => {
+    const normRoot = normalizePath(baseRoot);
+    const caseSensitive = !/^[a-zA-Z]:\//.test(normRoot) && !normRoot.startsWith('//');
+    if (!isStrictlyContained(candidate, baseRoot, excludedDirs, caseSensitive)) {
+      return false;
+    }
+    const normCandidate = normalizePath(candidate);
+    const cmpRoot = caseSensitive ? normRoot : normRoot.toLowerCase();
+    const cmpCandidate = caseSensitive ? normCandidate : normCandidate.toLowerCase();
+    const cmpRootPrefix = cmpRoot.endsWith('/') ? cmpRoot : `${cmpRoot}/`;
+    if (!cmpCandidate.startsWith(cmpRootPrefix)) {
+      return false;
+    }
+    const relSegments = cmpCandidate.slice(cmpRootPrefix.length).split('/').filter(Boolean);
+    if (relSegments.length === 0 || isDeniedAppDataName(relSegments[0])) {
+      return false;
+    }
+    if (depth === 2 && (relSegments.length < 2 || isDeniedAppDataName(relSegments[1]))) {
+      return false;
+    }
+    return true;
+  };
+
+  const rootSpecs: readonly AppDataRootSpec[] = [
+    {
+      roots: appDataRoots.unity,
+      depth: 2,
+      matchedStrategy: 'unity',
+      requireRoamingEvidence: false,
+    },
+    {
+      roots: appDataRoots.unreal,
+      depth: 1,
+      suffix: ['Saved', 'SaveGames'],
+      matchedStrategy: 'unreal-sav',
+      requireRoamingEvidence: false,
+    },
+    {
+      roots: appDataRoots.roaming,
+      depth: 1,
+      matchedStrategy: 'generic-appdata',
+      requireRoamingEvidence: true,
+    },
+  ];
+
+  const candidates: SaveCandidate[] = [];
+
+  for (const spec of rootSpecs) {
+    for (const root of spec.roots) {
+      try {
+        if (!(await fs.exists(root.path))) continue;
+
+        let effectiveRoot = root.path;
+        if (fs.realpath) {
+          effectiveRoot = await fs.realpath(root.path);
+        }
+
+        const parentDirs =
+          spec.depth === 2
+            ? (await fs.readdir(root.path))
+                .filter((company) => !isDeniedAppDataName(company))
+                .map((company) => joinPaths(root.path, company))
+            : [root.path];
+
+        for (const parentDir of parentDirs) {
+          try {
+            if (spec.depth === 2 && !(await isDirectory(parentDir, fs))) continue;
+            const entries = await fs.readdir(parentDir);
+            for (const entryName of entries) {
+              const matchKind = matchStemScore(entryName, effectiveStem, unicodeExactStem);
+              if (!matchKind) continue;
+
+              const matchedPath = spec.suffix
+                ? joinPaths(parentDir, entryName, ...spec.suffix)
+                : joinPaths(parentDir, entryName);
+
+              if (!isContainedAndAllowed(matchedPath, root.path, spec.depth)) {
+                continue;
+              }
+
+              if (fs.realpath) {
+                let realCandidate: string;
+                try {
+                  realCandidate = await fs.realpath(matchedPath);
+                } catch {
+                  continue;
+                }
+                if (!isContainedAndAllowed(realCandidate, effectiveRoot, spec.depth)) {
+                  continue;
+                }
+              }
+
+              if (!(await isDirectory(matchedPath, fs))) continue;
+
+              const scanPattern = spec.requireRoamingEvidence
+                ? ROAMING_SCAN_PATTERN
+                : GENERIC_SAVE_EXTENSIONS;
+              const files = await scanDirectoryForSaveFiles(matchedPath, fs, scanPattern);
+              if (spec.requireRoamingEvidence && !hasRoamingSaveFileEvidence(files)) {
+                continue;
+              }
+
+              candidates.push({
+                path: matchedPath,
+                confidence: files.length > 0 ? 'medium' : 'low',
+                source: root.source,
+                matchedStrategy: spec.matchedStrategy,
+                saveFilePattern: spec.requireRoamingEvidence ? ROAMING_SCAN_PATTERN : undefined,
+                files,
+                scoreBonus: MATCH_SCORE_BONUS[matchKind],
+              });
             }
-            return false;
-          });
-          if (match) {
-            const matchedPath = joinPaths(companyPath, match);
-            const files = await scanDirectoryForSaveFiles(matchedPath, fs);
-            return {
-              path: matchedPath,
-              confidence: files.length > 0 ? 'medium' : 'low',
-              source: 'appdata',
-              matchedStrategy: 'unity',
-              files,
-            };
+          } catch {
+            continue;
           }
-        } catch {
-          continue;
         }
+      } catch {
+        continue;
       }
-    } catch {
-      // ignore
     }
   }
 
-  // Fuzzy match Unreal LocalAppData
-  for (const localRoot of unrealRoots) {
-    try {
-      if (!(await fs.exists(localRoot))) continue;
-      const entries = await fs.readdir(localRoot);
-      const match = entries.find((entry) => {
-        const normEntry = normalizeForSearch(entry);
-        if (!normEntry || GENERIC_STEMS.has(normEntry) || normEntry.length < 3) return false;
-        if (normEntry === effectiveStem) return true;
-        if (effectiveStem.length >= 5 && normEntry.length >= 5) {
-          return normEntry.includes(effectiveStem) || effectiveStem.includes(normEntry);
-        }
-        return false;
-      });
-      if (match) {
-        const saveGames = joinPaths(localRoot, match, 'Saved', 'SaveGames');
-        if (await fs.exists(saveGames)) {
-          const files = await scanDirectoryForSaveFiles(saveGames, fs);
-          return {
-            path: saveGames,
-            confidence: files.length > 0 ? 'medium' : 'low',
-            source: 'appdata',
-            matchedStrategy: 'unreal-sav',
-            files,
-          };
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  return null;
+  return rankSaveCandidates(candidates, fs);
 }

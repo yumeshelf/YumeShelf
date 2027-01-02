@@ -23,6 +23,10 @@ import {
   type SaveSchemaOptions,
   type SaveCodecOptions,
   type EngineLogger,
+  type OsRootKind,
+  type OsRootEntry,
+  type CollectAppDataRootsOptions,
+  type GodotProjectMetadata,
 } from '../dist/index.js';
 import type {
   IFileSystem,
@@ -327,6 +331,68 @@ describe('ESM / CJS / Subpath & Type Contracts', () => {
     // readSafeDialectId MUST remain package-private
     assert.equal('readSafeDialectId' in esmEngine, false);
     assert.equal('readSafeDialectId' in cjsEngine, false);
+
+    // app-data-denylist internals MUST remain package-private
+    assert.equal('APP_DATA_DENYLIST' in esmEngine, false);
+    assert.equal('APP_DATA_DENYLIST' in cjsEngine, false);
+    assert.equal('DENIED_BRAND_PREFIXES' in esmEngine, false);
+    assert.equal('DENIED_BRAND_PREFIXES' in cjsEngine, false);
+    assert.equal('isDeniedAppDataName' in esmEngine, false);
+    assert.equal('isDeniedAppDataName' in cjsEngine, false);
+
+    // Ticket 01 public save-resolver helper exports parity
+    assert.equal(typeof esmEngine.normalizeUnicodeExact, 'function');
+    assert.equal(typeof cjsEngine.normalizeUnicodeExact, 'function');
+    assert.equal(typeof esmEngine.collectAppDataRoots, 'function');
+    assert.equal(typeof cjsEngine.collectAppDataRoots, 'function');
+    assert.equal(typeof esmEngine.hasRealSaveFiles, 'function');
+    assert.equal(typeof cjsEngine.hasRealSaveFiles, 'function');
+
+    // Ticket 02 preserved heuristics public exports parity & private helper hiding
+    for (const name of [
+      'SAVE_DIR_NAMES',
+      'GENERIC_SAVE_EXTENSIONS',
+      'isDirectory',
+      'scanDirectoryForSaveFiles',
+      'deepenSaveFolder',
+      'rankSaveCandidates',
+      'heuristicSaveScan',
+      'appDataFuzzyMatch',
+    ] as const) {
+      assert.notEqual((esmEngine as Record<string, unknown>)[name], undefined, `Expected ESM export ${name}`);
+      assert.notEqual((cjsEngine as Record<string, unknown>)[name], undefined, `Expected CJS export ${name}`);
+    }
+    assert.equal('matchStemScore' in esmEngine, false);
+    assert.equal('matchStemScore' in cjsEngine, false);
+    assert.equal('hasRoamingSaveFileEvidence' in esmEngine, false);
+    assert.equal('hasRoamingSaveFileEvidence' in cjsEngine, false);
+
+    // Ticket 03 Godot metadata reader public exports parity
+    for (const name of [
+      'parseProjectGodotText',
+      'parseGodotProjectBinary',
+      'readGodotProjectMetadata',
+    ] as const) {
+      assert.equal(typeof (esmEngine as Record<string, unknown>)[name], 'function', `Expected ESM fn ${name}`);
+      assert.equal(typeof (cjsEngine as Record<string, unknown>)[name], 'function', `Expected CJS fn ${name}`);
+    }
+    for (const name of [
+      'MAX_GODOT_CONFIG_BYTES',
+      'MAX_PCK_FILE_COUNT',
+      'MAX_PCK_PATH_BYTES',
+      'MAX_PCK_DIR_BYTES',
+      'PCK_DIR_CHUNK_BYTES',
+    ] as const) {
+      assert.equal(typeof (esmEngine as Record<string, unknown>)[name], 'number', `Expected ESM number ${name}`);
+      assert.equal(typeof (cjsEngine as Record<string, unknown>)[name], 'number', `Expected CJS number ${name}`);
+    }
+    const _godotMeta: GodotProjectMetadata = { useCustomUserDir: true, source: 'project.godot' };
+    void _godotMeta;
+
+    const _kind: OsRootKind = 'linux-xdg';
+    const _entry: OsRootEntry = { path: '/x', source: 'appdata', kind: _kind };
+    const _opts: CollectAppDataRootsOptions = { includeUnscopedWineRoaming: true };
+    void [_entry, _opts];
   });
 
   it('throws cjs.SaveCodecError with SAVE_VISIT_LIMIT_EXCEEDED on cjs.extractGenericJsonSchema initialVisits overflow', () => {
