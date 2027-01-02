@@ -347,6 +347,25 @@ describe('ESM / CJS / Subpath & Type Contracts', () => {
     assert.equal(typeof esmEngine.hasRealSaveFiles, 'function');
     assert.equal(typeof cjsEngine.hasRealSaveFiles, 'function');
 
+    // Ticket 02 preserved heuristics public exports parity & private helper hiding
+    for (const name of [
+      'SAVE_DIR_NAMES',
+      'GENERIC_SAVE_EXTENSIONS',
+      'isDirectory',
+      'scanDirectoryForSaveFiles',
+      'deepenSaveFolder',
+      'rankSaveCandidates',
+      'heuristicSaveScan',
+      'appDataFuzzyMatch',
+    ] as const) {
+      assert.notEqual((esmEngine as Record<string, unknown>)[name], undefined, `Expected ESM export ${name}`);
+      assert.notEqual((cjsEngine as Record<string, unknown>)[name], undefined, `Expected CJS export ${name}`);
+    }
+    assert.equal('matchStemScore' in esmEngine, false);
+    assert.equal('matchStemScore' in cjsEngine, false);
+    assert.equal('hasRoamingSaveFileEvidence' in esmEngine, false);
+    assert.equal('hasRoamingSaveFileEvidence' in cjsEngine, false);
+
     const _kind: OsRootKind = 'linux-xdg';
     const _entry: OsRootEntry = { path: '/x', source: 'appdata', kind: _kind };
     const _opts: CollectAppDataRootsOptions = { includeUnscopedWineRoaming: true };

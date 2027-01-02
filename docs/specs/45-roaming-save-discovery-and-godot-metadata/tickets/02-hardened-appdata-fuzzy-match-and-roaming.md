@@ -48,7 +48,7 @@ Refactor `appDataFuzzyMatch` onto a single table-driven, containment-guarded, ca
   - Assign deterministic match-quality `scoreBonus` values (`'exact-unicode': 30`, `'exact-ascii': 20`, `'substring': 0`) and rank all collected candidates via `rankSaveCandidates`.
   - Preserve `matchedStrategy: 'generic-appdata'` so [`engine-taxonomy.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/src/save-resolvers/engine-taxonomy.ts) maps unclassified games to `'unknown'` instead of triggering `isUnityEngine` sniffing.
 
-- [ ] 2. **Add behavioral matrix tests (`[NEW] appdata-fuzzy-match.test.ts`), e2e regression (`headless-save-resolvers.test.ts`), and export privacy checks (`exports-smoke.test.ts`)**:
+- [x] 2. **Add behavioral matrix tests (`[NEW] appdata-fuzzy-match.test.ts`), e2e regression (`headless-save-resolvers.test.ts`), and export privacy checks (`exports-smoke.test.ts`)**:
   - **Files:**
     - **[NEW]** [`packages/yume-engine/tests/appdata-fuzzy-match.test.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/tests/appdata-fuzzy-match.test.ts)
     - **[MODIFY]** [`packages/yume-engine/tests/headless-save-resolvers.test.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/tests/headless-save-resolvers.test.ts) *(strictly e2e `resolveSaveDirectory` case for `kissa_grind.exe`)*
@@ -72,17 +72,17 @@ Refactor `appDataFuzzyMatch` onto a single table-driven, containment-guarded, ca
   - Cover in `exports-smoke.test.ts`: assert preserved public `heuristics.ts` exports (`SAVE_DIR_NAMES`, `GENERIC_SAVE_EXTENSIONS`, `isDirectory`, `scanDirectoryForSaveFiles`, `deepenSaveFolder`, `rankSaveCandidates`, `heuristicSaveScan`, `appDataFuzzyMatch`) remain defined on `esmEngine` and `cjsEngine`, AND assert `'matchStemScore' in esmEngine === false`, `'matchStemScore' in cjsEngine === false`, `'hasRoamingSaveFileEvidence' in esmEngine === false`, `'hasRoamingSaveFileEvidence' in cjsEngine === false`.
 
 ## Acceptance Criteria
-- [ ] `kissa_grind.exe` resolves to `%APPDATA%\KissaGrind` when `save_slot_01.json` is present and `Godot/app_userdata` is absent.
-- [ ] Flat Roaming folders containing only `config.json`, `settings.json`, `preferences.json`, `manifest.json`, `.log`, `.ini`, or `.cfg` are never returned.
-- [ ] `heuristics.ts` imports `isDeniedAppDataName` from `./app-data-denylist.js` (no duplicate local `APP_DATA_DENYLIST`); denied folders (`YumeShelf`, `YumeShelf-Desktop`, `Discord`, `Google Chrome`, `Brave-Browser`, `VS Code`, `Code`, `Obsidian`, `Microsoft`) are never returned, while real game titles (`Code Vein`, `SteamWorld`, `Edge of Eternity`, `Epic Battle Fantasy`, `Bravely Default`, `Signalis`, `GodotVenture`) are allowed.
-- [ ] `export * from './heuristics.js'` in `save-resolvers/index.ts` is replaced with explicit named exports omitting internal helpers, and `exports-smoke.test.ts` confirms `matchStemScore` and `hasRoamingSaveFileEvidence` are absent from both `esmEngine` and `cjsEngine`.
-- [ ] Populated flat Roaming candidate outranks an empty `LocalLow` candidate, and `SaveCandidate.scoreBonus` (`30`/`20`/`0`) breaks exact-vs-substring ties at equal file counts regardless of directory order.
-- [ ] Unclassified game hitting flat Roaming receives `matchedStrategy: 'generic-appdata'` and maps to `'unknown'` in `mapStrategyToEngineType`.
-- [ ] Wine prefix matches (for `exeDir` inside `/drive_c/`) report `source: 'wine'` from `appDataFuzzyMatch` and `resolveSaveDirectory`.
-- [ ] `effectiveStem` and `unicodeExactStem` independently fall back from generic/short `exeStem` to `baseName(exeDir)` while guarding `GENERIC_STEMS` and `isDeniedAppDataName`; candidate paths outside their root via traversal or `realpath` escape, symlinks aliasing into denied sibling directories inside the same root (Roaming, Unity company/product, Unreal), and any `fs.realpath` error (`EACCES`/`ELOOP`/`ENOENT`) on root or candidate fail closed (rejected/skipped), while providers omitting optional `fs.realpath` fall back cleanly to lexical containment + `relSegments` denylist checks.
-- [ ] `appDataFuzzyMatch` passes scanned `files` into each `SaveCandidate` so `rankSaveCandidates` reuses them without a redundant second `readdir`.
-- [ ] `[NEW] tests/appdata-fuzzy-match.test.ts` imports exclusively from `../dist/index.js` and `./fixtures/mock-fs-provider.ts`.
-- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/engine test && pnpm --filter @yumeshelf/engine typecheck`.
+- [x] `kissa_grind.exe` resolves to `%APPDATA%\KissaGrind` when `save_slot_01.json` is present and `Godot/app_userdata` is absent.
+- [x] Flat Roaming folders containing only `config.json`, `settings.json`, `preferences.json`, `manifest.json`, `.log`, `.ini`, or `.cfg` are never returned.
+- [x] `heuristics.ts` imports `isDeniedAppDataName` from `./app-data-denylist.js` (no duplicate local `APP_DATA_DENYLIST`); denied folders (`YumeShelf`, `YumeShelf-Desktop`, `Discord`, `Google Chrome`, `Brave-Browser`, `VS Code`, `Code`, `Obsidian`, `Microsoft`) are never returned, while real game titles (`Code Vein`, `SteamWorld`, `Edge of Eternity`, `Epic Battle Fantasy`, `Bravely Default`, `Signalis`, `GodotVenture`) are allowed.
+- [x] `export * from './heuristics.js'` in `save-resolvers/index.ts` is replaced with explicit named exports omitting internal helpers, and `exports-smoke.test.ts` confirms `matchStemScore` and `hasRoamingSaveFileEvidence` are absent from both `esmEngine` and `cjsEngine`.
+- [x] Populated flat Roaming candidate outranks an empty `LocalLow` candidate, and `SaveCandidate.scoreBonus` (`30`/`20`/`0`) breaks exact-vs-substring ties at equal file counts regardless of directory order.
+- [x] Unclassified game hitting flat Roaming receives `matchedStrategy: 'generic-appdata'` and maps to `'unknown'` in `mapStrategyToEngineType`.
+- [x] Wine prefix matches (for `exeDir` inside `/drive_c/`) report `source: 'wine'` from `appDataFuzzyMatch` and `resolveSaveDirectory`.
+- [x] `effectiveStem` and `unicodeExactStem` independently fall back from generic/short `exeStem` to `baseName(exeDir)` while guarding `GENERIC_STEMS` and `isDeniedAppDataName`; candidate paths outside their root via traversal or `realpath` escape, symlinks aliasing into denied sibling directories inside the same root (Roaming, Unity company/product, Unreal), and any `fs.realpath` error (`EACCES`/`ELOOP`/`ENOENT`) on root or candidate fail closed (rejected/skipped), while providers omitting optional `fs.realpath` fall back cleanly to lexical containment + `relSegments` denylist checks.
+- [x] `appDataFuzzyMatch` passes scanned `files` into each `SaveCandidate` so `rankSaveCandidates` reuses them without a redundant second `readdir`.
+- [x] `[NEW] tests/appdata-fuzzy-match.test.ts` imports exclusively from `../dist/index.js` and `./fixtures/mock-fs-provider.ts`.
+- [x] Execute automated verification command: `pnpm --filter @yumeshelf/engine test && pnpm --filter @yumeshelf/engine typecheck`.
 
 ## Verification Command
 ```bash

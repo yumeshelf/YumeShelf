@@ -1717,4 +1717,49 @@ describe('resolveSaveDirectory empty-folder fallback regressions', () => {
     assert.deepEqual(result.files, ['slot1.sav']);
   });
 });
+
+describe('resolveSaveDirectory flat Roaming e2e regressions', () => {
+  it('resolves kissa_grind.exe to %APPDATA%\\KissaGrind when Godot/app_userdata is absent', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+      localAppDataPath: 'C:/Users/Sayu/AppData/Local',
+      appDataPath: 'C:/Users/Sayu/AppData/Roaming',
+      documentsPath: 'C:/Users/Sayu/Documents',
+      savedGamesPath: 'C:/Users/Sayu/Saved Games',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      macPreferencesHome: '',
+      cachesDir: '',
+      winePrefixRoots: [],
+    });
+    fs.writeFile('C:/Users/Sayu/AppData/Roaming/KissaGrind/save_slot_01.json', '{"slot":1}');
+    fs.writeFile('C:/Users/Sayu/AppData/Roaming/KissaGrind/save_slot_02.json', '{"slot":2}');
+    fs.writeFile('C:/Users/Sayu/AppData/Roaming/KissaGrind/pre_shop_save.json', '{"slot":0}');
+    fs.writeFile('C:/Users/Sayu/AppData/Roaming/KissaGrind/settings_full.cfg', '[audio]\nvol=1');
+
+    const profile: GameEngineProfile = {
+      tag: 'Godot',
+      family: 'godot',
+      arch: 'x64',
+      runtime: 'native',
+      saveStrategy: 'godot',
+      detectedBy: 'godot-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      'D:/Games/KissaGrind/kissa_grind.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Sayu/AppData/Roaming/KissaGrind');
+    assert.equal(result.source, 'appdata');
+    assert.equal(result.matchedStrategy, 'generic-appdata');
+    assert.deepEqual(
+      result.files?.slice().sort(),
+      ['pre_shop_save.json', 'save_slot_01.json', 'save_slot_02.json']
+    );
+  });
+});
 });
