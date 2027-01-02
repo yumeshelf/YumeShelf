@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.12.0] - 2027-01-02 — released
+
+### What Changed
+- Save auto-discovery now searches OS roaming app-data folders.
+- Unencrypted Godot games resolve custom save folders from project data.
+- Improved save discovery for non-English titles and versioned executables.
+- Empty save folders no longer hide populated fallback folders.
+
+### For the Nerds
+- [save-resolvers] Added pure cross-platform OS/Wine root collector (`collectAppDataRoots`) and package-private app-data denylist, hardened path normalization (Unicode NFC exact matching, delimiter-bounded version stripping without dropping `'v'`), UNC/containment guards, single-pass deepening, and empty-folder fallthrough in `resolveSaveDirectory`.
+- [save-resolvers] Unified `appDataFuzzyMatch` across Unity, Unreal, and flat OS roaming roots with save-file evidence filtering, `scoreBonus` tie-breaking, and post-`realpath` denylist/containment checks (`matchedStrategy: 'generic-appdata'`).
+- [save-resolvers] Added pure Godot metadata reader (`project.godot` and unencrypted standalone/embedded `GDPC` v1-v4 packs, fail-closed on encrypted/unknown flags) and wired it into `resolveGodotSave` with post-`realpath` containment and scoped `Godot/app_userdata` exemption.
+- [save-resolvers] Migrated `resolveRenPySave`, `resolveUnitySave`, and `resolveUnrealSave` to `collectAppDataRoots`, replacing substring Wine/macOS checks with `OsRootEntry.source`/`kind` and boundary-safe containment while preserving Ren'Py-specific roots and Unity macOS predicted-path order.
+
+---
+
 ## [3.11.0] - 2026-12-31 — released
 
 ### What Changed
