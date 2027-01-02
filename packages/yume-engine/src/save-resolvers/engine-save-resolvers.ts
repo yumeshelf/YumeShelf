@@ -10,6 +10,9 @@ import {
 } from './path-utils.js';
 import { resolveBundleRoot } from '../bundle/app-bundle-inspector.js';
 import { RPG_MAKER_CONTENT_ROOTS, joinRpgMakerRoot } from '../rules/rpg-maker-layout.js';
+import { isDeniedAppDataName } from './app-data-denylist.js';
+import { readGodotProjectMetadata } from './godot-metadata.js';
+import { collectAppDataRoots } from './os-roots.js';
 import {
   isDirectory,
   rankSaveCandidates,
@@ -880,10 +883,16 @@ export async function resolveWolfRpgSave(
 export async function resolveGodotSave(
   exeDir: string,
   exeStem: string,
-  fs: FileSystemProvider
+  fs: FileSystemProvider,
+  exePath?: string
 ): Promise<ResolvedSaveLocation | null> {
   const sanitizedStem = sanitizePathComponent(exeStem);
-  if (!sanitizedStem || sanitizedStem.length === 0) {
+  const metadata = exePath ? await readGodotProjectMetadata(exePath, exeDir, fs) : null;
+  const sanitizedProjectName = metadata?.projectName ? sanitizePathComponent(metadata.projectName) : '';
+  const effectiveCustomDir = metadata?.useCustomUserDir
+    ? sanitizePathComponent(metadata.customUserDirName || metadata.projectName || '')
+    : '';
+  if (!sanitizedStem && !effectiveCustomDir && !sanitizedProjectName) {
     return null;
   }
 
@@ -893,70 +902,103 @@ export async function resolveGodotSave(
     { path: joinPaths(exeDir, 'savedata'), confidence: 'high', source: 'deterministic', matchedStrategy: 'godot' },
   ];
 
-  const candidatePaths = new Set<string>();
-
   const macAppSupport = fs.getMacApplicationSupportHome?.();
   const macPreferences = fs.getMacPreferencesHome?.();
+  const excludedDirs = [macAppSupport, macPreferences];
+  const normMacAppSupport = macAppSupport ? normalizePath(macAppSupport) : '';
+  const macCaseSensitive = Boolean(
+    normMacAppSupport &&
+    !/^[a-zA-Z]:\//.test(normMacAppSupport) &&
+    !normMacAppSupport.startsWith('//')
+  );
 
-  // 1. macOS Application Support
-  if (macAppSupport && macAppSupport.trim() !== '') {
-    const macGodotPath = joinPaths(macAppSupport, 'Godot', 'app_userdata', sanitizedStem);
-    if (isStrictlyContained(macGodotPath, macAppSupport, [macAppSupport, macPreferences])) {
-      candidatePaths.add(macGodotPath);
+  const { roaming } = await collectAppDataRoots(exeDir, fs, { includeUnscopedWineRoaming: true });
+
+  for (const root of roaming) {
+    const normRoot = normalizePath(root.path);
+    const caseSensitiveLexical = !/^[a-zA-Z]:\//.test(normRoot) && !normRoot.startsWith('//');
+    const godotDirName = root.kind === 'linux-xdg' ? 'godot' : 'Godot';
+
+    const rootCandidates = new Set<string>();
+    if (effectiveCustomDir && !isDeniedAppDataName(effectiveCustomDir)) {
+      rootCandidates.add(joinPaths(root.path, effectiveCustomDir));
     }
-  }
+    if (sanitizedProjectName && !isDeniedAppDataName(sanitizedProjectName)) {
+      rootCandidates.add(joinPaths(root.path, godotDirName, 'app_userdata', sanitizedProjectName));
+    }
+    if (sanitizedStem.length > 0 && !isDeniedAppDataName(sanitizedStem)) {
+      rootCandidates.add(joinPaths(root.path, godotDirName, 'app_userdata', sanitizedStem));
+    }
+    if (rootCandidates.size === 0) continue;
 
-  // 2. Windows APPDATA
-  const appData = fs.getAppDataPath();
-  if (appData) {
-    candidatePaths.add(joinPaths(appData, 'Godot', 'app_userdata', sanitizedStem));
-  }
-
-  // 3. Linux XDG / Home directories
-  const userProfile = fs.getUserProfilePath();
-  if (userProfile) {
-    candidatePaths.add(joinPaths(userProfile, '.local', 'share', 'godot', 'app_userdata', sanitizedStem));
-  }
-  if (fs.getXdgDataHome) {
-    candidatePaths.add(joinPaths(fs.getXdgDataHome(), 'godot', 'app_userdata', sanitizedStem));
-  }
-  if (fs.getXdgConfigHome) {
-    candidatePaths.add(joinPaths(fs.getXdgConfigHome(), 'godot', 'app_userdata', sanitizedStem));
-  }
-
-  // 4. Wine / Proton prefixes
-  if (fs.getWinePrefixRoots && fs.getWineAppDataPaths) {
-    try {
-      const winePrefixes = await fs.getWinePrefixRoots(exeDir);
-      for (const prefix of winePrefixes) {
-        const roamingPaths = await fs.getWineAppDataPaths(prefix, 'Roaming');
-        for (const roaming of roamingPaths) {
-          candidatePaths.add(joinPaths(roaming, 'Godot', 'app_userdata', sanitizedStem));
+    let realRoot = root.path;
+    if (fs.realpath) {
+      try {
+        realRoot = await fs.realpath(root.path);
+      } catch (err) {
+        if ((err as { code?: unknown })?.code !== 'ENOENT') {
+          continue;
         }
+        realRoot = root.path;
       }
-    } catch {
-      // ignore
     }
-  }
 
-  for (const godotUserDir of candidatePaths) {
-    if (macAppSupport && godotUserDir.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase())) {
-      if (!isStrictlyContained(godotUserDir, macAppSupport, [macAppSupport, macPreferences])) {
+    for (const candidate of rootCandidates) {
+      if (!isStrictlyContained(candidate, root.path, excludedDirs, caseSensitiveLexical)) {
         continue;
       }
-    }
-    if (macPreferences && godotUserDir.toLowerCase() === normalizePath(macPreferences).toLowerCase()) {
-      continue;
-    }
 
-    candidates.push({
-      path: godotUserDir,
-      confidence: 'high',
-      source: godotUserDir.includes('.wine') || godotUserDir.includes('pfx') ? 'wine' : 'appdata',
-      matchedStrategy: (macAppSupport && godotUserDir.toLowerCase().startsWith(normalizePath(macAppSupport).toLowerCase()))
-        ? 'godot-appsupport-user'
-        : 'godot',
-    });
+      if (fs.realpath) {
+        let realCandidate = '';
+        try {
+          realCandidate = await fs.realpath(candidate);
+        } catch (err) {
+          const code = (err as { code?: unknown })?.code;
+          const exists = await fs.exists(candidate).catch(() => false);
+          if (code !== 'ENOENT' || exists) {
+            continue;
+          }
+          // Preserve unlaunched valid predicted path
+        }
+
+        if (realCandidate) {
+          const normRealRoot = normalizePath(realRoot);
+          const caseSensitiveReal = !/^[a-zA-Z]:\//.test(normRealRoot) && !normRealRoot.startsWith('//');
+          if (!isStrictlyContained(realCandidate, realRoot, excludedDirs, caseSensitiveReal)) {
+            continue;
+          }
+          const normRealCandidate = normalizePath(realCandidate);
+          const cmpRealRoot = caseSensitiveReal ? normRealRoot : normRealRoot.toLowerCase();
+          const cmpRealCandidate = caseSensitiveReal ? normRealCandidate : normRealCandidate.toLowerCase();
+          const cmpRootPrefix = cmpRealRoot.endsWith('/') ? cmpRealRoot : `${cmpRealRoot}/`;
+          if (!cmpRealCandidate.startsWith(cmpRootPrefix)) {
+            continue;
+          }
+          const relSegments = cmpRealCandidate.slice(cmpRootPrefix.length).split('/').filter(Boolean);
+          const firstRealSegment = relSegments[0] ?? '';
+          const isResolvedStandardGodotUserDir =
+            relSegments.length >= 3 &&
+            firstRealSegment.toLowerCase() === 'godot' &&
+            relSegments[1].toLowerCase() === 'app_userdata' &&
+            !isDeniedAppDataName(relSegments[2]);
+          if (!firstRealSegment || (!isResolvedStandardGodotUserDir && isDeniedAppDataName(firstRealSegment))) {
+            continue;
+          }
+        }
+      }
+
+      const isUnderMacAppSupport = Boolean(
+        normMacAppSupport &&
+        isStrictlyContained(candidate, normMacAppSupport, excludedDirs, macCaseSensitive)
+      );
+
+      candidates.push({
+        path: candidate,
+        confidence: 'high',
+        source: root.source,
+        matchedStrategy: isUnderMacAppSupport ? 'godot-appsupport-user' : 'godot',
+      });
+    }
   }
 
   return rankSaveCandidates(candidates, fs, GODOT_PATTERNS);

@@ -143,7 +143,7 @@ export async function resolveSaveDirectory(
   } else if (family === 'wolf-rpg' || strategy === 'wolf-sav') {
     acceptCandidate(await resolveWolfRpgSave(effectiveDir, fs));
   } else if (family === 'godot' || strategy === 'godot' || strategy === 'godot-appsupport-user') {
-    acceptCandidate(await resolveGodotSave(effectiveDir, exeStem, fs));
+    acceptCandidate(await resolveGodotSave(effectiveDir, exeStem, fs, exePath));
   } else if (family === 'flash') {
     acceptCandidate(await resolveFlashSave(effectiveDir, exeStem, fs));
   } else if (family === 'gamemaker' || strategy === 'gamemaker-appdata') {

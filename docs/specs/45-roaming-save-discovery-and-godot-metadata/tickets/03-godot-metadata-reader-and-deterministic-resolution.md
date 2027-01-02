@@ -59,7 +59,7 @@ Add a pure, fail-closed Godot project metadata reader (`project.godot` and unenc
          - Enforce `entrySize > 0n && entrySize <= BigInt(MAX_GODOT_CONFIG_BYTES)` and full-read bounds (`entryBuf.length === length`) **before** reading the matched config entry; dispatch `normalizedEntryPath === 'project.godot'` to `parseProjectGodotText(entryBuf.toString('utf8'), MAX_GODOT_CONFIG_BYTES)` returning `{ ...parsed, source: 'pck' }` when non-null (failing closed to `null` if invalid UTF-8 replacement expansion exceeds `MAX_GODOT_CONFIG_BYTES`), and dispatch `'project.binary'` to `parseGodotProjectBinary(entryBuf, MAX_GODOT_CONFIG_BYTES)`.
   - Pure `FileSystemProvider` / `IFileHandle` + `Buffer` operations only (zero direct or transitive Node `fs`/`path` imports; always `close()` handles in `finally`).
 
-- [ ] 2. **Wire parsed metadata, `collectAppDataRoots`, `isDeniedAppDataName`, and `fs.realpath` containment into `resolveGodotSave`**:
+- [x] 2. **Wire parsed metadata, `collectAppDataRoots`, `isDeniedAppDataName`, and `fs.realpath` containment into `resolveGodotSave`**:
   - **Files:**
     - **[MODIFY]** [`packages/yume-engine/src/save-resolvers/engine-save-resolvers.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/src/save-resolvers/engine-save-resolvers.ts)
     - **[MODIFY]** [`packages/yume-engine/src/save-resolvers/index.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/src/save-resolvers/index.ts)
