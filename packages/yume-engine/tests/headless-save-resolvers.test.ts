@@ -1610,4 +1610,111 @@ describe('macOS In-Bundle & WebStorage save resolvers (Ticket 02.2.1.2.2)', () =
     assert.equal(result.confidence, 'high');
   });
 });
+
+describe('resolveSaveDirectory empty-folder fallback regressions', () => {
+  it('falls through empty exeDir/save and empty heuristic scan to a populated Step 5 match', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Alice',
+      localAppDataPath: 'C:/Users/Alice/AppData/Local',
+      appDataPath: 'C:/Users/Alice/AppData/Roaming',
+      documentsPath: 'C:/Users/Alice/Documents',
+      savedGamesPath: 'C:/Users/Alice/Saved Games',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fs.mkdir('C:/Games/EmptySaveGame/save');
+    fs.writeFile('C:/Users/Alice/AppData/Local/EmptySaveGame/Saved/SaveGames/slot1.sav', 'real save');
+
+    const profile: GameEngineProfile = {
+      tag: 'Others',
+      family: 'unknown',
+      arch: 'x64',
+      runtime: 'native',
+      saveStrategy: 'unknown',
+      detectedBy: 'fallback',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      'C:/Games/EmptySaveGame/EmptySaveGame.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Alice/AppData/Local/EmptySaveGame/Saved/SaveGames');
+    assert.deepEqual(result.files, ['slot1.sav']);
+  });
+
+  it('preserves first-wins emptyFallback when multiple earlier steps return empty folders and Step 5 finds nothing', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Alice',
+      localAppDataPath: 'C:/Users/Alice/AppData/Local',
+      appDataPath: 'C:/Users/Alice/AppData/Roaming',
+      documentsPath: 'C:/Users/Alice/Documents',
+      savedGamesPath: 'C:/Users/Alice/Saved Games',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fs.mkdir('C:/Users/Alice/Documents/FirstWinsGame/Save');
+    fs.mkdir('C:/Games/FirstWinsGame/save');
+
+    const profile: GameEngineProfile = {
+      tag: 'Others',
+      family: 'unknown',
+      arch: 'x64',
+      runtime: 'native',
+      saveStrategy: 'unknown',
+      detectedBy: 'fallback',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      'C:/Games/FirstWinsGame/FirstWinsGame.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(result.source, 'user-profile');
+    assert.equal(result.path, 'C:/Users/Alice/Documents/FirstWinsGame/Save');
+    assert.deepEqual(result.files, []);
+  });
+
+  it('falls through empty deterministic folder to populated Step 5 match', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Alice',
+      localAppDataPath: 'C:/Users/Alice/AppData/Local',
+      appDataPath: 'C:/Users/Alice/AppData/Roaming',
+      documentsPath: 'C:/Users/Alice/Documents',
+      savedGamesPath: 'C:/Users/Alice/Saved Games',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fs.mkdir('C:/Games/EmptyRpgm/www/save');
+    fs.writeFile('C:/Games/EmptyRpgm/www/js/main.js', '// rpg');
+    fs.writeFile('C:/Users/Alice/AppData/Local/EmptyRpgm/Saved/SaveGames/slot1.sav', 'real save');
+
+    const profile: GameEngineProfile = {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: 'mv',
+      arch: 'x64',
+      runtime: 'nwjs',
+      saveStrategy: 'rpg-maker-mv-mz',
+      detectedBy: 'rpg-maker-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      'C:/Games/EmptyRpgm/EmptyRpgm.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Alice/AppData/Local/EmptyRpgm/Saved/SaveGames');
+    assert.deepEqual(result.files, ['slot1.sav']);
+  });
+});
 });
