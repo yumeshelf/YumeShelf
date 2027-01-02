@@ -16,6 +16,9 @@ import {
   rankSaveCandidates,
   heuristicSaveScan,
   appDataFuzzyMatch,
+  resolveRenPySave,
+  resolveUnitySave,
+  resolveUnrealSave,
 } from '../dist/index.js';
 import { MockFileSystemProvider } from './fixtures/mock-fs-provider.ts';
 
@@ -576,5 +579,232 @@ describe('MockFileSystemProvider shared test seam invariants', () => {
       () => fs.realpath('C:/Bad/Link'),
       (err: unknown) => (err as NodeJS.ErrnoException).code === 'EACCES'
     );
+  });
+});
+
+describe('migrated RenPy, Unity, and Unreal resolvers via collectAppDataRoots', () => {
+  it('resolveRenPySave resolves unscoped Wine saves outside /drive_c/ with source=wine', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: '/home/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: ['/opt/custom-bottle'],
+    });
+    fs.writeFile('/opt/custom-bottle/drive_c/users/alice/AppData/Roaming/RenPy/MyVN-123/1-1-LT1.save', 'save');
+
+    const res = await resolveRenPySave('/mnt/games/MyVN', 'MyVN', fs);
+    assert.ok(res);
+    assert.equal(res.path, '/opt/custom-bottle/drive_c/users/alice/AppData/Roaming/RenPy/MyVN-123');
+    assert.equal(res.source, 'wine');
+    assert.equal(res.matchedStrategy, 'renpy-pickle');
+  });
+
+  it('resolveRenPySave excludes distinct xdgConfigHome, keeps colliding xdgDataHome, and preserves ~/.renpy and ~/Library/RenPy', async () => {
+    // Distinct xdgConfigHome must be ignored
+    const fsDistinct = new MockFileSystemProvider({
+      userProfilePath: '/home/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '/home/alice/.config',
+      xdgDataHome: '/home/alice/.local/share',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fsDistinct.writeFile('/home/alice/.config/renpy/ConfigGame-1/1-1-LT1.save', 'save');
+    assert.equal(await resolveRenPySave('/home/alice/Games/ConfigGame', 'ConfigGame', fsDistinct), null);
+
+    // Colliding xdgConfigHome === xdgDataHome must be retained
+    const fsColliding = new MockFileSystemProvider({
+      userProfilePath: '/home/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '/home/alice/xdg-shared',
+      xdgDataHome: '/home/alice/xdg-shared',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fsColliding.writeFile('/home/alice/xdg-shared/renpy/SharedGame-1/1-1-LT1.save', 'save');
+    const sharedRes = await resolveRenPySave('/home/alice/Games/SharedGame', 'SharedGame', fsColliding);
+    assert.ok(sharedRes);
+    assert.equal(sharedRes.path, '/home/alice/xdg-shared/renpy/SharedGame-1');
+
+    // ~/.renpy preserved
+    const fsDotRenpy = new MockFileSystemProvider({
+      userProfilePath: '/home/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fsDotRenpy.writeFile('/home/alice/.renpy/LegacyGame-9/1-1-LT1.save', 'save');
+    const legacyRes = await resolveRenPySave('/home/alice/Games/LegacyGame', 'LegacyGame', fsDotRenpy);
+    assert.ok(legacyRes);
+    assert.equal(legacyRes.path, '/home/alice/.renpy/LegacyGame-9');
+
+    // ~/Library/RenPy preserved without tagging as renpy-appsupport-saves
+    const fsMacLib = new MockFileSystemProvider({
+      userProfilePath: '/Users/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '/Users/alice/Library/Application Support',
+      winePrefixRoots: [],
+    });
+    fsMacLib.writeFile('/Users/alice/Library/RenPy/MacGame-7/1-1-LT1.save', 'save');
+    const macLibRes = await resolveRenPySave('/Applications/MacGame.app', 'MacGame', fsMacLib);
+    assert.ok(macLibRes);
+    assert.equal(macLibRes.path, '/Users/alice/Library/RenPy/MacGame-7');
+    assert.equal(macLibRes.matchedStrategy, 'renpy-pickle');
+  });
+
+  it('resolveRenPySave avoids false wine source on pfx substring and false macOS strategy on Application Support2 sibling', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: '/Users/alice',
+      appDataPath: '/Users/alice/Library/Application Support2',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '/Users/alice/Library/Application Support',
+      winePrefixRoots: [],
+    });
+    fs.writeFile('/Users/alice/Library/Application Support2/RenPy/SibGame-1/1-1-LT1.save', 'save');
+    const sibRes = await resolveRenPySave('/Applications/SibGame.app', 'SibGame', fs);
+    assert.ok(sibRes);
+    assert.equal(sibRes.source, 'appdata');
+    assert.equal(sibRes.matchedStrategy, 'renpy-pickle');
+
+    const fsPfx = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/pfx_user',
+      appDataPath: 'C:/Users/pfx_user/AppData/Roaming',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fsPfx.writeFile('C:/Users/pfx_user/AppData/Roaming/RenPy/PfxGame-1/1-1-LT1.save', 'save');
+    const pfxRes = await resolveRenPySave('D:/Games/PfxGame', 'PfxGame', fsPfx);
+    assert.ok(pfxRes);
+    assert.equal(pfxRes.source, 'appdata');
+  });
+
+  it('resolveUnitySave keeps macAppSupport as primary root and avoids pfx/sibling misclassifications', async () => {
+    const fsMac = new MockFileSystemProvider({
+      userProfilePath: '/Users/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '/Users/alice/.config',
+      xdgDataHome: '',
+      macApplicationSupportHome: '/Users/alice/Library/Application Support',
+      winePrefixRoots: [],
+    });
+    fsMac.writeFile('/Applications/Test.app/Contents/Resources/Data/app.info', 'Studio\nMyUnityGame\n');
+    // Both empty directories exist: macAppSupport must precede unity3d/LocalLow roots.
+    fsMac.mkdir('/Users/alice/Library/Application Support/Studio/MyUnityGame');
+    fsMac.mkdir('/Users/alice/.config/unity3d/Studio/MyUnityGame');
+    fsMac.mkdir('/Users/alice/AppData/LocalLow/Studio/MyUnityGame');
+    const predicted = await resolveUnitySave('/Applications/Test.app', 'Test', fsMac);
+    assert.ok(predicted);
+    assert.equal(predicted.path, '/Users/alice/Library/Application Support/Studio/MyUnityGame');
+    assert.equal(predicted.matchedStrategy, 'unity-appsupport-playerprefs');
+    assert.equal(predicted.source, 'appdata');
+
+    // Sibling path named Application Support2 must not be tagged as unity-appsupport-playerprefs
+    const fsSib = new MockFileSystemProvider({
+      userProfilePath: '/Users/alice/Library/Application Support2',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '/Users/alice/Library/Application Support',
+      winePrefixRoots: [],
+    });
+    fsSib.writeFile('/Applications/Sib.app/Contents/Resources/Data/app.info', 'Studio\nSibGame\n');
+    fsSib.writeFile(
+      '/Users/alice/Library/Application Support2/AppData/LocalLow/Studio/SibGame/slot1.es3',
+      'save'
+    );
+    const sibRes = await resolveUnitySave('/Applications/Sib.app', 'Sib', fsSib);
+    assert.ok(sibRes);
+    assert.equal(sibRes.source, 'appdata');
+    assert.equal(sibRes.matchedStrategy, 'unity');
+
+    // Non-Wine path containing pfx must remain source=appdata
+    const fsPfx = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/pfx_owner',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '/Users/alice/Library/Application Support',
+      winePrefixRoots: [],
+    });
+    fsPfx.writeFile('D:/Games/MyUnityGame/MyUnityGame_Data/app.info', 'Studio\nMyUnityGame\n');
+    fsPfx.writeFile('C:/Users/pfx_owner/AppData/LocalLow/Studio/MyUnityGame/slot1.es3', 'save');
+    const pfxRes = await resolveUnitySave('D:/Games/MyUnityGame', 'MyUnityGame', fsPfx);
+    assert.ok(pfxRes);
+    assert.equal(pfxRes.source, 'appdata');
+    assert.equal(pfxRes.matchedStrategy, 'unity');
+
+    // Custom Wine prefix without .wine/pfx in path must get source=wine
+    const fsWine = new MockFileSystemProvider({
+      userProfilePath: '/home/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: ['/opt/bottle-alpha'],
+    });
+    fsWine.writeFile('/opt/bottle-alpha/drive_c/Games/MyUnityGame/MyUnityGame_Data/app.info', 'Studio\nMyUnityGame\n');
+    fsWine.writeFile('/opt/bottle-alpha/drive_c/users/alice/AppData/LocalLow/Studio/MyUnityGame/slot1.es3', 'save');
+    const wineRes = await resolveUnitySave('/opt/bottle-alpha/drive_c/Games/MyUnityGame', 'MyUnityGame', fsWine);
+    assert.ok(wineRes);
+    assert.equal(wineRes.source, 'wine');
+    assert.equal(wineRes.matchedStrategy, 'unity');
+  });
+
+  it('resolveUnrealSave uses root.source and scopes Wine prefixes when exeDir is inside /drive_c/', async () => {
+    const fsPfx = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/pfx_owner',
+      appDataPath: '',
+      localAppDataPath: 'C:/Users/pfx_owner/AppData/Local',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fsPfx.writeFile('C:/Users/pfx_owner/AppData/Local/UnrealProj/Saved/SaveGames/slot1.sav', 'save');
+    const pfxRes = await resolveUnrealSave('D:/Games/UnrealProj', 'UnrealProj', fsPfx);
+    assert.ok(pfxRes);
+    assert.equal(pfxRes.source, 'appdata');
+
+    const fsScopedWine = new MockFileSystemProvider({
+      userProfilePath: '/home/alice',
+      appDataPath: '',
+      localAppDataPath: '',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: ['/opt/bottle-a', '/opt/bottle-b'],
+    });
+    fsScopedWine.mkdir('/opt/bottle-a/drive_c/users/alice/AppData/Local');
+    fsScopedWine.writeFile('/opt/bottle-b/drive_c/users/alice/AppData/Local/UnrealProj/Saved/SaveGames/slot1.sav', 'other');
+    const scopedRes = await resolveUnrealSave('/opt/bottle-a/drive_c/Games/UnrealProj', 'UnrealProj', fsScopedWine);
+    assert.ok(scopedRes);
+    assert.equal(scopedRes.path, '/opt/bottle-a/drive_c/users/alice/AppData/Local/UnrealProj/Saved/SaveGames');
+    assert.deepEqual(scopedRes.files, []);
+
+    fsScopedWine.writeFile('/opt/bottle-a/drive_c/users/alice/AppData/Local/UnrealProj/Saved/SaveGames/slot1.sav', 'mine');
+    const matchedWine = await resolveUnrealSave('/opt/bottle-a/drive_c/Games/UnrealProj', 'UnrealProj', fsScopedWine);
+    assert.ok(matchedWine);
+    assert.equal(matchedWine.path, '/opt/bottle-a/drive_c/users/alice/AppData/Local/UnrealProj/Saved/SaveGames');
+    assert.equal(matchedWine.source, 'wine');
   });
 });
