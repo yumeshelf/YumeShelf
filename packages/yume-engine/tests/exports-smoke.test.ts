@@ -344,6 +344,8 @@ describe('ESM / CJS / Subpath & Type Contracts', () => {
     assert.equal(typeof cjsEngine.normalizeUnicodeExact, 'function');
     assert.equal(typeof esmEngine.collectAppDataRoots, 'function');
     assert.equal(typeof cjsEngine.collectAppDataRoots, 'function');
+    assert.equal(typeof esmEngine.hasRealSaveFiles, 'function');
+    assert.equal(typeof cjsEngine.hasRealSaveFiles, 'function');
 
     const _kind: OsRootKind = 'linux-xdg';
     const _entry: OsRootEntry = { path: '/x', source: 'appdata', kind: _kind };

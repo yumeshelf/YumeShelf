@@ -10,6 +10,12 @@ import {
   sanitizePathComponent,
   isStrictlyContained,
   collectAppDataRoots,
+  hasRealSaveFiles,
+  scanDirectoryForSaveFiles,
+  deepenSaveFolder,
+  rankSaveCandidates,
+  heuristicSaveScan,
+  appDataFuzzyMatch,
 } from '../dist/index.js';
 import { MockFileSystemProvider } from './fixtures/mock-fs-provider.ts';
 
@@ -362,5 +368,161 @@ describe('collectAppDataRoots', () => {
     assert.equal(matches[0].source, 'appdata');
     assert.equal(matches[1].source, 'wine');
     assert.equal(matches[1].kind, 'wine');
+  });
+});
+
+describe('heuristics hardening (scan, deepen, rank, baseName fallback)', () => {
+  it('hasRealSaveFiles ignores log and ini files and returns true for active save files', () => {
+    assert.equal(hasRealSaveFiles(undefined), false);
+    assert.equal(hasRealSaveFiles([]), false);
+    assert.equal(hasRealSaveFiles(['debug.log', 'settings.ini']), false);
+    assert.equal(hasRealSaveFiles(['debug.log', 'slot1.sav']), true);
+  });
+
+  it('scanDirectoryForSaveFiles excludes matching subdirectories, preserves readdir order, and skips stat on non-matching entries', async () => {
+    const fs = new MockFileSystemProvider();
+    const dir = 'C:/Games/ScanTest/Saves';
+    fs.writeFile(`${dir}/zebra.sav`, 'z');
+    fs.writeFile(`${dir}/readme.txt`, 'r');
+    fs.writeFile(`${dir}/alpha.json`, '{}');
+    fs.mkdir(`${dir}/cache.bin`);
+    fs.mkdir(`${dir}/meta.json`);
+    fs.writeFile(`${dir}/middle.dat`, 'm');
+
+    const statCalls: string[] = [];
+    const origStat = fs.stat.bind(fs);
+    fs.stat = async (p: string) => {
+      statCalls.push(p);
+      return origStat(p);
+    };
+
+    const readdirOrder = await fs.readdir(dir);
+    const expectedOrder = readdirOrder.filter((name) => ['zebra.sav', 'alpha.json', 'middle.dat'].includes(name));
+
+    const result = await scanDirectoryForSaveFiles(dir, fs);
+    assert.deepEqual(result, expectedOrder);
+    assert.equal(statCalls.some((p) => p.endsWith('readme.txt')), false);
+    assert.equal(statCalls.some((p) => p.endsWith('cache.bin')), true);
+    assert.equal(statCalls.some((p) => p.endsWith('meta.json')), true);
+  });
+
+  it('scanDirectoryForSaveFiles strips g/y flags from caller regex and handles stat errors per entry', async () => {
+    const fs = new MockFileSystemProvider();
+    const dir = 'C:/Games/RegexTest/Saves';
+    fs.writeFile(`${dir}/a.sav`, '1');
+    fs.writeFile(`${dir}/b.sav`, '2');
+    fs.writeFile(`${dir}/c.sav`, '3');
+
+    const origStat = fs.stat.bind(fs);
+    fs.stat = async (p: string) => {
+      if (p.endsWith('b.sav')) throw new Error('EACCES');
+      return origStat(p);
+    };
+
+    const stickyGlobal = /\.sav$/giy;
+    stickyGlobal.lastIndex = 99;
+    const files = await scanDirectoryForSaveFiles(dir, fs, stickyGlobal);
+    assert.deepEqual(files, ['a.sav', 'c.sav']);
+  });
+
+  it('deepenSaveFolder keeps populated root instead of descending into empty subfolder', async () => {
+    const fs = new MockFileSystemProvider();
+    const root = 'C:/Games/PopulatedRoot';
+    fs.writeFile(`${root}/slot1.sav`, 'data');
+    fs.mkdir(`${root}/saves`);
+
+    assert.equal(await deepenSaveFolder(root, fs), root);
+  });
+
+  it('deepenSaveFolder returns foundPath when empty root contains a regular file at NaninovelData/NaniSaves', async () => {
+    const fs = new MockFileSystemProvider();
+    const root = 'C:/Games/NaniFileRoot';
+    fs.writeFile(`${root}/NaninovelData/NaniSaves`, 'not a directory');
+
+    assert.equal(await deepenSaveFolder(root, fs), root);
+  });
+
+  it('deepenSaveFolder rejects escaped realpath targets and realpath errors', async () => {
+    const fs = new MockFileSystemProvider();
+    const root = 'C:/Games/SymlinkRoot';
+    fs.mkdir(`${root}/saves`);
+    fs.writeFile(`${root}/saves/slot1.sav`, 'data');
+
+    const symlinkFs: typeof fs & { realpath?: (p: string) => Promise<string> } = fs;
+    symlinkFs.realpath = async (p: string) => {
+      if (p.toLowerCase().endsWith('/saves')) return 'C:/Outside/EscapedSaves';
+      return p;
+    };
+    assert.equal(await deepenSaveFolder(root, symlinkFs), root);
+
+    symlinkFs.realpath = async () => {
+      throw new Error('ELOOP');
+    };
+    assert.equal(await deepenSaveFolder(root, symlinkFs), root);
+  });
+
+  it('heuristicSaveScan deepens inside checkSaveCandidateDir and updates confidence to high', async () => {
+    const fs = new MockFileSystemProvider();
+    fs.mkdir('C:/Games/DeepHeuristic/SaveData');
+    fs.writeFile('C:/Games/DeepHeuristic/SaveData/saves/slot1.sav', 'data');
+
+    const match = await heuristicSaveScan('C:/Games/DeepHeuristic', fs);
+    assert.ok(match);
+    assert.equal(match.path, 'C:/Games/DeepHeuristic/SaveData/Saves');
+    assert.equal(match.confidence, 'high');
+    assert.deepEqual(match.files, ['slot1.sav']);
+  });
+
+  it('rankSaveCandidates skips redundant readdir for pre-populated cand.files and preserves best.saveFilePattern', async () => {
+    const fs = new MockFileSystemProvider();
+    const candDir = 'C:/Games/PrePop';
+    fs.mkdir(candDir);
+    fs.writeFile(`${candDir}/saves/slot1.custom`, 'custom-save');
+    fs.writeFile(`${candDir}/saves/ignored.sav`, 'other-save');
+
+    let readdirCalls = 0;
+    const origReaddir = fs.readdir.bind(fs);
+    fs.readdir = async (p: string) => {
+      if (p === candDir) readdirCalls++;
+      return origReaddir(p);
+    };
+
+    const files = ['slot0.custom'];
+    const result = await rankSaveCandidates(
+      [
+        {
+          path: candDir,
+          confidence: 'medium',
+          source: 'deterministic',
+          saveFilePattern: /\.custom$/i,
+          files,
+        },
+      ],
+      fs
+    );
+
+    assert.ok(result);
+    assert.equal(readdirCalls, 0);
+    assert.equal(result.path, `${candDir}/Saves`);
+    assert.deepEqual(result.files, ['slot1.custom']);
+    assert.deepEqual(files, ['slot0.custom']);
+  });
+
+  it('appDataFuzzyMatch uses baseName(exeDir) instead of dirName(exeDir) when exeStem is generic', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Alice',
+      localAppDataPath: 'C:/Users/Alice/AppData/Local',
+      appDataPath: 'C:/Users/Alice/AppData/Roaming',
+      xdgConfigHome: '',
+      xdgDataHome: '',
+      macApplicationSupportHome: '',
+      winePrefixRoots: [],
+    });
+    fs.writeFile('C:/Users/Alice/AppData/Local/MyRealGame/Saved/SaveGames/slot1.sav', 'unreal save');
+
+    const match = await appDataFuzzyMatch('D:/Collection/Subfolder/MyRealGame', 'Game', fs);
+    assert.ok(match);
+    assert.equal(match.path, 'C:/Users/Alice/AppData/Local/MyRealGame/Saved/SaveGames');
+    assert.equal(match.matchedStrategy, 'unreal-sav');
   });
 });

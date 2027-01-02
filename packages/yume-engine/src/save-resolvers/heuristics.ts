@@ -1,9 +1,21 @@
 import type { FileSystemProvider, ResolvedSaveLocation } from '../types.js';
-import { dirName, joinPaths, normalizeForSearch } from './path-utils.js';
+import {
+  baseName,
+  isStrictlyContained,
+  joinPaths,
+  normalizeForSearch,
+  sanitizePathComponent,
+} from './path-utils.js';
 
 export const SAVE_DIR_NAMES = /^(save|saves|savedata|save_data|savefiles|saved_games|savegames)$/i;
 export const GENERIC_SAVE_EXTENSIONS = /\.(sav|save|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|dat|sol|ksd|asd|bin|bytes|json|ini)$/i;
 const MAX_HEURISTIC_DEPTH = 3;
+const MAX_STAT_CONCURRENCY = 8;
+
+/** Strictly for deterministic/heuristic non-empty checks; do not replace `hasRoamingSaveFileEvidence` in flat-Roaming discovery. */
+export function hasRealSaveFiles(files?: readonly string[]): boolean {
+  return Boolean(files?.some((f) => !/\.(log|ini)$/i.test(f)));
+}
 
 const GENERIC_STEMS = new Set([
   'game', 'app', 'play', 'start', 'main', 'launcher', 'client',
@@ -38,27 +50,101 @@ export async function scanDirectoryForSaveFiles(
   try {
     if (!(await isDirectory(dirPath, fs))) return [];
     const entries = await fs.readdir(dirPath);
-    return entries.filter((e) => pattern.test(e));
+    const flags = pattern.flags.replace(/[gy]/g, '');
+    const statelessPattern = flags === pattern.flags ? pattern : new RegExp(pattern.source, flags);
+    const matched = entries.filter(
+      (entry) => entry && entry === sanitizePathComponent(entry) && statelessPattern.test(entry)
+    );
+    if (matched.length === 0) return [];
+
+    const isRegularFile = new Array<boolean>(matched.length).fill(false);
+    let nextIndex = 0;
+    const workerCount = Math.min(MAX_STAT_CONCURRENCY, matched.length);
+    const workers: Promise<void>[] = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (nextIndex < matched.length) {
+            const idx = nextIndex++;
+            const entryPath = joinPaths(dirPath, matched[idx]);
+            try {
+              const stat = await fs.stat(entryPath);
+              isRegularFile[idx] = stat.isFile() === true;
+            } catch {
+              isRegularFile[idx] = false;
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+
+    return matched.filter((_, i) => isRegularFile[i]);
   } catch {
     return [];
   }
 }
 
-export async function deepenSaveFolder(
-  foundPath: string | null | undefined,
+async function isContainedSubdir(
+  candidate: string,
+  foundPath: string,
+  realFoundPath: string | null,
   fs: FileSystemProvider
+): Promise<boolean> {
+  if (!isStrictlyContained(candidate, foundPath)) return false;
+  if (!(await isDirectory(candidate, fs))) return false;
+  if (fs.realpath) {
+    if (realFoundPath === null) return false;
+    try {
+      const realCandidate = await fs.realpath(candidate);
+      if (!isStrictlyContained(realCandidate, realFoundPath)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function deepenSaveFolderInternal(
+  foundPath: string | null | undefined,
+  fs: FileSystemProvider,
+  saveFilePattern: RegExp = GENERIC_SAVE_EXTENSIONS,
+  knownRootFiles?: readonly string[]
 ): Promise<string | null | undefined> {
   if (!foundPath) return foundPath;
   try {
     if (!(await isDirectory(foundPath, fs))) return foundPath;
 
+    let realFoundPath: string | null = null;
+    if (fs.realpath) {
+      try {
+        realFoundPath = await fs.realpath(foundPath);
+      } catch {
+        return foundPath;
+      }
+    }
+
+    const rootFiles = knownRootFiles ?? (await scanDirectoryForSaveFiles(foundPath, fs, saveFilePattern));
+    const rootPopulated = rootFiles.length > 0;
+
+    const shouldDescend = async (candidate: string): Promise<boolean> => {
+      if (!(await isContainedSubdir(candidate, foundPath, realFoundPath, fs))) {
+        return false;
+      }
+      if (!rootPopulated) {
+        return true;
+      }
+      const subFiles = await scanDirectoryForSaveFiles(candidate, fs, saveFilePattern);
+      return subFiles.length > 0;
+    };
+
     const naniPath = joinPaths(foundPath, 'NaninovelData', 'NaniSaves');
-    if (await fs.exists(naniPath)) return naniPath;
+    if (await shouldDescend(naniPath)) return naniPath;
 
     const subDirs = ['Save', 'Saves', 'SaveGames', 'SaveData', 'savedata', 'saves', 'game_save'];
     for (const sub of subDirs) {
       const candidate = joinPaths(foundPath, sub);
-      if (await isDirectory(candidate, fs)) {
+      if (await shouldDescend(candidate)) {
         return candidate;
       }
     }
@@ -66,6 +152,14 @@ export async function deepenSaveFolder(
     // ignore
   }
   return foundPath;
+}
+
+export async function deepenSaveFolder(
+  foundPath: string | null | undefined,
+  fs: FileSystemProvider,
+  saveFilePattern: RegExp = GENERIC_SAVE_EXTENSIONS
+): Promise<string | null | undefined> {
+  return deepenSaveFolderInternal(foundPath, fs, saveFilePattern);
 }
 
 export async function rankSaveCandidates(
@@ -80,14 +174,19 @@ export async function rankSaveCandidates(
   for (const cand of candidates) {
     if (!cand.path) continue;
     try {
-      const exists = await fs.exists(cand.path);
-      if (!exists) continue;
+      const hasPrePopulatedFiles = Array.isArray(cand.files);
+      if (!(hasPrePopulatedFiles && cand.files!.length > 0)) {
+        const exists = await fs.exists(cand.path);
+        if (!exists) continue;
 
-      const isDir = await isDirectory(cand.path, fs);
-      if (!isDir) continue;
+        const isDir = await isDirectory(cand.path, fs);
+        if (!isDir) continue;
+      }
 
       const candidatePattern = cand.saveFilePattern ?? saveFilePattern;
-      const files = await scanDirectoryForSaveFiles(cand.path, fs, candidatePattern);
+      const files = hasPrePopulatedFiles
+        ? cand.files!
+        : await scanDirectoryForSaveFiles(cand.path, fs, candidatePattern);
       
       let baseScore = 0;
       switch (cand.source) {
@@ -112,8 +211,8 @@ export async function rankSaveCandidates(
       }
 
       // Slot files bonus: Any candidate with active save data (excluding config/log files) outranks empty or log-only folders
-      const hasRealSaveFiles = files.some((f) => !/\.(log|ini)$/i.test(f));
-      const populatedBonus = hasRealSaveFiles ? 500 : 0;
+      const populated = hasRealSaveFiles(files);
+      const populatedBonus = populated ? 500 : 0;
       const fileBonus = files.length * 20;
       const score = baseScore + populatedBonus + fileBonus;
 
@@ -136,11 +235,12 @@ export async function rankSaveCandidates(
   evaluated.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
   const best = evaluated[0];
-  const deepenedPath = await deepenSaveFolder(best.path, fs);
+  const bestPattern = best.saveFilePattern ?? saveFilePattern;
+  const deepenedPath = await deepenSaveFolderInternal(best.path, fs, bestPattern, best.files);
 
   let finalFiles = best.files;
   if (deepenedPath && deepenedPath !== best.path) {
-    finalFiles = await scanDirectoryForSaveFiles(deepenedPath, fs, best.saveFilePattern ?? saveFilePattern);
+    finalFiles = await scanDirectoryForSaveFiles(deepenedPath, fs, bestPattern);
   }
 
   return {
@@ -161,22 +261,32 @@ async function checkSaveCandidateDir(
   if (!(await isDirectory(fullPath, fs))) return null;
 
   if (SAVE_DIR_NAMES.test(entryName)) {
-    const files = await scanDirectoryForSaveFiles(fullPath, fs);
-    if (files.length > 0) {
+    let files = await scanDirectoryForSaveFiles(fullPath, fs);
+    const match: ResolvedSaveLocation =
+      files.length > 0
+        ? {
+            path: fullPath,
+            confidence: 'high',
+            source: 'heuristic',
+            files,
+          }
+        : {
+            path: fullPath,
+            confidence: 'medium',
+            source: 'heuristic',
+            files: [],
+          };
+    const deepenedPath = await deepenSaveFolderInternal(fullPath, fs, GENERIC_SAVE_EXTENSIONS, files);
+    if (deepenedPath && deepenedPath !== fullPath) {
+      files = await scanDirectoryForSaveFiles(deepenedPath, fs, GENERIC_SAVE_EXTENSIONS);
       return {
-        path: fullPath,
-        confidence: 'high',
-        source: 'heuristic',
+        ...match,
+        path: deepenedPath,
+        confidence: files.length > 0 ? 'high' : match.confidence,
         files,
       };
     }
-    // Even if empty, it matches standard save directory name
-    return {
-      path: fullPath,
-      confidence: 'medium',
-      source: 'heuristic',
-      files: [],
-    };
+    return match;
   }
   return null;
 }
@@ -218,7 +328,7 @@ export async function appDataFuzzyMatch(
 ): Promise<ResolvedSaveLocation | null> {
   let effectiveStem = normalizeForSearch(exeStem);
   if (!effectiveStem || GENERIC_STEMS.has(effectiveStem) || effectiveStem.length < 3) {
-    const parentFolder = dirName(exeDir);
+    const parentFolder = baseName(exeDir);
     effectiveStem = normalizeForSearch(parentFolder);
   }
   if (!effectiveStem || GENERIC_STEMS.has(effectiveStem) || effectiveStem.length < 3) return null;
