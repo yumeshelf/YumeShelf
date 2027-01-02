@@ -293,12 +293,10 @@ async function readMetadataFromPckHandle(
   const pckSizeBig = containerEnd - containerStart;
   if (pckSizeBig < MIN_PCK_SIZE) return null;
 
-  const magicBuf = await readBounded(handle, Number(containerStart), 4, containerStart, containerEnd);
-  if (!magicBuf || magicBuf.readUInt32LE(0) !== GDPC_MAGIC) return null;
-
-  const verBuf = await readBounded(handle, Number(containerStart + 4n), 4, containerStart, containerEnd);
-  if (!verBuf) return null;
-  const formatVersion = verBuf.readUInt32LE(0);
+  const pckHeaderLeadLen = pckSizeBig >= 40n ? 40 : 8;
+  const leadBuf = await readBounded(handle, Number(containerStart), pckHeaderLeadLen, containerStart, containerEnd);
+  if (!leadBuf || leadBuf.readUInt32LE(0) !== GDPC_MAGIC) return null;
+  const formatVersion = leadBuf.readUInt32LE(4);
 
   let packFlags = 0;
   let fileBase = 0n;
@@ -315,11 +313,9 @@ async function readMetadataFromPckHandle(
     dirStart = containerStart + headerSize;
   } else if (formatVersion === 2) {
     headerSize = 100n;
-    if (pckSizeBig < headerSize) return null;
-    const hdrBuf = await readBounded(handle, Number(containerStart + 20n), 12, containerStart, containerEnd);
-    if (!hdrBuf) return null;
-    packFlags = hdrBuf.readUInt32LE(0);
-    fileBase = hdrBuf.readBigUInt64LE(4);
+    if (pckSizeBig < headerSize || leadBuf.length < 32) return null;
+    packFlags = leadBuf.readUInt32LE(20);
+    fileBase = leadBuf.readBigUInt64LE(24);
     if ((packFlags & ~PACK_REL_FILEBASE) !== 0) return null;
     const countBuf = await readBounded(handle, Number(containerStart + 96n), 4, containerStart, containerEnd);
     if (!countBuf) return null;
@@ -327,12 +323,10 @@ async function readMetadataFromPckHandle(
     dirStart = containerStart + headerSize;
   } else if (formatVersion === 3 || formatVersion === 4) {
     headerSize = 104n;
-    if (pckSizeBig < headerSize) return null;
-    const hdrBuf = await readBounded(handle, Number(containerStart + 20n), 20, containerStart, containerEnd);
-    if (!hdrBuf) return null;
-    packFlags = hdrBuf.readUInt32LE(0);
-    fileBase = hdrBuf.readBigUInt64LE(4);
-    const dirOff = hdrBuf.readBigUInt64LE(12);
+    if (pckSizeBig < headerSize || leadBuf.length < 40) return null;
+    packFlags = leadBuf.readUInt32LE(20);
+    fileBase = leadBuf.readBigUInt64LE(24);
+    const dirOff = leadBuf.readBigUInt64LE(32);
     if ((packFlags & ~PACK_REL_FILEBASE) !== 0) return null;
     if (dirOff < headerSize || dirOff > pckSizeBig || dirOff + 4n > pckSizeBig) {
       return null;
@@ -350,7 +344,9 @@ async function readMetadataFromPckHandle(
   }
 
   const dataBaseOffset =
-    formatVersion >= 3 || (formatVersion >= 2 && (packFlags & PACK_REL_FILEBASE) !== 0)
+    formatVersion === 1 ||
+    formatVersion >= 3 ||
+    (formatVersion >= 2 && (packFlags & PACK_REL_FILEBASE) !== 0)
       ? containerStart + fileBase
       : fileBase;
 
