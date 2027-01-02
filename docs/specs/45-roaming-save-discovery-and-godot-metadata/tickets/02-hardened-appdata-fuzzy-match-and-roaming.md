@@ -14,7 +14,7 @@ planned
 
 Refactor `appDataFuzzyMatch` onto a single table-driven, containment-guarded, candidate-ranked pipeline and add flat OS Roaming discovery (`%APPDATA%\<GameName>\` and OS equivalents) with strict save-file evidence so games like `喫茶グリンド EN` (`KissaGrind`) are found without matching Electron/IDE/browser/credential/YumeShelf folders.
 
-- [ ] 1. **Replace duplicated Unity/Unreal loops in `appDataFuzzyMatch` with a unified table-driven matcher, `scoreBonus` tie-breaking, and explicit barrel exports**:
+- [x] 1. **Replace duplicated Unity/Unreal loops in `appDataFuzzyMatch` with a unified table-driven matcher, `scoreBonus` tie-breaking, and explicit barrel exports**:
   - **Files:**
     - **[MODIFY]** [`packages/yume-engine/src/save-resolvers/heuristics.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/src/save-resolvers/heuristics.ts)
     - **[MODIFY]** [`packages/yume-engine/src/save-resolvers/index.ts`](file:///D:/Projects/YumeShelf-Org/YumeShelf/packages/yume-engine/src/save-resolvers/index.ts)

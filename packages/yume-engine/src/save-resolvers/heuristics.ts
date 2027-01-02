@@ -1,9 +1,13 @@
 import type { FileSystemProvider, ResolvedSaveLocation } from '../types.js';
+import { isDeniedAppDataName } from './app-data-denylist.js';
+import { collectAppDataRoots, type OsRootEntry } from './os-roots.js';
 import {
   baseName,
   isStrictlyContained,
   joinPaths,
   normalizeForSearch,
+  normalizePath,
+  normalizeUnicodeExact,
   sanitizePathComponent,
 } from './path-utils.js';
 
@@ -31,6 +35,7 @@ export interface SaveCandidate {
   saveFilePattern?: RegExp;
   files?: string[];
   score?: number;
+  scoreBonus?: number;
 }
 
 export async function isDirectory(path: string, fs: FileSystemProvider): Promise<boolean> {
@@ -214,7 +219,7 @@ export async function rankSaveCandidates(
       const populated = hasRealSaveFiles(files);
       const populatedBonus = populated ? 500 : 0;
       const fileBonus = files.length * 20;
-      const score = baseScore + populatedBonus + fileBonus;
+      const score = baseScore + populatedBonus + fileBonus + (cand.scoreBonus ?? 0);
 
       const confidence = cand.confidence === 'high' || files.length > 0 ? 'high' : cand.confidence;
 
@@ -321,132 +326,248 @@ export async function heuristicSaveScan(
   return null;
 }
 
+type MatchKind = 'exact-unicode' | 'exact-ascii' | 'substring';
+
+const MATCH_SCORE_BONUS: Record<MatchKind, number> = {
+  'exact-unicode': 30,
+  'exact-ascii': 20,
+  substring: 0,
+};
+
+const ROAMING_STRONG_SAVE_EXT_RE =
+  /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|sol|ksd|asd|bytes)$/i;
+const ROAMING_WEAK_SAVE_EXT_RE = /\.(json|dat|bin)$/i;
+const ROAMING_SAVE_CUE_RE =
+  /(^|[-_.\s])(save|savedata|slot|auto[-_]?save|quick[-_]?save|progress|profile(?=$|[-_.\s0-9])|checkpoint|game[-_]?data|player[-_]?data)/i;
+const ROAMING_SCAN_PATTERN =
+  /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|sol|ksd|asd|bytes|json|dat|bin)$/i;
+
+interface AppDataRootSpec {
+  readonly roots: readonly OsRootEntry[];
+  readonly depth: 1 | 2;
+  readonly suffix?: readonly string[];
+  readonly matchedStrategy: 'unity' | 'unreal-sav' | 'generic-appdata';
+  readonly requireRoamingEvidence: boolean;
+}
+
+function hasRoamingSaveFileEvidence(files: string[]): boolean {
+  return files.some(
+    (file) =>
+      ROAMING_STRONG_SAVE_EXT_RE.test(file) ||
+      (ROAMING_WEAK_SAVE_EXT_RE.test(file) && ROAMING_SAVE_CUE_RE.test(file))
+  );
+}
+
+function matchStemScore(
+  entryName: string,
+  effectiveStem: string,
+  unicodeExactStem: string
+): MatchKind | null {
+  if (isDeniedAppDataName(entryName)) return null;
+
+  const normUnicode = normalizeUnicodeExact(entryName);
+  if (
+    unicodeExactStem.length >= 2 &&
+    !GENERIC_STEMS.has(unicodeExactStem) &&
+    !GENERIC_STEMS.has(normUnicode) &&
+    normUnicode === unicodeExactStem
+  ) {
+    return 'exact-unicode';
+  }
+
+  const normAscii = normalizeForSearch(entryName);
+  if (
+    effectiveStem.length >= 3 &&
+    !GENERIC_STEMS.has(effectiveStem) &&
+    !GENERIC_STEMS.has(normAscii) &&
+    normAscii === effectiveStem
+  ) {
+    return 'exact-ascii';
+  }
+
+  if (
+    effectiveStem.length >= 5 &&
+    normAscii.length >= 5 &&
+    !GENERIC_STEMS.has(effectiveStem) &&
+    !GENERIC_STEMS.has(normAscii) &&
+    (normAscii.includes(effectiveStem) || effectiveStem.includes(normAscii))
+  ) {
+    return 'substring';
+  }
+
+  return null;
+}
+
 export async function appDataFuzzyMatch(
   exeDir: string,
   exeStem: string,
   fs: FileSystemProvider
 ): Promise<ResolvedSaveLocation | null> {
-  let effectiveStem = normalizeForSearch(exeStem);
-  if (!effectiveStem || GENERIC_STEMS.has(effectiveStem) || effectiveStem.length < 3) {
-    const parentFolder = baseName(exeDir);
-    effectiveStem = normalizeForSearch(parentFolder);
-  }
-  if (!effectiveStem || GENERIC_STEMS.has(effectiveStem) || effectiveStem.length < 3) return null;
+  const parentFolder = baseName(exeDir);
 
-  const unityRoots = new Set<string>();
-  const unrealRoots = new Set<string>();
-
-  // 1. Windows standard paths
-  const userProfile = fs.getUserProfilePath();
-  if (userProfile) {
-    unityRoots.add(joinPaths(userProfile, 'AppData', 'LocalLow'));
-  }
-  const localAppData = fs.getLocalAppDataPath();
-  if (localAppData) {
-    unrealRoots.add(localAppData);
-  }
-
-  // 2. Linux XDG paths
-  if (fs.getXdgConfigHome) {
-    unityRoots.add(joinPaths(fs.getXdgConfigHome(), 'unity3d'));
-    unrealRoots.add(joinPaths(fs.getXdgConfigHome(), 'Epic'));
-  }
-  if (userProfile) {
-    unityRoots.add(joinPaths(userProfile, '.config', 'unity3d'));
-  }
-  if (fs.getXdgDataHome) {
-    unrealRoots.add(fs.getXdgDataHome());
-  }
-
-  // 3. Wine / Proton prefixes
-  if (fs.getWinePrefixRoots && fs.getWineAppDataPaths) {
-    try {
-      const winePrefixes = await fs.getWinePrefixRoots(exeDir);
-      for (const prefix of winePrefixes) {
-        const localLowPaths = await fs.getWineAppDataPaths(prefix, 'LocalLow');
-        for (const localLow of localLowPaths) {
-          unityRoots.add(localLow);
-        }
-        const localPaths = await fs.getWineAppDataPaths(prefix, 'Local');
-        for (const local of localPaths) {
-          unrealRoots.add(local);
-        }
-      }
-    } catch {
-      // ignore prefix discovery errors
+  const pickAsciiStem = (raw: string): string => {
+    const norm = normalizeForSearch(raw);
+    if (
+      !norm ||
+      norm.length < 3 ||
+      GENERIC_STEMS.has(norm) ||
+      isDeniedAppDataName(raw) ||
+      isDeniedAppDataName(norm)
+    ) {
+      return '';
     }
-  }
+    return norm;
+  };
 
-  // Fuzzy match Unity LocalLow
-  for (const localLow of unityRoots) {
-    try {
-      if (!(await fs.exists(localLow))) continue;
-      const companies = await fs.readdir(localLow);
-      for (const company of companies) {
-        const companyPath = joinPaths(localLow, company);
-        try {
-          if (!(await isDirectory(companyPath, fs))) continue;
-          const products = await fs.readdir(companyPath);
-          const match = products.find((product) => {
-            const normProduct = normalizeForSearch(product);
-            if (!normProduct || GENERIC_STEMS.has(normProduct) || normProduct.length < 3) return false;
-            if (normProduct === effectiveStem) return true;
-            if (effectiveStem.length >= 5 && normProduct.length >= 5) {
-              return normProduct.includes(effectiveStem) || effectiveStem.includes(normProduct);
+  const pickUnicodeStem = (raw: string): string => {
+    const norm = normalizeUnicodeExact(raw);
+    if (
+      !norm ||
+      norm.length < 2 ||
+      GENERIC_STEMS.has(norm) ||
+      isDeniedAppDataName(raw) ||
+      isDeniedAppDataName(norm)
+    ) {
+      return '';
+    }
+    return norm;
+  };
+
+  const effectiveStem = pickAsciiStem(exeStem) || pickAsciiStem(parentFolder);
+  const unicodeExactStem = pickUnicodeStem(exeStem) || pickUnicodeStem(parentFolder);
+  if (!effectiveStem && !unicodeExactStem) return null;
+
+  const appDataRoots = await collectAppDataRoots(exeDir, fs);
+  const excludedDirs = [
+    fs.getMacApplicationSupportHome?.(),
+    fs.getMacPreferencesHome?.(),
+  ].filter((d): d is string => Boolean(d));
+
+  const isContainedAndAllowed = (
+    candidate: string,
+    baseRoot: string,
+    depth: 1 | 2
+  ): boolean => {
+    const normRoot = normalizePath(baseRoot);
+    const caseSensitive = !/^[a-zA-Z]:\//.test(normRoot) && !normRoot.startsWith('//');
+    if (!isStrictlyContained(candidate, baseRoot, excludedDirs, caseSensitive)) {
+      return false;
+    }
+    const normCandidate = normalizePath(candidate);
+    const cmpRoot = caseSensitive ? normRoot : normRoot.toLowerCase();
+    const cmpCandidate = caseSensitive ? normCandidate : normCandidate.toLowerCase();
+    const cmpRootPrefix = cmpRoot.endsWith('/') ? cmpRoot : `${cmpRoot}/`;
+    if (!cmpCandidate.startsWith(cmpRootPrefix)) {
+      return false;
+    }
+    const relSegments = cmpCandidate.slice(cmpRootPrefix.length).split('/').filter(Boolean);
+    if (relSegments.length === 0 || isDeniedAppDataName(relSegments[0])) {
+      return false;
+    }
+    if (depth === 2 && (relSegments.length < 2 || isDeniedAppDataName(relSegments[1]))) {
+      return false;
+    }
+    return true;
+  };
+
+  const rootSpecs: readonly AppDataRootSpec[] = [
+    {
+      roots: appDataRoots.unity,
+      depth: 2,
+      matchedStrategy: 'unity',
+      requireRoamingEvidence: false,
+    },
+    {
+      roots: appDataRoots.unreal,
+      depth: 1,
+      suffix: ['Saved', 'SaveGames'],
+      matchedStrategy: 'unreal-sav',
+      requireRoamingEvidence: false,
+    },
+    {
+      roots: appDataRoots.roaming,
+      depth: 1,
+      matchedStrategy: 'generic-appdata',
+      requireRoamingEvidence: true,
+    },
+  ];
+
+  const candidates: SaveCandidate[] = [];
+
+  for (const spec of rootSpecs) {
+    for (const root of spec.roots) {
+      try {
+        if (!(await fs.exists(root.path))) continue;
+
+        let effectiveRoot = root.path;
+        if (fs.realpath) {
+          effectiveRoot = await fs.realpath(root.path);
+        }
+
+        const parentDirs =
+          spec.depth === 2
+            ? (await fs.readdir(root.path))
+                .filter((company) => !isDeniedAppDataName(company))
+                .map((company) => joinPaths(root.path, company))
+            : [root.path];
+
+        for (const parentDir of parentDirs) {
+          try {
+            if (spec.depth === 2 && !(await isDirectory(parentDir, fs))) continue;
+            const entries = await fs.readdir(parentDir);
+            for (const entryName of entries) {
+              const matchKind = matchStemScore(entryName, effectiveStem, unicodeExactStem);
+              if (!matchKind) continue;
+
+              const matchedPath = spec.suffix
+                ? joinPaths(parentDir, entryName, ...spec.suffix)
+                : joinPaths(parentDir, entryName);
+
+              if (!isContainedAndAllowed(matchedPath, root.path, spec.depth)) {
+                continue;
+              }
+
+              if (fs.realpath) {
+                let realCandidate: string;
+                try {
+                  realCandidate = await fs.realpath(matchedPath);
+                } catch {
+                  continue;
+                }
+                if (!isContainedAndAllowed(realCandidate, effectiveRoot, spec.depth)) {
+                  continue;
+                }
+              }
+
+              if (!(await isDirectory(matchedPath, fs))) continue;
+
+              const scanPattern = spec.requireRoamingEvidence
+                ? ROAMING_SCAN_PATTERN
+                : GENERIC_SAVE_EXTENSIONS;
+              const files = await scanDirectoryForSaveFiles(matchedPath, fs, scanPattern);
+              if (spec.requireRoamingEvidence && !hasRoamingSaveFileEvidence(files)) {
+                continue;
+              }
+
+              candidates.push({
+                path: matchedPath,
+                confidence: files.length > 0 ? 'medium' : 'low',
+                source: root.source,
+                matchedStrategy: spec.matchedStrategy,
+                saveFilePattern: spec.requireRoamingEvidence ? ROAMING_SCAN_PATTERN : undefined,
+                files,
+                scoreBonus: MATCH_SCORE_BONUS[matchKind],
+              });
             }
-            return false;
-          });
-          if (match) {
-            const matchedPath = joinPaths(companyPath, match);
-            const files = await scanDirectoryForSaveFiles(matchedPath, fs);
-            return {
-              path: matchedPath,
-              confidence: files.length > 0 ? 'medium' : 'low',
-              source: 'appdata',
-              matchedStrategy: 'unity',
-              files,
-            };
+          } catch {
+            continue;
           }
-        } catch {
-          continue;
         }
+      } catch {
+        continue;
       }
-    } catch {
-      // ignore
     }
   }
 
-  // Fuzzy match Unreal LocalAppData
-  for (const localRoot of unrealRoots) {
-    try {
-      if (!(await fs.exists(localRoot))) continue;
-      const entries = await fs.readdir(localRoot);
-      const match = entries.find((entry) => {
-        const normEntry = normalizeForSearch(entry);
-        if (!normEntry || GENERIC_STEMS.has(normEntry) || normEntry.length < 3) return false;
-        if (normEntry === effectiveStem) return true;
-        if (effectiveStem.length >= 5 && normEntry.length >= 5) {
-          return normEntry.includes(effectiveStem) || effectiveStem.includes(normEntry);
-        }
-        return false;
-      });
-      if (match) {
-        const saveGames = joinPaths(localRoot, match, 'Saved', 'SaveGames');
-        if (await fs.exists(saveGames)) {
-          const files = await scanDirectoryForSaveFiles(saveGames, fs);
-          return {
-            path: saveGames,
-            confidence: files.length > 0 ? 'medium' : 'low',
-            source: 'appdata',
-            matchedStrategy: 'unreal-sav',
-            files,
-          };
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  return null;
+  return rankSaveCandidates(candidates, fs);
 }

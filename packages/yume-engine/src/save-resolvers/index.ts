@@ -39,7 +39,18 @@ export {
   type OsRootEntry,
   type CollectAppDataRootsOptions,
 } from './os-roots.js';
-export * from './heuristics.js';
+export {
+  SAVE_DIR_NAMES,
+  GENERIC_SAVE_EXTENSIONS,
+  hasRealSaveFiles,
+  type SaveCandidate,
+  isDirectory,
+  scanDirectoryForSaveFiles,
+  deepenSaveFolder,
+  rankSaveCandidates,
+  heuristicSaveScan,
+  appDataFuzzyMatch,
+} from './heuristics.js';
 export * from './engine-save-resolvers.js';
 export {
   type GameEngineType,
